@@ -46,7 +46,6 @@ export async function stopAt(
   }
 }
 
-/** A tablet shows two tab strips, each able to show any pane. */
 export const openDrawings = (page: Page) =>
   page.getByRole("tab", { name: "Drawings" }).first().click();
 

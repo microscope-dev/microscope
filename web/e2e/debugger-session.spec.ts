@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -15,7 +15,6 @@ const status = (page: Page) => page.locator("main output").first();
 const stack = (page: Page) => page.getByRole("list", { name: "Call stack" });
 const stops = (page: Page) =>
   page.getByRole("list", { name: "Stop history" }).getByRole("listitem");
-const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 const toasts = (page: Page) => page.locator("[aria-live='polite'] li");
 
 /** Starts a fixture that prints READY once it waits to be attached to. */
@@ -49,6 +48,30 @@ async function debugItem(page: Page, name: string) {
 }
 
 test.describe("debugger session", () => {
+  test("the Debug menu and command palette share the instruction stepping toggle", async ({
+    page,
+    local,
+  }) => {
+    await page.goto(local.control);
+    await page.goto(`${local.origin}/app/debug/s/local`);
+    await expect(status(page)).toContainText("No program loaded");
+    await expect(toolbar(page).getByRole("checkbox")).toHaveCount(0);
+
+    await enableInstructionStepping(page);
+    const debug = page.getByRole("button", { name: "Debug", exact: true });
+    const option = page.getByRole("menuitemcheckbox", { name: "Step by instruction" });
+    await debug.click();
+    await expect(option).toBeChecked();
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Search commands" }).fill("step by instruction");
+    await expect(page.getByRole("option", { name: /Step by instruction/u })).toContainText("(on)");
+    await page.keyboard.press("Enter");
+    await debug.click();
+    await expect(option).not.toBeChecked();
+  });
+
   test("a page open before a launch sees the program load", async ({ page }) => {
     const app = await localApp();
     try {
@@ -105,10 +128,10 @@ test.describe("debugger session", () => {
       await expect(status(page)).toContainText("Program loaded, not started");
       await page.keyboard.press("F5");
       await expect(status(page)).toContainText("Stopped");
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(1);
 
-      await toolbar(page).getByLabel("By instruction").check();
+      await enableInstructionStepping(page);
       // Ctrl+F5 is not a debugger key: it must not run the program on.
       await page.keyboard.press("Control+F5");
       await page.keyboard.press("F11");
@@ -146,11 +169,14 @@ test.describe("debugger session", () => {
       const viewer = await other.newPage();
       await viewer.goto(app.view);
       await expect(stack(viewer)).toContainText("_start");
-      await tab(viewer, "Stops");
+      await showPane(viewer, "Stops");
       await expect(stops(viewer)).toHaveCount(1);
 
       const step = await debugItem(viewer, "Step over");
       await expect(step).toHaveAttribute("aria-disabled", "true");
+      await expect(
+        viewer.getByRole("menuitemcheckbox", { name: "Step by instruction" }),
+      ).toBeDisabled();
       // Clicked anyway, it does nothing.
       await step.dispatchEvent("click");
       await viewer.keyboard.press("Escape");
@@ -169,9 +195,9 @@ test.describe("debugger session", () => {
 
       // The controller still sees one stop and one program: nothing was sent, and nothing refused.
       // _start has no lines to step by, so the controller steps one instruction.
-      await toolbar(page).getByLabel("By instruction").check();
+      await enableInstructionStepping(page);
       await page.keyboard.press("F10");
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(2);
       await expect(stops(viewer)).toHaveCount(2);
       await expect(toasts(viewer)).toHaveCount(0);
@@ -197,13 +223,15 @@ test.describe("debugger session", () => {
       await page.keyboard.press("Escape");
     }
     await expect(await debugItem(page, "Stop")).not.toHaveAttribute("aria-disabled");
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: "Step by instruction" }),
+    ).toBeDisabled();
     await page.keyboard.press("Escape");
-    await expect(toolbar(page).getByLabel("By instruction")).toBeDisabled();
 
     // A step would be refused with a toast; the key sends nothing at all.
     await page.keyboard.press("F10");
     await page.keyboard.press("F11");
-    await tab(page, "Stops");
+    await showPane(page, "Stops");
     await expect(stops(page)).toHaveCount(1);
     await button(page, "Stop").click();
     await expect(status(page)).toContainText("No program loaded");

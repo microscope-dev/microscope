@@ -12,7 +12,7 @@ import {
   type Scope,
   type Value,
 } from "../values";
-import { Rows, ValueRow, ValueTree } from "./ValueTree";
+import { readingAt, type ReadRows, Rows, ValueRow, ValueTree } from "./ValueTree";
 
 import styles from "../panes.module.css";
 import own from "./ValueTree.module.css";
@@ -37,7 +37,7 @@ function assign(session: DebugSession, row: Value, parentRef: number, text: stri
 }
 
 /**
- * Matches `Drawings.tsx`: wait for a frame first seen at the latest stop so panes never query
+ * Waits for a frame first seen at the latest stop so panes never query
  * a frame reference belonging to an earlier stop while stepping or awaiting the new stack.
  */
 function useStopFrame(session: DebugSession) {
@@ -52,29 +52,38 @@ function useStopFrame(session: DebugSession) {
   });
 }
 
-/** The selected frame's scopes, refetched at every stop and frame pick. */
+/** The selected frame's scopes, refetched at every stop and frame pick, and kept until then. */
 function useScopes(session: DebugSession) {
   const [scopes, setScopes] = createSignal<Scope[] | null>(null);
   const [failure, setFailure] = createSignal("");
   const activeFrame = useStopFrame(session);
   createEffect(
-    () => [activeFrame(), session.epoch()] as const,
-    ([frame]) => {
-      setFailure("");
+    () => [activeFrame(), session.held(), session.epoch()] as const,
+    ([frame, held]) => {
       if (!frame) {
-        setScopes(null);
+        if (!held) {
+          setScopes(null);
+          setFailure("");
+        }
         return;
       }
       let current = true;
-      session.request("scopes", { frameId: frame.id }).then(
-        (reply) => current && activeFrame() === frame && setScopes(parseScopes(reply.body)),
-        (error: unknown) => {
-          if (current && activeFrame() === frame && session.status() === "stopped") {
+      const asking = () => current && activeFrame() === frame;
+      const load = async () => {
+        try {
+          const reply = await session.read("scopes", { frameId: frame.id });
+          if (asking()) {
+            setScopes(parseScopes(reply.body));
+            setFailure("");
+          }
+        } catch (error) {
+          if (asking()) {
             setScopes([]);
             setFailure(message(error));
           }
-        },
-      );
+        }
+      };
+      load().catch(() => {});
       return () => {
         current = false;
       };
@@ -85,21 +94,22 @@ function useScopes(session: DebugSession) {
 
 /** A scope's values. Scopes are read again at every stop and change, each with a new reference. */
 function ScopeRows(props: { session: DebugSession; scope: Scope }) {
-  const [rows, setRows] = createSignal<Value[] | null>(null);
+  const [rows, setRows] = createSignal<ReadRows | null>(null);
   const [failure, setFailure] = createSignal("");
   createEffect(
     () => props.scope.ref,
     (ref) => {
       let current = true;
+      const { stop, left } = readingAt(props.session);
       const load = async () => {
         try {
-          const reply = await props.session.request("variables", { variablesReference: ref });
+          const reply = await props.session.read("variables", { variablesReference: ref });
           if (current) {
-            setRows(parseValues(reply.body));
+            setRows({ stop, list: parseValues(reply.body) });
             setFailure("");
           }
         } catch (error) {
-          if (current) {
+          if (current && !left()) {
             setFailure(message(error));
           }
         }
@@ -116,12 +126,18 @@ function ScopeRows(props: { session: DebugSession; scope: Scope }) {
         <p class={[own.note, styles.error]}>{failure()}</p>
       </Show>
       <Show when={rows()}>
-        {(list) => (
+        {(now) => (
           <Show
-            when={list().length > 0}
+            when={now().list.length > 0}
             fallback={<p class={[own.note, styles.subtle]}>None here.</p>}
           >
-            <Rows rows={list()} parent={props.scope.name} parentRef={props.scope.ref} depth={0} />
+            <Rows
+              rows={now().list}
+              stop={now().stop}
+              parent={props.scope.name}
+              parentRef={props.scope.ref}
+              depth={0}
+            />
           </Show>
         )}
       </Show>
@@ -212,7 +228,6 @@ export function RegistersPane(props: ValuePaneProps) {
                 label="Registers"
                 session={s}
                 recall={recall}
-                plot={false}
                 set={(row, parentRef, text) => assign(s, row, parentRef, text)}
               >
                 <ScopeRows session={s} scope={scope()} />
@@ -227,6 +242,7 @@ export function RegistersPane(props: ValuePaneProps) {
 
 interface Watched {
   expression: string;
+  stop: number;
   value: Value | null;
   error: string;
 }
@@ -238,13 +254,16 @@ export function WatchPane(props: ValuePaneProps) {
   const activeFrame = useStopFrame(s);
 
   createEffect(
-    () => [s.watches(), activeFrame(), s.epoch()] as const,
-    ([list, frame]) => {
+    () => [s.watches(), activeFrame(), s.held(), s.epoch()] as const,
+    ([list, frame, held]) => {
       if (!frame) {
-        setResults(new Map());
+        if (!held) {
+          setResults(new Map());
+        }
         return;
       }
       let current = true;
+      const { stop } = readingAt(s);
       const evaluate = async (expression: string): Promise<Watched> => {
         try {
           const reply = await s.request("evaluate", {
@@ -253,9 +272,9 @@ export function WatchPane(props: ValuePaneProps) {
             context: "watch",
           });
           const body = isRecord(reply.body) ? reply.body : {};
-          return { expression, value: parseValue(body, expression), error: "" };
+          return { expression, stop, value: parseValue(body, expression), error: "" };
         } catch (error) {
-          return { expression, value: null, error: message(error) };
+          return { expression, stop, value: null, error: message(error) };
         }
       };
       const load = async () => {
@@ -283,7 +302,7 @@ export function WatchPane(props: ValuePaneProps) {
 
   const blank = (expression: string): Value => ({
     name: expression,
-    value: s.status() === "stopped" ? "…" : "",
+    value: s.shownStatus() === "stopped" ? "…" : "",
     type: "",
     ref: 0,
     named: null,
@@ -331,6 +350,7 @@ export function WatchPane(props: ValuePaneProps) {
                   return (
                     <ValueRow
                       row={result()?.value ?? blank(expression)}
+                      stop={result()?.stop ?? 0}
                       id={`watch/${expression}`}
                       parentRef={0}
                       depth={0}

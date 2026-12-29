@@ -5,8 +5,11 @@ mod assets;
 mod auth;
 pub mod frame;
 mod hub;
+mod lsp;
+mod navigation;
 mod processes;
 mod runs;
+mod scope;
 mod target;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -177,6 +180,8 @@ struct App {
     views: ViewsDir,
     /// Where a viewer may read source files from.
     root: PathBuf,
+    servers: Arc<lsp::Servers>,
+    search_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl App {
@@ -293,6 +298,8 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
         links: json!({"control": control, "view": view}),
         views,
         root,
+        servers: Arc::default(),
+        search_slots: Arc::new(tokio::sync::Semaphore::new(4)),
     });
 
     let router = if matches!(app.target, Target::Run { .. }) {
@@ -300,6 +307,11 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
     } else {
         Router::new()
             .route("/api/ws", get(socket))
+            .route(
+                "/api/navigation",
+                post(navigation::handle)
+                    .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+            )
             .route("/api/captures/{index}", get(capture))
             .route("/api/captures/{index}/upload", post(upload))
             .route("/api/source/{*path}", get(source))
@@ -506,6 +518,15 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
         tokio::select! {
             frame = frames.recv() => {
                 let message = match frame {
+                    Some(Frame::Text(text)) if role == Role::View => {
+                        let root = app.root.clone();
+                        // Canonicalization can touch network mounts. Keep it out of the shared hub.
+                        match tokio::task::spawn_blocking(move || scope::viewer_frame(text, &root)).await {
+                            Ok(Some(filtered)) => Message::Text(filtered.into()),
+                            Ok(None) => continue,
+                            Err(_) => break,
+                        }
+                    }
                     Some(Frame::Text(text)) => Message::Text(text.into()),
                     Some(Frame::Binary(bytes)) => Message::Binary(bytes.into()),
                     None => break,
@@ -525,7 +546,26 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
                     Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                 };
                 match serde_json::from_str::<FromPage>(text.as_str()) {
-                    Ok(request) => app.hub.receive(client, request).await,
+                    Ok(request) => {
+                        // Do not disclose executable lines outside the shared source tree.
+                        if role == Role::View
+                            && let FromPage::Request { id, command, arguments } = &request
+                            && matches!(command.as_str(), "breakpointLocations" | "gotoTargets")
+                        {
+                            let source = arguments.get("source").cloned().unwrap_or_default();
+                            let root = app.root.clone();
+                            if !tokio::task::spawn_blocking(move || scope::in_scope(&source, &root))
+                                .await.unwrap_or(false)
+                            {
+                                let reply = hub::failure(*id, command, "refused", "Source unavailable");
+                                if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        }
+                        app.hub.receive(client, request).await;
+                    }
                     Err(error) => {
                         let reply = json!({
                             "type": "event",

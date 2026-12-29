@@ -2,11 +2,12 @@ import { createRoot, createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 
 import type { Connection } from "../src/debugger/connection";
-import { type Focus, inlineValues, SourcePane } from "../src/debugger/panes/Source";
+import { type Focus, inlineValues } from "../src/debugger/panes/Source";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession } from "../src/debugger/session";
 import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
 import { render } from "./render";
+import { SourceHarness as SourcePane } from "./sourceHarness";
 
 const INLINE_PY = [
   "def discount(price):",

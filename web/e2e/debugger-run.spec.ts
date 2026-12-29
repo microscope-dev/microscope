@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { enableInstructionStepping, expect, localApp, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -36,11 +36,11 @@ test.describe("debugger execution", () => {
     // One page is one connection, however often panes read it.
     await expect(status(page)).toContainText("Only you");
 
-    await page.getByRole("tab", { name: "Stops" }).click();
+    await showPane(page, "Stops");
     await expect(page.getByRole("list", { name: "Stop history" })).toContainText("Entry");
 
     // _start has no lines to step by, so step one instruction.
-    await toolbar(page).getByLabel("By instruction").check();
+    await enableInstructionStepping(page);
     await button(page, "Step into").click();
     await expect(
       page.getByRole("list", { name: "Stop history" }).getByRole("listitem"),
@@ -55,10 +55,14 @@ test.describe("debugger execution", () => {
     // F5 continues, as in other debuggers.
     await page.keyboard.press("F5");
     await expect(status(page)).toContainText("Program ended");
-    await expect(button(page, "Continue")).toBeDisabled();
+    await expect(button(page, "Start")).toBeEnabled();
+    await expect(page.locator(".ms-pc, .ms-target")).toHaveCount(0);
     await expect(page.getByRole("tabpanel", { name: "Threads" })).toContainText(
       "The program ended.",
     );
+
+    // Another program takes the place of one that ended.
+    await launchFromStartPage(page, local.control, fixture("basic"));
   });
 
   test("what the program prints shows in Output, and a C program has no tasks", async ({
@@ -98,7 +102,7 @@ test.describe("debugger execution", () => {
 
     // The SIGSEGV stops the program where it faulted.
     await expect(stack(page)).toContainText("crash_segv", { timeout: 10_000 });
-    await page.getByRole("tab", { name: "Stops" }).click();
+    await showPane(page, "Stops");
     await expect(
       page.getByRole("list", { name: "Stop history" }).getByRole("listitem").first(),
     ).toContainText(/Signal|Exception/u);

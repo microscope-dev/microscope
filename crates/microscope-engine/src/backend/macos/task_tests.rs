@@ -185,6 +185,77 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A page cannot be executed while it is patched, and the program may be running in it.
+#[test]
+fn patching_a_page_that_threads_run_in_leaves_them_alive() {
+    let dir = temp_dir("patch-running");
+    let bin = compile_c(
+        &dir,
+        "busy",
+        r"
+#include <pthread.h>
+volatile int g_done = 0;
+__attribute__((noinline)) int spin(int x) { return x + 1; }
+__attribute__((noinline)) int patched(int x) { return x + 2; }
+static void *run(void *arg) {
+    while (!g_done) spin(1);
+    return arg;
+}
+int main(void) {
+    pthread_t threads[3];
+    for (int i = 0; i < 3; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 3; i++) pthread_join(threads[i], 0);
+    return patched(1) - 3;
+}
+",
+    );
+    let info = crate::debug_info::load_module(
+        &bin,
+        crate::ModuleImageId::new(1),
+        &crate::debug_info::DebugFileSearch::default(),
+    )
+    .expect("load the debug information");
+
+    let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
+    let super::task::PreloadSpawn {
+        mut child, task, ..
+    } = MacosTask::spawn_with_preload(&bin, LaunchOptions::default(), &handoff_port, &[], true)
+        .expect("spawn busy");
+    let images = read_dyld_snapshot(&task, false).expect("dyld snapshot");
+    let image = images
+        .images
+        .iter()
+        .find(|image| image.path.file_name() == bin.file_name())
+        .expect("the main image");
+    let slide = image
+        .load_address
+        .wrapping_sub(info.image.address_range().start.get());
+    let address = |name: &str| {
+        let symbol = info.image.symbols_named(name).next().expect("a symbol");
+        symbol.address().get().wrapping_add(slide)
+    };
+    let patched = address("patched");
+    let original = task.read_u32(patched).expect("read the code").to_le_bytes();
+
+    task.release_preload().expect("release");
+    while list_threads(&task).expect("list threads").len() < 4 {
+        std::thread::yield_now();
+    }
+
+    for _ in 0..20 {
+        for bytes in [crate::arch::aarch64::BREAKPOINT_OPCODE_BYTES, original] {
+            task.patch_instructions(&[(patched, &bytes)])
+                .expect("patch a page in use");
+        }
+    }
+
+    task.write_memory(address("g_done"), &1_i32.to_le_bytes())
+        .expect("end the threads");
+    let status = child.wait().expect("wait for the program");
+    assert!(status.success(), "the program ended with {status}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn macho_tlv_resolution_matches_live_thread_local_address() {
     let dir = temp_dir("tlv");

@@ -72,21 +72,41 @@ test.describe("local mode", () => {
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
   });
 
-  test("a workspace shows its menus only while it is open", async ({ page, local }) => {
+  test("the debugger fills the window and keeps navigation in File", async ({ page, local }) => {
     await page.goto(`${local.origin}/app/debug/s/local`);
     const menus = page.getByRole("group", { name: "Workspace menus" });
     await expect(menus.getByRole("button")).toHaveText(["File", "View", "Debug"]);
+    await expect(page.getByRole("banner")).toHaveCount(0);
+    expect((await page.getByRole("main").boundingBox())?.x).toBe(0);
 
-    await menus.getByRole("button", { name: "File" }).click();
+    const file = menus.getByRole("button", { name: "File" });
+    const logo = page.locator("main svg:has(use[href$='logo.svg#mark'])");
+    await logo.click();
+    await expect(file).toHaveAttribute("aria-expanded", "false");
+    await file.click();
     await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("menuitem", { name: "Layout: Runtime first" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "Layout: Balanced" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menus.getByRole("button", { name: "View" })).toBeFocused();
 
-    await nav(page).getByRole("link", { name: "Dashboards" }).click();
+    await file.click();
+    await page.getByRole("menuitem", { name: "Search commands" }).click();
+    const search = page.getByRole("combobox", { name: "Search commands" });
+    await expect(search).toBeFocused();
+    await search.fill("sidebar");
+    await expect(page.getByRole("option", { name: /sidebar/iu })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await page.keyboard.press("[");
+    await page
+      .getByRole("dialog", { name: "Navigation" })
+      .getByRole("link", { name: "Dashboards" })
+      .click();
     await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
     await expect(menus).toHaveCount(0);
+    await expect(nav(page)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
 
     await page.goto(`${local.origin}/app/dashboards/local`);
     await expect(page.getByLabel("Open captures")).toBeVisible();
@@ -120,8 +140,7 @@ test.describe("local mode", () => {
     await expect(nav(page)).toHaveCount(0);
     const menus = page.getByRole("group", { name: "Workspace menus" });
     await expect(menus.getByRole("button")).toHaveText(["File", "View", "Debug"]);
-    const banner = page.getByRole("banner");
-    await expect(banner).toBeVisible();
+    await expect(page.getByRole("banner")).toHaveCount(0);
 
     const atLeast44 = async (controls: Locator) => {
       for (const control of await controls.all()) {
@@ -130,9 +149,10 @@ test.describe("local mode", () => {
         expect(box?.width, await control.innerHTML()).toBeGreaterThanOrEqual(44);
       }
     };
-    await atLeast44(banner.locator("button, a"));
+    await atLeast44(menus.getByRole("button"));
 
-    await page.getByRole("button", { name: "Open navigation" }).click();
+    await menus.getByRole("button", { name: "File" }).click();
+    await page.getByRole("menuitem", { name: "Navigation and settings" }).click();
     const sheet = page.getByRole("dialog", { name: "Navigation" });
     await expect(sheet.getByRole("link")).toHaveText(["Debugger", "Dashboards", "Visualizers"]);
     await atLeast44(sheet.locator("nav a, [aria-haspopup]"));
@@ -147,6 +167,7 @@ test.describe("local mode", () => {
     await sheet.getByRole("link", { name: "Dashboards" }).click();
     await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
     await expect(sheet).toBeHidden();
+    await expect(page.getByRole("button", { name: "Open navigation" })).toBeVisible();
   });
 
   test("the sidebar folds with its button or [ and stays folded across reloads", async ({

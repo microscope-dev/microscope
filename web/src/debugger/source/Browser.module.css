@@ -1,0 +1,235 @@
+.source {
+  position: relative;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  font-size: 0.92em;
+  color: var(--ink-primary);
+}
+.source button,
+.menu button,
+.paused {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: var(--radius-sm);
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.source button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.source button:hover:not(:disabled),
+.menu button:hover,
+.paused:hover {
+  background: var(--bg-hover);
+}
+.source button:is([aria-pressed="true"], [aria-selected="true"], [aria-current="true"]) {
+  background: var(--bg-selected);
+}
+.source input:not([type="checkbox"]) {
+  min-height: var(--control-h);
+  background: var(--bg-sunken);
+  color: inherit;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-2);
+  font: inherit;
+  width: 100%;
+  min-width: 0;
+}
+.source p {
+  margin: var(--space-2);
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+.bar,
+.find,
+.tabs,
+.footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  min-width: 0;
+}
+.bar,
+.find,
+.tabs {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.bar > button:nth-child(-n + 2) {
+  font-size: 1.4em;
+}
+.bar kbd,
+.footer,
+.source label {
+  font: inherit;
+  color: var(--ink-muted);
+  font-size: 0.92em;
+}
+.bar kbd {
+  margin-left: var(--space-2);
+}
+.bar .path {
+  direction: rtl;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--ink-muted);
+}
+.bar bdi {
+  direction: ltr;
+}
+.body,
+.reading,
+.layer {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.body,
+.reading,
+.layer:not([hidden]) {
+  display: flex;
+}
+.reading,
+.layer {
+  flex-direction: column;
+}
+.body {
+  position: relative;
+}
+.aside {
+  display: flex;
+  flex-direction: column;
+  width: clamp(208px, 28%, 320px);
+  border-right: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 0 var(--space-1);
+  gap: var(--space-1);
+}
+.aside > .tabs button:nth-last-child(2) {
+  margin-left: auto;
+}
+.list {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.list button,
+.menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.list button {
+  min-height: var(--row-h);
+}
+.list .group {
+  font-weight: bold;
+  color: var(--ink-primary);
+}
+.list strong {
+  display: block;
+  padding: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.empty {
+  margin: auto;
+  text-align: center;
+  max-width: 32ch;
+}
+.empty button {
+  display: block;
+  color: var(--accent);
+  margin: var(--space-2) auto;
+}
+.picker,
+.menu {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  z-index: 10;
+}
+.menu {
+  position: fixed;
+  width: 220px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.picker {
+  position: absolute;
+  top: calc(var(--control-h) + 7px);
+  left: clamp(4px, calc(50% - 250px), 112px);
+  width: min(500px, calc(100% - 8px));
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - var(--control-h) - 10px);
+  overflow: auto;
+}
+.picker .list {
+  flex: 0 1 auto;
+  max-height: 240px;
+}
+.picker .list button {
+  min-height: var(--control-h);
+}
+.picker .list span {
+  margin-left: var(--space-3);
+  color: var(--ink-muted);
+}
+.footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--border-subtle);
+}
+.paused {
+  color: var(--status-warn);
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (width < 600px) {
+  .bar kbd,
+  .footer span {
+    display: none;
+  }
+  .aside {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 5;
+    width: min(260px, 95%);
+    box-shadow: var(--shadow-elevated);
+  }
+  .tabs {
+    flex-wrap: wrap;
+  }
+}
+.openTabs {
+  position: relative;
+  padding: var(--space-2);
+}
+.openTabs select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.openTabs:focus-within {
+  outline: 2px solid var(--accent);
+}

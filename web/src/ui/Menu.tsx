@@ -21,6 +21,8 @@ export type MenuEntry =
       label: string;
       shortcut?: string;
       disabled?: boolean;
+      /** A toggle when present, including when unchecked. */
+      checked?: boolean;
       run: () => void;
     }
   | {
@@ -35,16 +37,17 @@ export type MenuEntry =
 
 interface Opener {
   trigger: HTMLElement;
+  active: boolean;
   open: (focus: "first" | "last") => void;
 }
 
-/** Lets Left and Right arrows move between neighboring menus, like a desktop menu bar. */
+/** Lets the mouse and arrow keys switch between menus in an open menu bar. */
 const MenuGroupContext = createContext<{ members: Set<Opener> } | null>(null);
 
 export function MenuGroup(props: { label: string; children: JSX.Element; class?: string }) {
   return (
     <MenuGroupContext value={{ members: new Set() }}>
-      <div role="group" aria-label={props.label} class={props.class}>
+      <div role="group" aria-label={props.label} class={[styles.group, props.class]}>
         {props.children}
       </div>
     </MenuGroupContext>
@@ -102,6 +105,10 @@ export function Menu(props: MenuProps) {
     get trigger() {
       return trigger as HTMLElement;
     },
+    get active() {
+      // A press-and-drag can reach the next button before the first click completes.
+      return this.trigger.matches(":active") || panel?.matches(":popover-open") === true;
+    },
     open: (focus) => show(focus),
   };
 
@@ -123,6 +130,15 @@ export function Menu(props: MenuProps) {
       hide(false);
       target.trigger.focus();
       target.open("first");
+    }
+  };
+
+  const onTriggerEnter = (event: PointerEvent) => {
+    if (!group || event.pointerType !== "mouse") {
+      return;
+    }
+    if ([...group.members].some((member) => member !== opener && member.active)) {
+      show("first");
     }
   };
 
@@ -221,6 +237,7 @@ export function Menu(props: MenuProps) {
         aria-label={props.ariaLabel}
         title={props.title}
         popovertarget={id}
+        onPointerEnter={onTriggerEnter}
         onKeyDown={onTriggerKey}
       >
         {props.label}
@@ -266,14 +283,20 @@ export function Menu(props: MenuProps) {
                   data-menu-item
                   data-label={"label" in entry ? entry.label : ""}
                   tabindex="-1"
-                  role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
-                  aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}
+                  role={
+                    entry.kind === "radio"
+                      ? "menuitemradio"
+                      : "checked" in entry
+                        ? "menuitemcheckbox"
+                        : "menuitem"
+                  }
+                  aria-checked={"checked" in entry ? aria(entry.checked) : undefined}
                   aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
                   class={styles.item}
                   onClick={() => activate(entry)}
                 >
                   <span class={styles.check} aria-hidden="true">
-                    {entry.kind === "radio" && entry.checked ? "✓" : ""}
+                    {"checked" in entry && entry.checked ? "✓" : ""}
                   </span>
                   <span class={styles.label}>{"label" in entry ? entry.label : ""}</span>
                   <Show when={entry.kind === "item" && entry.shortcut}>

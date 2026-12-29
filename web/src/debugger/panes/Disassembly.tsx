@@ -61,11 +61,14 @@ export function DisassemblyPane(props: { session: DebugSession }) {
   const [loading, setLoading] = createSignal(false);
   let list: HTMLOListElement | undefined;
 
-  const pc = () => (s.status() === "stopped" ? (s.frame()?.pc ?? null) : null);
+  const pc = () => s.shownFrame()?.pc ?? null;
 
   createEffect(
-    () => [pc(), s.epoch()] as const,
-    ([address]) => {
+    () => [s.frame()?.pc ?? null, s.held(), s.epoch()] as const,
+    ([address, held]) => {
+      if (held) {
+        return;
+      }
       setFailure("");
       if (address === null) {
         setRows([]);
@@ -117,8 +120,8 @@ export function DisassemblyPane(props: { session: DebugSession }) {
 
   // Interpreted and awaited frames have no program counter, so no instructions to show.
   const empty = () => {
-    if (s.status() === "stopped") {
-      return loading() || s.frame() === null
+    if (s.shownStatus() === "stopped") {
+      return loading() || s.shownFrame() === null
         ? "Loading instructions…"
         : "No instructions to show for this frame.";
     }

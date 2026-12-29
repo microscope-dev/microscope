@@ -8,5 +8,6 @@ export const debuggerProduct: Product = {
   cloudOnly: false,
   localOnly: true,
   workspaces: [/^\/app\/debug\/s\/[^/]+$/u],
+  workspaceNavigation: "menu",
   routes: () => import("./routes"),
 };

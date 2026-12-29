@@ -751,17 +751,21 @@ impl MacosTask {
             }
         }
 
+        // A step can patch while other threads run. The page cannot be executed until it is
+        // restored, so a thread that runs in it meanwhile would die of SIGBUS.
+        let _stopped = self.suspend()?;
+
         self.with_port(|task| -> Result<()> {
-            let regions = sys::mach_vm_regions(task).unwrap_or_default();
             for (page, page_patches) in by_page {
-                let restore_prot = regions
-                    .iter()
-                    .find(|r| page >= r.address && page < r.address.saturating_add(r.size))
-                    .map_or(VM_PROT_READ | VM_PROT_EXECUTE, |r| {
+                // Every step patches. Listing all the regions here took most of a step's time.
+                let restore_prot = sys::mach_vm_region_at(task, page).map_or(
+                    VM_PROT_READ | VM_PROT_EXECUTE,
+                    |r| {
                         (r.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE))
                             | VM_PROT_READ
                             | VM_PROT_EXECUTE
-                    });
+                    },
+                );
                 let rw = VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY;
                 if let Err(err) = sys::mach_vm_protect(task, page, PAGE_SIZE, false, rw) {
                     // Fallback without VM_PROT_COPY for already-writable anonymous/JIT pages.
@@ -817,12 +821,10 @@ impl MacosTask {
     }
 
     pub fn is_executable(&self, address: u64) -> Result<bool> {
-        let regions = self.vm_regions()?;
-        Ok(regions.iter().any(|r| {
-            address >= r.address
-                && address < r.address.saturating_add(r.size)
-                && (r.protection & VM_PROT_EXECUTE) != 0
-        }))
+        self.with_port(|task| {
+            sys::mach_vm_region_at(task, address)
+                .is_some_and(|region| region.protection & VM_PROT_EXECUTE != 0)
+        })
     }
 
     /// Reads up to `out.len()` active stack bytes starting at `sp` using an

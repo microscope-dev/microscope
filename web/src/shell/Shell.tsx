@@ -22,6 +22,7 @@ import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
 import { Dialog } from "../ui/Dialog";
+import type { MenuEntry } from "../ui/Menu";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
 import { useFormFactor } from "../ui/viewport";
@@ -32,6 +33,7 @@ import { folded, isFoldKey, setFolded } from "./fold";
 import { pageCommands } from "./pageCommands";
 import { type AccountActions, type Fold, SheetContents, Sidebar, Strip } from "./Sidebar";
 import { SignOutDialog } from "./SignOutDialog";
+import { WorkspaceNavigation } from "./WorkspaceMenus";
 
 import styles from "./Shell.module.css";
 
@@ -150,6 +152,7 @@ export function Shell(props: ShellProps) {
   // A real page that this mode hides, such as Machines under `microscope web`.
   const hidden = createMemo(() => products.hides(location.pathname, runtime.mode));
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
+  const menuNavigation = () => workspace() && area().workspaceNavigation === "menu";
 
   const requestSignOut = () => setSigningOut(true);
   useRecordVisits(() => Boolean(props.account));
@@ -162,8 +165,11 @@ export function Shell(props: ShellProps) {
       runtime.mode === "cloud" &&
       (props.account === null || (props.account === undefined && area().id === "auth")),
   );
-  const strip = () => signedOut() || factor() === "phone";
-  const fold = (): Fold => (factor() === "desktop" ? (folded() ? "unfold" : "fold") : "sheet");
+  const strip = () => !menuNavigation() && (signedOut() || factor() === "phone");
+  const fold = (): Fold => {
+    if (menuNavigation() || factor() !== "desktop") return "sheet";
+    return folded() ? "unfold" : "fold";
+  };
   // The sheet stands in for the sidebar, so it goes when the sidebar comes back or has to go.
   createEffect(
     () => signedOut() || fold() !== "sheet",
@@ -174,6 +180,23 @@ export function Shell(props: ShellProps) {
     },
   );
   const toggle = () => (fold() === "sheet" ? setSheet(true) : setFolded(!folded()));
+  const navigationItems: MenuEntry[] = [
+    { kind: "separator", id: "navigation-separator" },
+    {
+      kind: "item",
+      id: "search",
+      label: "Search commands…",
+      shortcut: "Ctrl+K",
+      run: () => setPalette(true),
+    },
+    {
+      kind: "item",
+      id: "navigation",
+      label: "Navigation and settings…",
+      shortcut: "[",
+      run: toggle,
+    },
+  ];
 
   const commands = createMemo((): Command[] => {
     const goTo: Command[] = [
@@ -320,17 +343,19 @@ export function Shell(props: ShellProps) {
       >
         Skip to content
       </a>
-      <Show
-        when={strip()}
-        fallback={
-          <Sidebar {...actions} fold={fold()} onFold={toggle} onSearch={() => setPalette(true)} />
-        }
-      >
-        <Strip
-          signedOut={signedOut()}
-          onMenu={() => setSheet(true)}
-          onSearch={() => setPalette(true)}
-        />
+      <Show when={!menuNavigation()}>
+        <Show
+          when={strip()}
+          fallback={
+            <Sidebar {...actions} fold={fold()} onFold={toggle} onSearch={() => setPalette(true)} />
+          }
+        >
+          <Strip
+            signedOut={signedOut()}
+            onMenu={() => setSheet(true)}
+            onSearch={() => setPalette(true)}
+          />
+        </Show>
       </Show>
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
         <Show when={!hidden()} fallback={<NotFound />}>
@@ -338,7 +363,9 @@ export function Shell(props: ShellProps) {
               instead of spinning. Anything else is a bug, so it goes to the console too. */}
           <Errored fallback={(error) => <PageFailure error={error()} />}>
             <WatcherContext value={watcher}>
-              <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+              <WorkspaceNavigation value={() => (menuNavigation() ? navigationItems : undefined)}>
+                <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+              </WorkspaceNavigation>
             </WatcherContext>
           </Errored>
         </Show>

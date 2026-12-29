@@ -43,6 +43,7 @@ export interface OutputLine {
 }
 
 export interface LineBreakpoint {
+  boundLine?: number | undefined;
   line: number;
   enabled: boolean;
   condition: string;
@@ -139,6 +140,9 @@ export function bind<T extends Bound>(each: T, result: unknown): T {
     ...each,
     id: typeof result.id === "number" ? result.id : null,
     verified: result.verified === true,
+    ...("line" in each
+      ? { boundLine: result.verified && typeof result.line === "number" ? result.line : undefined }
+      : {}),
     message: str(result.message),
   };
 }
@@ -227,6 +231,10 @@ export function parseShared(value: unknown): SharedBreakpoints | null {
         .filter((each) => typeof each.line === "number" && each.line > 0)
         .map((each) => ({
           line: Number(each.line),
+          boundLine:
+            each.verified === true && typeof each.boundLine === "number" && each.boundLine > 0
+              ? each.boundLine
+              : undefined,
           enabled: each.enabled !== false,
           condition: str(each.condition),
           hitCondition: str(each.hitCondition),

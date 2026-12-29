@@ -1832,3 +1832,59 @@ int main(void) {
     debugger.shutdown().await.expect("shut the debugger down");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A step that another thread's breakpoint cuts short can finish after that
+/// stop. Nobody waits for it by then, so it is not a stop of its own.
+#[tokio::test]
+async fn live_macos_steps_cut_short_by_other_threads_leave_nothing_behind() {
+    const STEPS: usize = 300;
+
+    let dir = temp_dir("cut-short");
+    let bin = compile_c(
+        &dir,
+        "cut_short",
+        r"
+#include <pthread.h>
+static _Atomic int calls, started;
+__attribute__((noinline)) void meet(void) { calls++; }
+static void *run(void *arg) {
+    for (started++; started < 4;) {}
+    for (;;) meet();
+    return arg;
+}
+int main(void) {
+    pthread_t threads[4];
+    for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, run, 0);
+    for (int i = 0; i < 4; i++) pthread_join(threads[i], 0);
+    return 0;
+}
+",
+        &[],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open the program");
+    let handle = debugger.handle();
+    handle
+        .add_breakpoint(BreakpointSpec::Function("meet".into()))
+        .await
+        .expect("break at meet");
+    handle.run().await.expect("run to meet");
+
+    for step in 0..STEPS {
+        let reason =
+            tokio::time::timeout(Duration::from_secs(5), handle.step(StepKind::OverSource))
+                .await
+                .unwrap_or_else(|_| panic!("step {step} never came back"))
+                .expect("step");
+        assert!(
+            matches!(
+                reason,
+                StopReason::Step { .. } | StopReason::Breakpoint { .. }
+            ),
+            "step {step}: {reason:?}"
+        );
+    }
+
+    debugger.shutdown().await.expect("shut the debugger down");
+    let _ = fs::remove_dir_all(&dir);
+}

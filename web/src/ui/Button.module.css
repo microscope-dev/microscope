@@ -20,12 +20,12 @@
   background: var(--bg-hover);
 }
 
-/* Every variant, primary included, drops its fill so it does not look clickable. */
-.button:disabled,
-.button[aria-disabled="true"] {
+/* Every variant, primary included, drops its fill so it does not look clickable. A busy one keeps
+   its look, since it can be clicked again in a moment. */
+.button:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"]) {
   border-color: var(--border-subtle);
   background: var(--bg-surface);
-  color: var(--ink-subtle);
+  color: var(--ink-disabled);
   cursor: not-allowed;
 }
 

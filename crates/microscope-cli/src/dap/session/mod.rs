@@ -300,6 +300,8 @@ impl Session {
             "setExpression" => super::inspect::eval::set_expression(self, arguments).await?,
             "dataBreakpointInfo" => self.data_breakpoint_info(arguments).await?,
             "modules" => self.modules(arguments).await?,
+            "microscope/mapSource" => self.map_source(&arguments)?,
+            "microscope/symbols" => self.source_symbols(&arguments)?,
             "loadedSources" => self.loaded_sources().await?,
             "breakpointLocations" => self.breakpoint_locations(arguments)?,
             "gotoTargets" => self.goto_targets(arguments)?,
@@ -353,6 +355,7 @@ impl Session {
             run_in_terminal: arguments.supports_run_in_terminal_request.unwrap_or(false),
             start_debugging: arguments.supports_start_debugging_request.unwrap_or(false),
             drawings: arguments.supports_microscope_drawings.unwrap_or(false),
+            exact_paths: arguments.require_exact_source_paths.unwrap_or(false),
         };
         self.phase = Phase::Initialized { configured: false };
         self.client.respond(header, Ok(capabilities())).await?;
@@ -464,6 +467,93 @@ impl Session {
         }
     }
 
+    fn map_source(&mut self, args: &Value) -> Result<Value, ErrorBody> {
+        let from = args
+            .get("recorded")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .ok_or_else(|| ErrorBody::new("Missing recorded path"))?;
+        let local = args
+            .get("local")
+            .and_then(Value::as_str)
+            .map(Path::new)
+            .filter(|p| p.is_absolute() && p.is_file())
+            .and_then(|p| p.canonicalize().ok())
+            .ok_or_else(|| ErrorBody::new("Choose an existing file by absolute path"))?;
+        let target = self
+            .phase
+            .target_mut()
+            .ok_or_else(|| ErrorBody::new("Load a target first"))?;
+        if !target
+            .handle
+            .module_image()
+            .source_files()
+            .iter()
+            .any(|file| file.path.as_path() == from)
+        {
+            return Err(ErrorBody::new("This path isn't recorded in the program"));
+        }
+        let directory = args.get("directory") == Some(&Value::Bool(true));
+        let (old, new) = if directory {
+            if from.file_name() != local.file_name() {
+                return Err(ErrorBody::new("Folder mapping requires matching filenames"));
+            }
+            (
+                from.parent()
+                    .filter(|p| p.parent().is_some())
+                    .ok_or_else(|| ErrorBody::new("Choose a more specific folder"))?,
+                local
+                    .parent()
+                    .ok_or_else(|| ErrorBody::new("Missing folder"))?,
+            )
+        } else {
+            (from, local.as_path())
+        };
+        let mut map = microscope_engine::SourcePathMap::new();
+        map.push(old, new).map_err(error)?;
+        let mut matches = BTreeMap::new();
+        for file in target.handle.module_image().source_files() {
+            let candidates = map.candidates(&file.path);
+            if let Some(candidate) = candidates
+                .first()
+                .filter(|p| *p != file.path.as_path() && p.is_file())
+            {
+                let real = candidate
+                    .canonicalize()
+                    .map_err(|_| ErrorBody::new("Cannot resolve source"))?;
+                if directory && !real.starts_with(new)
+                    || matches.insert(real, file.path.clone()).is_some()
+                {
+                    return Err(ErrorBody::new("This folder mapping is ambiguous"));
+                }
+            }
+        }
+        if !matches.contains_key(&local) {
+            return Err(ErrorBody::new("The mapping does not resolve this path"));
+        }
+        for file in target.handle.module_image().source_files() {
+            for path in target.source_paths.candidates(&file.path) {
+                if let Ok(real) = path.canonicalize() {
+                    if matches.get(&real).is_some_and(|other| other != &file.path) {
+                        return Err(ErrorBody::new(
+                            "Another recorded source already uses this local file",
+                        ));
+                    }
+                    if path != *file.path && matches.values().any(|old| old == &file.path) {
+                        return Err(ErrorBody::new("This source is already mapped"));
+                    }
+                }
+            }
+        }
+        target.source_paths.push(old, new).map_err(error)?;
+        target.recorded_paths = None;
+        target.handle = target
+            .handle
+            .clone()
+            .with_source_paths(target.source_paths.clone());
+        Ok(json!({"path":local}))
+    }
+
     pub(super) fn local_path(&self, recorded: &Path) -> PathBuf {
         let Some(target) = self.phase.target() else {
             return recorded.to_owned();
@@ -473,7 +563,7 @@ impl Session {
             .source_paths
             .candidates(recorded)
             .into_iter()
-            .find(|candidate| candidate.exists())
+            .find_map(|candidate| candidate.canonicalize().ok())
             .unwrap_or_else(|| recorded.to_owned())
     }
 
@@ -502,17 +592,24 @@ impl Session {
             return recorded.clone();
         }
 
+        // Project browsers can open unrelated files. They only bind canonical
+        // identities or explicit maps. External editors also support Go trimpath
+        // builds via unique multi-component suffixes of relative build paths.
+        if self.support.exact_paths {
+            return client.to_owned();
+        }
+
         let components = client.components().collect::<Vec<_>>();
 
-        for kept in (1..=components.len()).rev() {
+        let minimum = if client.is_absolute() { 2 } else { 1 };
+        for kept in (minimum..=components.len()).rev() {
             let suffix = components
                 .iter()
                 .skip(components.len() - kept)
                 .collect::<PathBuf>();
-            let mut matches = image
-                .source_files()
-                .iter()
-                .filter(|file| file.path.ends_with(&suffix));
+            let mut matches = image.source_files().iter().filter(|file| {
+                (!client.is_absolute() || file.path.is_relative()) && file.path.ends_with(&suffix)
+            });
             if let (Some(only), None) = (matches.next(), matches.next()) {
                 return only.path.as_ref().clone();
             }

@@ -30,8 +30,17 @@ const devCookie: NonNullable<ProxyOptions["configure"]> = (proxy) => {
   });
 };
 
+/**
+ * A running `microscope debug --web`, such as http://127.0.0.1:7341, to develop against instead of
+ * services. Open the link it printed first: the cookie that sets is good for every port. It only
+ * answers its own pages, so requests must name it as their origin.
+ */
+const session = process.env.MICROSCOPE_SESSION_URL;
+
 const apiProxy: Record<string, ProxyOptions> = {
-  "/api": { target: services, changeOrigin: true, configure: devCookie },
+  "/api": session
+    ? { target: session, changeOrigin: true, ws: true, headers: { origin: session } }
+    : { target: services, changeOrigin: true, configure: devCookie },
   "/buildid": { target: services, changeOrigin: true, configure: devCookie },
 };
 

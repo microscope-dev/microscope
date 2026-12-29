@@ -254,6 +254,7 @@ pub struct InitializeArguments {
     pub supports_ansi_styling: Option<bool>,
 
     pub supports_microscope_drawings: Option<bool>,
+    pub require_exact_source_paths: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]

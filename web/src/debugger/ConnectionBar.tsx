@@ -24,7 +24,7 @@ const narrow =
   };
 
 /** One line that says whether the session is reachable and who is here. */
-export function ConnectionBar(props: { connection: Connection }) {
+export function ConnectionBar(props: { connection: Connection; status?: SessionStatus }) {
   const state = () => props.connection.state();
   const pages = () => props.connection.presence()?.pages.length ?? 1;
 
@@ -48,7 +48,7 @@ export function ConnectionBar(props: { connection: Connection }) {
         <Match when={narrow("open", state)()}>
           {(open) => (
             <output class={styles.text}>
-              <span>{STATUS[props.connection.status()]}</span>
+              <span>{STATUS[props.status ?? props.connection.status()]}</span>
               <span>{pages() === 1 ? "Only you" : `${pages()} people watching`}</span>
               <Show when={open().hello.role === "view"}>
                 <span class={styles.badge}>View only</span>

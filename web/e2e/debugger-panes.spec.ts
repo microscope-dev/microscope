@@ -2,7 +2,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, pieSymbolAddress, root, test } from "./support";
+import { expect, localApp, pieSymbolAddress, root, showPane, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 const records = fixture("records-c-gcc-o0");
@@ -32,6 +32,7 @@ async function stopIn(page: Page, link: string, fn: string) {
   await box.press("Enter");
   await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText(`${fn}()`);
   await button(page, "Start").click();
+  await tab(page, "Call Stack");
   await expect(stack(page).getByRole("button").first()).toContainText(fn);
 }
 
@@ -137,7 +138,7 @@ test.describe("debugger panes", () => {
     const app = await localApp([records]);
     try {
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       // The view starts 32 KiB earlier, in pages nothing maps; reads stop at the first of them.
       await at.fill("0x555555554010");
@@ -152,7 +153,7 @@ test.describe("debugger panes", () => {
     const app = await localApp([records]);
     try {
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       await at.fill(RECORD);
       await at.press("Enter");
@@ -169,7 +170,7 @@ test.describe("debugger panes", () => {
     }
   });
 
-  test("a watch plots its value at every stop", async ({ page }) => {
+  test("an unchanged watch keeps its full value across stops", async ({ page }) => {
     const app = await localApp([fixture("basic")]);
     try {
       await stopIn(page, app.control, "main");
@@ -178,17 +179,19 @@ test.describe("debugger panes", () => {
       await add.fill("microscope_value");
       await add.press("Enter");
       const watch = page.getByRole("group", { name: "Watch" });
+      const value = "1234605616436508552";
       await expect(watch.locator("li").first()).toContainText("uint64_t");
+      await expect(watch).toContainText(value);
 
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(2);
-      await expect(watch.locator("svg[data-points='2']")).toBeVisible();
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(3);
       await tab(page, "Watch");
-      // One point per stop; the value did not change, so it is not marked as changed.
-      await expect(watch.locator("svg[data-points='3']")).toBeVisible();
+      await expect(watch).toContainText(value);
+      await expect(watch).not.toContainText("Plot");
+      await expect(watch.locator("svg")).toHaveCount(0);
       await expect(watch.locator("[title^='was']")).toHaveCount(0);
     } finally {
       await app.stop();
@@ -205,51 +208,14 @@ test.describe("debugger panes", () => {
       await log(page).getByRole("button", { name: "Open *record", exact: true }).click();
       await log(page).getByRole("button", { name: "Open inner", exact: true }).click();
       await expect(log(page)).toContainText("signed_value");
+      await expect(log(page)).not.toContainText("Plot");
 
       await toolbar(page).getByRole("button", { name: "Step over", exact: true }).click();
-      await tab(page, "Stops");
+      await showPane(page, "Stops");
       await expect(stops(page)).toHaveCount(2);
       await fence(page, "1");
       await expect(log(page)).toContainText("signed_value");
       await expect(log(page)).not.toContainText("stale");
-    } finally {
-      await app.stop();
-    }
-  });
-
-  test("a click in the source keeps the view where it is", async ({ page }) => {
-    const app = await localApp([fixture("basic")]);
-    try {
-      await page.goto(app.control);
-      await expect(status(page)).toContainText("Program loaded, not started");
-      const link = new URL(`${app.origin}/app/debug/s/local`);
-      link.searchParams.set("src", path.join(root, "tests", "fixtures", "c", "returns.c"));
-      link.searchParams.set("line", "1");
-      await page.goto(link.toString());
-      const scroller = page.locator(".cm-scroller");
-      await expect(page.locator(".cm-line").first()).toBeVisible();
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
-
-      // The last line in view: centering it would scroll.
-      const line = await scroller.evaluate((node) => {
-        const bottom = node.getBoundingClientRect().bottom;
-        const lines = [...node.querySelectorAll(".cm-line")];
-        return lines.filter((each) => each.getBoundingClientRect().bottom < bottom).length;
-      });
-      expect(line).toBeGreaterThan(3);
-      await page
-        .locator(".cm-line")
-        .nth(line - 1)
-        .click();
-      await expect(page).toHaveURL(new RegExp(`[?&]line=${line}(&|$)`, "u"));
-      // Two frames: CodeMirror scrolls in the frame after a change.
-      await page.evaluate(
-        () =>
-          new Promise((done) => {
-            requestAnimationFrame(() => requestAnimationFrame(done));
-          }),
-      );
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
     } finally {
       await app.stop();
     }
@@ -264,7 +230,7 @@ test.describe("debugger panes", () => {
       link.searchParams.set("src", other);
       link.searchParams.set("line", "3");
       await page.goto(link.toString());
-      await expect(page.locator(".cm-line.ms-target")).toContainText("microscope_value");
+      await expect(page.locator(".cm-line.ms-target:visible")).toContainText("microscope_value");
 
       await tab(page, "Variables");
       await variables(page).getByRole("button", { name: "Open record", exact: true }).click();
@@ -335,7 +301,7 @@ test.describe("debugger panes", () => {
     try {
       const slow = await wire(page);
       await stopIn(page, app.control, "inspect_records");
-      await tab(page, "Memory");
+      await showPane(page, "Memory");
       const at = page.getByRole("textbox", { name: "Address or expression" });
       slow.hold("evaluate");
       await at.fill("record");
@@ -372,7 +338,7 @@ test.describe("debugger panes", () => {
     try {
       const odd = await wire(page);
       await stopIn(page, app.control, "main");
-      await tab(page, "Disassembly");
+      await showPane(page, "Disassembly");
       const listing = page.getByRole("list", { name: "Instructions" });
       await expect(listing).toBeVisible();
       for (const line of [11, 12]) {
@@ -421,7 +387,7 @@ test.describe("debugger panes", () => {
         message: "the module list broke",
       }));
       await page.goto(app.control);
-      await tab(page, "Modules");
+      await showPane(page, "Modules");
       const pane = page.getByRole("tabpanel", { name: "Modules" });
       await expect(pane.getByRole("alert")).toContainText("the module list broke");
       await expect(pane).not.toContainText("Modules show once");

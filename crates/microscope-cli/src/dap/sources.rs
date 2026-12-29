@@ -134,6 +134,35 @@ impl Session {
             .await
     }
 
+    pub(super) fn source_symbols(&self, args: &Value) -> Result<Value, ErrorBody> {
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        let handle = self.target_handle()?;
+        let image = handle.module_image();
+        let mut results = BTreeSet::new();
+        for f in image.functions() {
+            if !f.name().to_lowercase().contains(&query) {
+                continue;
+            }
+            let location = f.declaration().and_then(|d| {
+                image
+                    .source_file(d.file)
+                    .map(|file| (self.local_path(&file.path), d.line.get()))
+            });
+            results.insert((f.name(), location));
+            if results.len() >= 300 {
+                break;
+            }
+        }
+        Ok(json!({"symbols":results.into_iter().map(|(name,location)|{
+            let (path,line)=location.filter(|(path, _)| path.is_absolute() && path.is_file()).unwrap_or_default();
+            json!({"name":name,"path":path,"line":line})
+        }).collect::<Vec<_>>() }))
+    }
+
     pub(super) async fn loaded_sources(&mut self) -> Result<Value, ErrorBody> {
         let handle = self.target_handle()?;
         let is_node = microscope_engine::is_node_executable(&handle.executable());
@@ -158,6 +187,38 @@ impl Session {
         }
 
         let mut scripts = BTreeMap::<PathBuf, LoadedSourceKind>::new();
+        let python = handle
+            .executable()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("python"));
+        if python && let Some(launch) = self.launch_start() {
+            let mut args = launch.arguments.iter();
+            while let Some(arg) = args.next() {
+                let name = arg.to_string_lossy();
+                if matches!(name.as_ref(), "-c" | "-m" | "-") {
+                    break;
+                }
+                if matches!(name.as_ref(), "-W" | "-X" | "--check-hash-based-pycs") {
+                    args.next();
+                    continue;
+                }
+                if name.starts_with('-') {
+                    continue;
+                }
+                let path = launch
+                    .working_directory
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(arg);
+                if let Ok(script) = path.canonicalize()
+                    && script.is_file()
+                {
+                    scripts.insert(script, LoadedSourceKind::Script);
+                }
+                break;
+            }
+        }
         if is_node && let Some(launch) = self.launch_start() {
             for path in
                 extract_node_launch_scripts(&launch.arguments, launch.working_directory.as_deref())
@@ -175,7 +236,7 @@ impl Session {
             }
         }
 
-        let native_is_runtime = is_node || !scripts.is_empty();
+        let native_is_runtime = is_node || python || !scripts.is_empty();
         let mut ordered = Vec::with_capacity(scripts.len() + native.len());
         for (path, &kind) in &scripts {
             ordered.push((kind, path.clone()));

@@ -21,6 +21,12 @@
   gap: var(--space-1);
 }
 
+.ending {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--status-warn-bg);
+}
+
 .toolbar {
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-2);

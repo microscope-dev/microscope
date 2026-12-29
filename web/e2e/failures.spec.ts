@@ -4,7 +4,15 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { watchErrors } from "./health";
-import { capture, expect, localApp, root, test } from "./support";
+import {
+  capture,
+  enableInstructionStepping,
+  expect,
+  localApp,
+  root,
+  showPane,
+  test,
+} from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 const HEAD = capture("shop-head.usprof");
@@ -41,11 +49,8 @@ test.describe("failure modes", () => {
       await expect(status(page)).toContainText("Stopped");
       await expect(stack).toContainText("_start");
       // The session is the same one: it steps on from where it stopped.
-      await page
-        .getByRole("toolbar", { name: "Run controls" })
-        .getByLabel("By instruction")
-        .check();
-      await page.getByRole("tab", { name: "Stops", exact: true }).click();
+      await enableInstructionStepping(page);
+      await showPane(page, "Stops");
       const stops = page.getByRole("list", { name: "Stop history" }).getByRole("listitem");
       const before = await stops.count();
       await page.keyboard.press("F11");

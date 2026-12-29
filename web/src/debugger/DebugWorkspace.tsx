@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, lazy, Loading, onSettled, untrack } from "solid-js";
+import { lazy, Loading, onSettled, untrack } from "solid-js";
 
 import {
   createDock,
@@ -23,10 +23,12 @@ import { DisassemblyPane } from "./panes/Disassembly";
 import { CallStack, Output, RunToolbar, Stops, Tasks, Threads } from "./panes/Execution";
 import { MemoryPane } from "./panes/Memory";
 import { ModulesPane, SignalsPane } from "./panes/Program";
-import { type Focus, SourcePane } from "./panes/Source";
+import { createLocals, type Focus, SourcePane } from "./panes/Source";
 import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
 import { debuggerProduct } from "./product";
 import { createDebugSession, type DebugSession } from "./session";
+import { SourceMenu, StoppedLine } from "./source/Browser";
+import { createNavigation, type Navigation } from "./source/navigation";
 
 import styles from "./panes.module.css";
 
@@ -44,7 +46,6 @@ const DrawingsPane = lazy(() => import("./panes/Drawings"), { export: "DrawingsP
 /** What the debugger's panes render with. */
 interface PaneContext {
   session: DebugSession;
-  focus: () => Focus;
   setFocus: (next: Focus) => void;
   showMemory: (address: string) => void;
 }
@@ -56,9 +57,7 @@ const of = (
 ): PaneDef<PaneContext> => ({ id, title, render });
 
 const PANES = definePanes({ product: debuggerProduct }, [
-  of("source", "Source", (c) => (
-    <SourcePane session={c.session} focus={c.focus} setFocus={c.setFocus} />
-  )),
+  of("source", "Source", () => null),
   of("disassembly", "Disassembly", (c) => <DisassemblyPane session={c.session} />),
   of("console", "Console", (c) => <ConsolePane session={c.session} />),
   of("output", "Output", (c) => <Output session={c.session} />),
@@ -86,8 +85,26 @@ const PANES = definePanes({ product: debuggerProduct }, [
   of("modules", "Modules", (c) => <ModulesPane session={c.session} />),
 ]);
 
-/** Runtime state gets most of the screen; the debugger inspects a process, it does not edit. */
 const DEBUG_PRESETS: readonly Preset[] = [
+  {
+    id: "balanced",
+    label: "Balanced",
+    layout: split(
+      "row",
+      [
+        split("column", [group(["source"]), group(["console", "output"])], [0.72, 0.28]),
+        split(
+          "column",
+          [
+            group(["variables", "watch", "drawings", "registers"]),
+            group(["stack", "breakpoints", "threads", "tasks"]),
+          ],
+          [0.61, 0.39],
+        ),
+      ],
+      [0.63, 0.37],
+    ),
+  },
   {
     id: "runtime",
     label: "Runtime first",
@@ -177,7 +194,8 @@ const control = (
 /**
  * F5, F6, F10, F11 and their Shift and Ctrl forms, as in other debuggers. They work from text
  * fields too, since they type nothing; a key that does nothing now stays the browser's, so F5
- * still reloads a page with nothing to continue.
+ * still reloads a page with nothing to continue. While the program runs, though, it is a Continue
+ * pressed twice, and a reload would lose the console and the output.
  */
 function runKeys(session: DebugSession) {
   const onKey = (event: KeyboardEvent) => {
@@ -190,7 +208,11 @@ function runKeys(session: DebugSession) {
     if (event.ctrlKey) {
       ran = event.key === "F5" && shift && run.restart();
     } else if (event.key === "F5") {
-      ran = shift ? run.stop() : session.status() === "loaded" ? run.start() : run.continue();
+      ran = shift
+        ? run.stop()
+        : session.status() === "loaded"
+          ? run.start()
+          : run.continue() || run.again() || session.moving();
     } else if (event.key === "F6" && !shift) {
       ran = run.pause();
     } else if (event.key === "F10" && !shift) {
@@ -223,41 +245,33 @@ function Debugger(props: DebuggerProps) {
   const connection = untrack(() => props.connection);
   const session = createDebugSession(connection);
   const [query, setQuery] = useQuery(FOCUS);
-  const focus = (): Focus => query();
-  const setFocus = (next: Focus) => setQuery(next, { replace: true });
-  // Each stop or frame pick moves the view to it, except the first: a shared link opened on a
-  // stopped program keeps the place it points at. Frames exist only while stopped, so running,
-  // and values changing in place, move nothing.
-  let keepLink = untrack(() => query().src !== "");
-  let followed: string | null = null;
-  createEffect(
-    () => {
-      const frame = session.frame();
-      const stop = session.stops()[0]?.seq ?? 0;
-      return frame ? `${stop}:${session.threadId()}:${frame.id}` : null;
+  let dock: Dock;
+  const locals = createLocals(session);
+  dock = createDock({
+    panes: PANES,
+    context: () => context,
+    presets: DEBUG_PRESETS,
+    get documents() {
+      return nav.documents;
     },
-    (key) => {
-      // A stop's details filling in later runs this again, but it is not a new place to go.
-      const frame = untrack(session.frame);
-      if (key === null || key === followed || frame === null) {
-        return;
-      }
-      followed = key;
-      if (keepLink) {
-        keepLink = false;
-        return;
-      }
-      setFocus({ src: frame.source?.path ?? "", line: frame.line });
-    },
+  });
+  const nav: Navigation = createNavigation(
+    session,
+    connection,
+    untrack(query),
+    (next) => setQuery({ src: next.src, line: next.line }, { replace: true }),
+    () => dock,
+    (id) => <SourcePane id={id} nav={nav} session={session} locals={locals} />,
   );
-  // The dock is made below; Mem buttons only run after it exists.
-  let dock: Dock | undefined;
-  const showMemory = (address: string) => {
-    session.setMemoryAt(address);
-    dock?.show("memory");
+  const context: PaneContext = {
+    session,
+    setFocus: (next) => nav.show(next),
+    showMemory: (address) => {
+      session.setMemoryAt(address);
+      dock.show("memory");
+    },
   };
-  const context: PaneContext = { session, focus, setFocus, showMemory };
-  dock = createDock({ panes: PANES, context: () => context, presets: DEBUG_PRESETS });
+
   runKeys(session);
 
   const viewLink = () => {
@@ -274,6 +288,79 @@ function Debugger(props: DebuggerProps) {
     {
       label: "File",
       items: [
+        {
+          kind: "item",
+          id: "open-file",
+          label: "Open file…",
+          shortcut: /Mac/u.test(navigator.platform) ? "⌘P" : "Ctrl+P",
+          run: () => nav.openPicker(),
+        },
+        { kind: "item", id: "browse-files", label: "Files", run: () => nav.sidebar("files") },
+        {
+          kind: "item",
+          id: "search-files",
+          label: "Search in files…",
+          shortcut: "Ctrl+Shift+F",
+          get disabled() {
+            return !session.canControl();
+          },
+          run: () => nav.sidebar("search"),
+        },
+        {
+          kind: "item",
+          id: "go-line",
+          label: "Go to line…",
+          shortcut: "Ctrl+G",
+          run: () => nav.openPicker(":"),
+        },
+        {
+          kind: "item",
+          id: "outline",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "File outline…",
+          run: () => nav.openPicker("@"),
+        },
+        {
+          kind: "item",
+          id: "symbols",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "Go to symbol…",
+          run: () => nav.openPicker("#"),
+        },
+        {
+          kind: "item",
+          id: "definition",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "Go to Definition",
+          shortcut: "F12",
+          run: () => nav.symbol(nav.current()),
+        },
+        {
+          kind: "item",
+          id: "side-definition",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "Open Definition to Side",
+          run: () => nav.symbol(nav.current(), false, true),
+        },
+        {
+          kind: "item",
+          id: "references",
+          get disabled() {
+            return !session.canControl();
+          },
+          label: "Find References",
+          shortcut: "Shift+F12",
+          run: () => nav.symbol(nav.current(), true),
+        },
+        { kind: "separator", id: "sharing" },
         {
           kind: "item",
           id: "copy-link",
@@ -296,9 +383,16 @@ function Debugger(props: DebuggerProps) {
     {
       label: "Debug",
       items: [
-        control("start", "Start", "F5", session.can.start, session.run.start),
+        control(
+          "start",
+          "Start",
+          "F5",
+          () => session.can.start() || session.can.again(),
+          () => session.run.start() || session.run.again(),
+        ),
         control("continue", "Continue", "F5", session.can.continue, session.run.continue),
         control("pause", "Pause", "F6", session.can.pause, session.run.pause),
+        { kind: "separator", id: "before-steps" },
         control("step-over", "Step over", "F10", session.can.step, () => session.run.step("next")),
         control("step-into", "Step into", "F11", session.can.step, () =>
           session.run.step("stepIn"),
@@ -306,6 +400,19 @@ function Debugger(props: DebuggerProps) {
         control("step-out", "Step out", "Shift+F11", session.can.step, () =>
           session.run.step("stepOut"),
         ),
+        {
+          kind: "item",
+          id: "step-by-instruction",
+          label: "Step by instruction",
+          get checked() {
+            return session.granularity() === "instruction";
+          },
+          get disabled() {
+            return !session.canControl() || session.core();
+          },
+          run: () => session.setGranularity((now) => (now === "line" ? "instruction" : "line")),
+        },
+        { kind: "separator", id: "after-steps" },
         control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
         control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
       ],
@@ -318,8 +425,10 @@ function Debugger(props: DebuggerProps) {
       <div class={styles.toolbar}>
         <WorkspaceMenus menus={menus} />
         <RunToolbar session={session} />
-        <ConnectionBar connection={connection} />
+        <StoppedLine nav={nav} />
+        <ConnectionBar connection={connection} status={session.shownStatus()} />
       </div>
+      <SourceMenu nav={nav} />
       <DockView dock={dock} label={`${props.title} panes`} />
     </div>
   );

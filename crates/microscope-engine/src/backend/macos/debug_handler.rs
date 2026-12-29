@@ -533,6 +533,10 @@ impl ProcessState {
             }
             return;
         }
+        if !single_step && let Some(late) = self.late_stops.get_mut(&resumed_tid) {
+            // The thread finished a step after another stop ended that step. Nobody waits for it.
+            late.retain(|(_, siginfo)| siginfo.code != TRAP_TRACE);
+        }
         if self.report_late_stop(resumed_tid) || started {
             return;
         }
@@ -801,10 +805,26 @@ impl ExceptionHandler for DebugExceptionHandler {
                 return;
             };
 
+            let cur_task_raw = st.task.with_port(SendRight::as_raw).unwrap_or(0);
+            let has_exec_swap = batch
+                .iter()
+                .any(|e| e.task_pid == Some(st.pid) && e.task_port.as_raw() != cur_task_raw);
+
+            // A thread can trap just before it is stopped, and the trap can arrive while
+            // another thread steps alone. `Controller` hears of it only when its own thread
+            // goes on, so the step has to go on too.
+            let only_late = st.suspend.is_none()
+                && !has_exec_swap
+                && batch
+                    .iter()
+                    .all(|e| st.stopped.contains(&ThreadId::new(e.thread_id)));
+
             // Release any transient single-thread sibling guards now that `task_suspend2` holds the task.
-            st.sibling_guards.clear();
-            if suspend.is_some() {
-                st.suspend = suspend;
+            if !only_late {
+                st.sibling_guards.clear();
+                if suspend.is_some() {
+                    st.suspend = suspend;
+                }
             }
 
             // Reconcile live Darwin threads (silent creation & exit).
@@ -813,15 +833,11 @@ impl ExceptionHandler for DebugExceptionHandler {
             // carries an `execve` replacement task port (the pre-`exec` `st.task`
             // has already been torn down by XNU and must not emit spurious thread
             // exits before `EVENT_EXEC`).
-            let cur_task_raw = st.task.with_port(SendRight::as_raw).unwrap_or(0);
-            let has_exec_swap = batch
-                .iter()
-                .any(|e| e.task_pid == Some(st.pid) && e.task_port.as_raw() != cur_task_raw);
             let hot_single_step = batch.len() == 1
                 && batch
                     .first()
                     .is_some_and(|e| st.stepping.contains_key(&ThreadId::new(e.thread_id)));
-            let (added, removed) = if hot_single_step || has_exec_swap {
+            let (added, removed) = if hot_single_step || has_exec_swap || only_late {
                 (Vec::new(), Vec::new())
             } else {
                 st.refresh_threads_locked()

@@ -99,6 +99,7 @@ struct State {
     routes: BTreeMap<u64, Route>,
     pages: BTreeMap<u64, Page>,
     next_client: u64,
+    session_key: String,
     capabilities: Value,
     status: Status,
     stop: Value,
@@ -124,6 +125,7 @@ impl Hub {
             routes: BTreeMap::new(),
             pages: BTreeMap::new(),
             next_client: 1,
+            session_key: String::new(),
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,
@@ -212,6 +214,9 @@ impl Hub {
         }
 
         self.with(|state| {
+            // A reload can restore tabs. Never use a bearer token as a storage key.
+            state.session_key =
+                format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
             state.status = Status::Loaded;
             broadcast(
                 state,
@@ -585,6 +590,7 @@ fn join(
 fn hello(client: u64, role: Role, version: &str, state: &State, links: Value) -> Value {
     json!({
         "type": "hello",
+        "sessionKey":state.session_key,
         "client": client,
         "role": role,
         "version": version,
@@ -656,6 +662,7 @@ fn initialize() -> Value {
         "supportsMemoryEvent": true,
         "supportsProgressReporting": true,
         "supportsMicroscopeDrawings": true,
+        "requireExactSourcePaths":true,
     })
 }
 
@@ -699,7 +706,7 @@ fn success(id: u32, command: &str, body: &Value, binary: Option<&str>) -> Value 
     response
 }
 
-fn failure(id: u32, command: &str, code: &str, message: &str) -> Value {
+pub(super) fn failure(id: u32, command: &str, code: &str, message: &str) -> Value {
     json!({
         "type": "response",
         "id": id,
@@ -795,6 +802,7 @@ mod tests {
             routes: BTreeMap::new(),
             pages: BTreeMap::new(),
             next_client: 3,
+            session_key: "test-session".to_owned(),
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,

@@ -90,7 +90,7 @@ export function BreakpointsPane(props: {
           aria-label="Expression to watch"
           placeholder="Watch expression…"
           value={watched()}
-          disabled={off() || s.status() !== "stopped"}
+          disabled={off() || s.shownStatus() !== "stopped"}
           onInput={(event) => setWatched(event.currentTarget.value)}
         />
         <select
@@ -103,7 +103,7 @@ export function BreakpointsPane(props: {
           <option value="write">writes</option>
           <option value="readWrite">reads and writes</option>
         </select>
-        <Button type="submit" disabled={off() || s.status() !== "stopped"}>
+        <Button type="submit" disabled={off() || s.shownStatus() !== "stopped"}>
           Watch
         </Button>
       </form>

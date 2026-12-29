@@ -5,7 +5,16 @@ import type { Page } from "@playwright/test";
 import { expect, signedIn, test } from "./accounts";
 import { cdpFor, expectFlat, usage, watchErrors, watchWasm } from "./health";
 import { orgByApi } from "./orgs";
-import { capture, localApp, refreshDashboard, root, skipServices, unique } from "./support";
+import {
+  capture,
+  enableInstructionStepping,
+  localApp,
+  refreshDashboard,
+  root,
+  showPane,
+  skipServices,
+  unique,
+} from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -42,10 +51,8 @@ test.describe("soak", () => {
       await expect(status).toContainText("Program loaded, not started");
       await page.keyboard.press("F5");
       await expect(status).toContainText("Stopped");
-      await page
-        .getByRole("toolbar", { name: "Run controls" })
-        .getByLabel("By instruction")
-        .check();
+      await enableInstructionStepping(page);
+      await showPane(page, "Stops");
 
       const step = async (times: number) => {
         for (let at = 0; at < times; at += 1) {
@@ -61,8 +68,8 @@ test.describe("soak", () => {
       // (MOST_STOPS in debugger/session.ts), so measuring while it fills counts its rows.
       // By then V8 has also compiled the hot code.
       await step(MOST_STOPS + 20);
-      // Its pane is a hidden tab, so count the rendered rows rather than what is on screen.
-      await expect(page.locator('ol[aria-label="Stop history"] > li')).toHaveCount(MOST_STOPS);
+      const history = page.getByRole("list", { name: "Stop history" });
+      await expect(history.getByRole("listitem")).toHaveCount(MOST_STOPS);
       const cdp = await cdpFor(page);
       const before = await usage(page, cdp);
       await step(100);

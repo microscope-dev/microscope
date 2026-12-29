@@ -24,6 +24,8 @@ export interface Product {
   localOnly?: boolean;
   /** Full paths that are rearrangeable workspaces; everything else is an App Page. */
   workspaces?: readonly RegExp[];
+  /** A full-width workspace can put navigation in its first menu instead of a sidebar. */
+  workspaceNavigation?: "sidebar" | "menu";
   /**
    * Its pages, with paths relative to `base`. Pass `() => import("./routes")` so the table and
    * its pages load only when someone opens the product.
@@ -59,10 +61,7 @@ const owns = (product: Product, path: string) =>
   path === product.base || (!product.exact && path.startsWith(`${product.base}/`));
 
 /** What a page belongs to: a product, the sign-in pages, or nothing. */
-export interface Area {
-  id: string;
-  label: string;
-}
+export type Area = Pick<Product, "id" | "label" | "workspaceNavigation">;
 
 const AUTH: Area = { id: "auth", label: "Sign in" };
 const MISSING: Area = { id: "missing", label: "Not found" };

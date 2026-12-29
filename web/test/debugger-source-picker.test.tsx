@@ -3,11 +3,12 @@ import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import type { Connection } from "../src/debugger/connection";
-import { type Focus, SourcePane } from "../src/debugger/panes/Source";
+import { type Focus } from "../src/debugger/panes/Source";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession } from "../src/debugger/session";
 import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
 import { expectAccessible, render } from "./render";
+import { SourceHarness as SourcePane } from "./sourceHarness";
 
 function fakeConnection(
   handler: (command: string, args?: unknown) => Reply["body"],
@@ -93,13 +94,11 @@ test("SourcePane lists program scripts first, updates on loadedSource, and hides
     const [focus, setFocus] = createSignal<Focus>({ src: "", line: 0 });
     render(() => <SourcePane session={session} focus={focus} setFocus={setFocus} />);
 
-    const picker = page.getByRole("combobox", { name: "Source file" });
+    await userEvent.click(page.getByRole("button", { name: "Open file", exact: true }));
     const options = () =>
-      [...picker.element().querySelectorAll("option")].map((option) => option.textContent);
-
-    await expect.poll(options).toEqual(["Pick a source file", "server.cjs"]);
-    const toggle = page.getByRole("checkbox", { name: /Runtime \(2\)/u });
-    await expect.element(toggle).toBeVisible();
+      Array.from(document.querySelectorAll("[role=option]"), (o) => o.getAttribute("title"));
+    await expect.poll(options).toEqual(["/app/server.cjs"]);
+    const toggle = page.getByRole("checkbox", { name: "Dependencies and runtime" });
     await expect.element(toggle).not.toBeChecked();
     await expectAccessible();
 
@@ -113,18 +112,15 @@ test("SourcePane lists program scripts first, updates on loadedSource, and hides
         presentationHint: "normal",
       },
     });
-    await expect.poll(options).toEqual(["Pick a source file", "routes/orders.cjs", "server.cjs"]);
-
-    // Toggling Runtime reveals deemphasized sources with disambiguated folder paths.
+    await expect.poll(options).toEqual(["/app/server.cjs", "/app/routes/orders.cjs"]);
     await userEvent.click(toggle);
     await expect
       .poll(options)
       .toEqual([
-        "Pick a source file",
-        "routes/orders.cjs",
-        "server.cjs",
-        "uv/src/mod.rs",
-        "v8/src/mod.rs",
+        "/app/server.cjs",
+        "/app/routes/orders.cjs",
+        "/build/node/deps/uv/src/mod.rs",
+        "/build/node/deps/v8/src/mod.rs",
       ]);
   } finally {
     dispose();
@@ -145,15 +141,12 @@ test("SourcePane keeps the open file picked when the list of sources arrives", a
     flush();
     const [focus, setFocus] = createSignal<Focus>({ src: "/app/src/main.rs", line: 1 });
     render(() => <SourcePane session={session} focus={focus} setFocus={setFocus} />);
-    const picker = page.getByRole("combobox", { name: "Source file" });
-    await expect.element(picker).toHaveValue("/app/src/main.rs");
-
+    const path = page.getByTitle("/app/src/main.rs").first();
+    await expect.element(path).toBeVisible();
     sources = [{ path: "/app/src/frame.rs" }, { path: "/app/src/main.rs" }];
     await session.refreshLoadedSources();
     flush();
-    // Not polled: something else sets the picker again later.
-    const { options, value } = picker.element() as HTMLSelectElement;
-    expect([options.length, value]).toEqual([2, "/app/src/main.rs"]);
+    await expect.element(path).toBeVisible();
   } finally {
     dispose();
   }

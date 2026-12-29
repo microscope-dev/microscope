@@ -4,11 +4,12 @@ import { page, userEvent } from "vitest/browser";
 
 import type { Connection } from "../src/debugger/connection";
 import { BreakpointsPane } from "../src/debugger/panes/Breakpoints";
-import { type Focus, SourcePane } from "../src/debugger/panes/Source";
+import { type Focus } from "../src/debugger/panes/Source";
 import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession } from "../src/debugger/session";
 import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
 import { expectAccessible, render } from "./render";
+import { SourceHarness as SourcePane } from "./sourceHarness";
 
 function fakeConnection(
   handler: (command: string, args?: unknown) => Reply["body"],

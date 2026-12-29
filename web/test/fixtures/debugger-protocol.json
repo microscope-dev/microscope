@@ -2,6 +2,7 @@
   "server": {
     "hello": {
       "type": "hello",
+      "sessionKey": "test-session",
       "client": 3,
       "role": "control",
       "version": "0.1.0",
@@ -17,6 +18,7 @@
     },
     "viewerHello": {
       "type": "hello",
+      "sessionKey": "test-session",
       "client": 4,
       "role": "view",
       "version": "0.1.0",

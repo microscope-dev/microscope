@@ -1,12 +1,14 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
-import { Button } from "../../ui/Button";
-import type { DebugSession, LineBreakpoint, Source as SourceRef } from "../session";
+import type { DebugSession, Frame, LineBreakpoint } from "../session";
+import { SourceBar, SidePanel, Picker } from "../source/Browser";
 import type { Mark, SourceEditor } from "../source/codemirror";
-import { labelSources } from "../sources";
+import { basename } from "../source/finder";
+import type { Navigation } from "../source/navigation";
 
 import styles from "../panes.module.css";
+import own from "../source/Browser.module.css";
 
 /** The file and line a page shows, kept in the URL so a link opens the same place. */
 export interface Focus {
@@ -16,8 +18,9 @@ export interface Focus {
 
 /** Reads a file through the local server; the error says why it cannot be shown. */
 export async function fetchSource(path: string, signal?: AbortSignal): Promise<string> {
-  // The server reads every path from the root, so a relative one needs its slash too.
-  const url = `/api/source${path.startsWith("/") ? "" : "/"}${path
+  // Only the adapter can resolve a relative path recorded at build time.
+  if (!path.startsWith("/")) throw new Error("Source path could not be resolved: " + path);
+  const url = `/api/source${path
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/")}`;
@@ -73,129 +76,29 @@ function markOf(each: LineBreakpoint): Mark {
   return each.condition || each.hitCondition ? "conditional" : "bound";
 }
 
-const fileName = (path: string) => path.split("/").at(-1) ?? path;
+/** The locals of a frame, read for the inline hints. */
+interface Locals {
+  of: Frame;
+  values: ReadonlyMap<string, string>;
+  startLine: number | null;
+}
 
-export function SourcePane(props: {
-  session: DebugSession;
-  focus: () => Focus;
-  setFocus: (focus: Focus) => void;
-}) {
-  const s = props.session;
-  const [editor, setEditor] = createSignal<SourceEditor | null>(null);
-  const [text, setText] = createSignal<{ path: string; text: string } | null>(null);
-  const [failure, setFailure] = createSignal("");
-  const [locals, setLocals] = createSignal<ReadonlyMap<string, string>>(new Map());
-  const [startLine, setStartLine] = createSignal<number | null>(null);
-  const [showRuntime, setShowRuntime] = createSignal(false);
-  let host: HTMLDivElement | undefined;
-  // The line a click or the keyboard put the cursor on; the view is already there.
-  let picked: Focus | null = null;
+const sameFunction = (a: Frame, b: Frame) => a.name === b.name && a.source?.path === b.source?.path;
 
-  const known = s.loadedSources;
-  const programSources = createMemo(() => known().filter((each) => !each.deemphasized));
-  const runtimeCount = createMemo(() => known().length - programSources().length);
-  const visibleSources = createMemo(() => {
-    const all = known();
-    const program = programSources();
-    const shown = showRuntime() || program.length === 0 ? all : program;
-    return labelSources(shown, program);
-  });
-
-  const framePath = () => s.frame()?.source?.path ?? "";
-  const path = () => props.focus().src || framePath();
-  const source = (): SourceRef => {
-    const now = path();
-    return known().find((each) => each.path === now) ?? { path: now, name: fileName(now) };
-  };
-
-  onSettled(() => {
-    let editorNow: SourceEditor | null = null;
-    let gone = false;
-    const load = async () => {
-      const { createSourceEditor } = await import("../source/codemirror");
-      if (gone || !host) {
-        return;
-      }
-      editorNow = createSourceEditor(host, {
-        label: "Source",
-        onToggle: (line) => {
-          const current = path();
-          if (!s.canControl() || current === "") {
-            return;
-          }
-          const hasWebLine = (s.lines().get(current) ?? []).some((each) => each.line === line);
-          if (!hasWebLine) {
-            const consoleBp = s
-              .consoleBreakpoints()
-              .find((each) => each.source?.path === current && each.line === line);
-            if (consoleBp) {
-              s.removeConsoleBreakpoint(consoleBp.id);
-              return;
-            }
-          }
-          s.toggleLine(source(), line);
-        },
-        onCursor: (line) => {
-          picked = { src: path(), line };
-          props.setFocus(picked);
-        },
-      });
-      setEditor(editorNow);
-    };
-    load().catch((error: unknown) => setFailure(`The editor failed to load: ${String(error)}`));
-    return () => {
-      gone = true;
-      editorNow?.destroy();
-    };
-  });
-
-  // The files the program was built from, for setting breakpoints before it stops anywhere.
+export function createLocals(s: DebugSession) {
+  const [locals, setLocals] = createSignal<Locals | null>(null);
+  // Locals of the selected frame, for the inline hints. The last ones stay until these arrive.
   createEffect(
-    () => [s.status(), s.epoch()] as const,
-    ([status]) => {
-      if (status === "idle") {
-        return;
-      }
-      s.refreshLoadedSources().catch(() => {});
-    },
-  );
-
-  createEffect(path, (now) => {
-    if (now === "") {
-      setText(null);
-      setFailure("");
-      return;
-    }
-    if (untrack(text)?.path === now) {
-      return;
-    }
-    const abort = new AbortController();
-    setFailure("");
-    const load = async () => {
-      try {
-        setText({ path: now, text: await fetchSource(now, abort.signal) });
-      } catch (error) {
-        if (!abort.signal.aborted) {
-          setText(null);
-          setFailure(error instanceof Error ? error.message : String(error));
+    () => [s.frame(), s.held(), s.epoch()] as const,
+    ([frame, held]) => {
+      if (!frame) {
+        if (!held) {
+          setLocals(null);
         }
-      }
-    };
-    load().catch(() => {});
-    return () => abort.abort();
-  });
-
-  // Locals of the selected frame, for the inline hints.
-  createEffect(
-    () => [s.frame(), s.status(), s.epoch()] as const,
-    ([frame, status]) => {
-      setLocals(new Map());
-      setStartLine(null);
-      if (!frame || status !== "stopped") {
         return;
       }
       const load = async () => {
-        const reply = await s.request("scopes", { frameId: frame.id });
+        const reply = await s.read("scopes", { frameId: frame.id });
         const scopes =
           isRecord(reply.body) && Array.isArray(reply.body.scopes) ? reply.body.scopes : [];
         const localScopes = scopes.filter(
@@ -206,6 +109,7 @@ export function SourcePane(props: {
             scope.variablesReference > 0,
         );
         if (localScopes.length === 0) {
+          setLocals(null);
           return;
         }
         const scopeLine = localScopes.find(
@@ -213,7 +117,7 @@ export function SourcePane(props: {
         )?.line;
         const replies = await Promise.all(
           localScopes.map((scope) =>
-            s.request("variables", { variablesReference: scope.variablesReference }),
+            s.read("variables", { variablesReference: scope.variablesReference }),
           ),
         );
         const found = new Map<string, string>();
@@ -232,149 +136,317 @@ export function SourcePane(props: {
           }
         }
         if (s.frame() === frame) {
-          setLocals(found);
-          setStartLine(typeof scopeLine === "number" ? scopeLine : null);
+          setLocals({
+            of: frame,
+            values: found,
+            startLine: typeof scopeLine === "number" ? scopeLine : null,
+          });
         }
       };
       // No hints is fine when locals cannot be read.
-      load().catch(() => {});
+      load().catch(() => {
+        if (s.frame() === frame) {
+          setLocals(null);
+        }
+      });
     },
   );
 
+  return locals;
+}
+interface Props {
+  id: string;
+  session: DebugSession;
+  nav: Navigation;
+  locals: ReturnType<typeof createLocals>;
+}
+
+export function SourcePane(props: Props) {
+  const { nav, id, session } = props;
+  const path = () => nav.path(id);
+  const [search, setSearch] = createSignal("");
+  const [miss, setMiss] = createSignal(false);
+  const find = (back = false) => setMiss(!(nav.view(id)?.editor?.find(search(), back) ?? false));
+  const dismiss = () => {
+    nav.setFind(null);
+    nav.view(id)?.editor?.focus();
+  };
+  const preview = () => ((nav.picker() ?? nav.panel())?.id === id ? nav.preview() : null);
+  return (
+    <div class={own.source}>
+      <SourceBar nav={nav} id={id} />
+      <div class={own.body}>
+        <Show when={nav.panel()?.id === id || !path()}>
+          <SidePanel nav={nav} id={id} control={session.canControl()} />
+        </Show>
+        <div class={own.reading}>
+          <Show when={!path() && !preview()}>
+            <div class={own.empty}>
+              <strong>Open a source file</strong>
+              <button type="button" onClick={() => nav.openPicker("", id)}>
+                Open file…
+              </button>
+              <p>
+                {nav.files().length > 0
+                  ? "Click a line’s gutter to set a breakpoint."
+                  : "Start to load scripts or inspect the program in Disassembly."}
+              </p>
+            </div>
+          </Show>
+          <Show when={path() !== ""}>
+            <div class={own.layer} hidden={Boolean(preview())}>
+              <Show when={nav.find()?.id === id}>
+                <form
+                  class={own.find}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    find();
+                  }}
+                >
+                  <input
+                    aria-label="Find in file"
+                    placeholder="Find in file"
+                    value={search()}
+                    ref={(input) => {
+                      requestAnimationFrame(() => {
+                        input.focus();
+                        input.select();
+                      });
+                    }}
+                    onInput={(e) => {
+                      setSearch(e.currentTarget.value);
+                      setMiss(false);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") dismiss();
+                      if (e.key === "Enter" && e.shiftKey) {
+                        e.preventDefault();
+                        find(true);
+                      }
+                    }}
+                  />
+                  <Show when={miss()}>No match</Show>
+                  <button type="button" onClick={() => find(true)}>
+                    Previous
+                  </button>
+                  <button type="submit">Next</button>
+                  <button type="button" aria-label="Close find" onClick={dismiss}>
+                    ×
+                  </button>
+                </form>
+              </Show>
+              <Editor {...props} preview={false} />
+            </div>
+          </Show>
+          <Show when={preview()}>
+            <div class={own.layer}>
+              <Editor {...props} preview={true} />
+            </div>
+          </Show>
+        </div>
+      </div>
+      <Show when={nav.picker()?.id === id}>
+        <Picker nav={nav} id={id} control={session.canControl()} />
+      </Show>
+    </div>
+  );
+}
+
+function Editor(props: Props & { preview: boolean }) {
+  const { nav, id, session: s, preview } = props;
+  const [editor, setEditor] = createSignal<SourceEditor | null>(null);
+  const [loaded, setLoaded] = createSignal<{ path: string; text: string } | null>(null);
+  const [failure, setFailure] = createSignal("");
+  const [hints, setHints] = createSignal<Set<number>>(new Set());
+  const place = createMemo(() => {
+    const hit = preview ? nav.preview() : null;
+    return hit ? { src: hit.path, line: hit.line, column: hit.column ?? 0 } : nav.view(id)?.place;
+  });
+  const path = createMemo(() => place()?.src ?? "");
+  const ready = () => (loaded()?.path === path() ? loaded() : null);
+  const pc = () =>
+    s.shownFrame()?.source?.path === path() ? (s.shownFrame()?.line ?? null) : null;
+  const lines = () => s.lines().get(path()) ?? [];
   const marks = createMemo(() => {
     const found = new Map<number, Mark>();
-    const current = path();
-    for (const each of s.consoleBreakpoints()) {
-      if (each.source?.path === current && each.line !== null) {
-        found.set(each.line, each.verified ? "bound" : "pending");
-      }
-    }
-    for (const each of s.lines().get(current) ?? []) {
-      found.set(each.line, markOf(each));
-    }
+    for (const bp of s.consoleBreakpoints())
+      if (bp.source?.path === path() && bp.line !== null)
+        found.set(bp.line, bp.verified ? "bound" : "pending");
+    for (const bp of lines()) found.set(bp.boundLine ?? bp.line, markOf(bp));
     return found;
   });
-
-  const pc = () =>
-    s.status() === "stopped" && framePath() === path() ? (s.frame()?.line ?? null) : null;
-
+  const toggle = (line: number) => {
+    if (!s.canControl() || !ready()) return;
+    const current = path();
+    if (preview) {
+      nav.dismiss(false);
+      nav.jump({ path: current, line }, false, id);
+    } else nav.pin(id);
+    const existing = lines().find((bp) => bp.line === line || bp.boundLine === line);
+    const consoleBp = s
+      .consoleBreakpoints()
+      .find((bp) => bp.source?.path === current && bp.line === line);
+    if (!existing && consoleBp) {
+      s.removeConsoleBreakpoint(consoleBp.id);
+      return;
+    }
+    s.toggleLine({ path: current, name: basename(current) }, existing?.line ?? line);
+  };
+  let host: HTMLDivElement | undefined;
+  onSettled(() => {
+    let gone = false;
+    let instance: SourceEditor | undefined;
+    import("../source/codemirror")
+      .then(({ createSourceEditor }) => {
+        if (!host || gone) return;
+        instance = createSourceEditor(host, {
+          label: "Source",
+          onToggle: toggle,
+          onCursor: (line) => {
+            if (!preview && ready()) nav.cursor(id, line);
+          },
+          ...(!preview && untrack(s.canControl)
+            ? {
+                onSymbol: (at, e, menu) => {
+                  if (ready()) nav.symbolMouse(id, at, e, menu);
+                },
+              }
+            : {}),
+        });
+        setEditor(instance);
+        return instance;
+      })
+      .catch((err: unknown) => setFailure(String(err)));
+    return () => {
+      gone = true;
+      instance?.destroy();
+    };
+  });
+  createEffect(path, (src) => {
+    let live = true;
+    setLoaded(null);
+    setFailure("");
+    setHints(new Set<number>());
+    if (!src) return;
+    nav
+      .read(src)
+      .then((text) => {
+        if (live) setLoaded({ path: src, text });
+        return text;
+      })
+      .catch((error: unknown) => {
+        if (live) setFailure(error instanceof Error ? error.message : String(error));
+      });
+    return () => {
+      live = false;
+    };
+  });
   createEffect(
-    () => [editor(), text()] as const,
-    ([view, loaded]) => {
-      if (view && loaded) {
-        view.setText(loaded.text, loaded.path);
-      }
+    () => [editor(), ready()] as const,
+    ([view, data]) => {
+      if (!view || !data) return;
+      view.setText(data.text, data.path);
+      if (preview) return;
+      const v = untrack(() => nav.view(id));
+      if (v) v.editor = view;
+      let live = true;
+      if (untrack(s.canControl))
+        s.request("breakpointLocations", {
+          source: { path: data.path },
+          line: 1,
+          endLine: Math.min(100000, data.text.split("\n").length),
+        })
+          .then(({ body }) => {
+            if (live && isRecord(body) && Array.isArray(body.breakpoints))
+              setHints(
+                new Set(
+                  body.breakpoints.flatMap((b) =>
+                    isRecord(b) && typeof b.line === "number" ? [b.line] : [],
+                  ),
+                ),
+              );
+            return body;
+          })
+          .catch(() => {});
+      return () => {
+        live = false;
+        if (v?.editor === view) delete v.editor;
+      };
     },
   );
-
+  createEffect(
+    () => [editor(), ready(), place()] as const,
+    ([view, data, target]) => {
+      if (!view || !data || !target) return;
+      if ("snapshot" in target && target.snapshot) view.restore(target.snapshot);
+      else view.reveal(Math.max(1, target.line), target.column);
+      // A pending file read can finish after the reader has started typing.
+      if (
+        "focus" in target &&
+        target.focus &&
+        untrack(nav.current) === id &&
+        !untrack(nav.picker) &&
+        !(document.activeElement instanceof HTMLInputElement)
+      )
+        view.focus();
+    },
+  );
   createEffect(
     () => {
-      const loaded = text();
+      const data = ready();
+      const frame = s.shownFrame();
+      const read = props.locals();
       const stopped = pc();
-      const focus = props.focus();
-      const target =
-        focus.src === path() && focus.line > 0 && focus.line !== stopped ? focus.line : null;
+      const line = preview ? place()?.line : nav.view(id)?.line;
+      const target = line && line !== stopped ? line : null;
       const values =
-        loaded && stopped !== null
-          ? inlineValues(loaded.text.split("\n"), stopped, locals(), startLine())
+        data && stopped && frame && read && sameFunction(read.of, frame)
+          ? inlineValues(data.text.split("\n"), stopped, read.values, read.startLine)
           : new Map<number, string>();
-      return { view: editor(), loaded, state: { pc: stopped, target, marks: marks(), values } };
+      return {
+        view: editor(),
+        data,
+        state: { pc: stopped, target, marks: marks(), values, hints: hints() },
+      };
     },
-    ({ view, loaded, state }) => {
-      if (view && loaded) {
-        view.setState(state);
-      }
-    },
-  );
-
-  // Bring the stopped line or a linked line into view when either changes, but not a line the
-  // cursor moved to: the person is looking at it, and centering it would jump the view.
-  createEffect(
-    () => {
-      const stopped = pc();
-      const focus = stopped === null ? props.focus() : null;
-      const own = focus !== null && focus.src === picked?.src && focus.line === picked.line;
-      return [editor(), text(), stopped ?? focus?.line ?? 0, own] as const;
-    },
-    ([view, loaded, line, own]) => {
-      if (view && loaded && line > 0 && !own) {
-        view.reveal(line);
-      }
+    ({ view, data, state }) => {
+      if (view && data) view.setState(state);
     },
   );
-
+  const relocated = () => lines().find((bp) => bp.boundLine && bp.boundLine !== bp.line);
   return (
-    <div class={styles.pane}>
-      <div class={styles.toolbar}>
-        <label class={[styles.grow, styles.subtle]}>
-          <span class="visually-hidden">Source file</span>
-          <select
-            class={styles.input}
-            value={path()}
-            onChange={(event) => props.setFocus({ src: event.currentTarget.value, line: 0 })}
-          >
-            <Show when={path() === ""}>
-              <option value="">Pick a source file</option>
-            </Show>
-            <Show
-              when={path() !== "" && !visibleSources().some((each) => each.source.path === path())}
-            >
-              <option value={path()}>{fileName(path())}</option>
-            </Show>
-            <For each={visibleSources()}>
-              {(each) => (
-                <option
-                  value={each.source.path}
-                  title={each.source.path}
-                  selected={each.source.path === path()}
-                >
-                  {each.label}
-                </option>
-              )}
-            </For>
-          </select>
-        </label>
-        <Show when={runtimeCount() > 0 && programSources().length > 0}>
-          <label
-            class={styles.subtle}
-            title="Include runtime, standard library, and node_modules sources"
-          >
-            <input
-              type="checkbox"
-              checked={showRuntime()}
-              onChange={(event) => setShowRuntime(event.currentTarget.checked)}
-            />{" "}
-            Runtime ({runtimeCount()})
-          </label>
-        </Show>
-        <Show
-          when={framePath() !== "" && props.focus().src !== "" && props.focus().src !== framePath()}
-        >
-          <Button variant="ghost" onClick={() => props.setFocus({ src: "", line: 0 })}>
-            Back to the stopped line
-          </Button>
-        </Show>
-      </div>
+    <>
       <Show when={failure()}>
         <p class={[styles.empty, styles.error]} role="alert">
           {failure()}
         </p>
+        <Show when={s.canControl() && !preview}>
+          <button type="button" onClick={() => void nav.locate(id)}>
+            Locate source…
+          </button>
+        </Show>
       </Show>
-      <Show when={path() === "" && !failure()}>
-        <p class={styles.empty}>
-          {s.status() === "stopped"
-            ? "This frame has no source. Try Disassembly."
-            : "Pick a file to set breakpoints in."}
-        </p>
+      <Show when={!failure() && !ready()}>
+        <p class={styles.empty}>Opening {basename(path())}…</p>
+      </Show>
+      <Show when={relocated()}>
+        {(bp) => (
+          <button
+            type="button"
+            onClick={() => nav.jump({ path: path(), line: bp().boundLine ?? bp().line }, false, id)}
+          >
+            Breakpoint at {bp().line} bound at line {bp().boundLine}
+          </button>
+        )}
       </Show>
       <div
-        ref={(element) => {
-          host = element;
+        ref={(el) => {
+          host = el;
         }}
         class={styles.scroll}
-        hidden={path() === "" || failure() !== ""}
-        data-source={text()?.path ?? ""}
+        hidden={!ready()}
+        data-source={ready()?.path ?? ""}
       />
-    </div>
+    </>
   );
 }

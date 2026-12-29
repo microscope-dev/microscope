@@ -11,8 +11,10 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+/* Dims only once it has been out of date for a while, so a quick step does not flicker. */
 .stale .body {
   opacity: 0.55;
+  transition: opacity 0s 400ms;
 }
 
 .head {
