@@ -3,8 +3,11 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use proptest::prelude::*;
 
 use super::{
-    EnrollKey, EnrollKeyError, KeyAlg, KeyPair, PollResponse, Server, ServerError,
-    SignedMessageError, signed_message,
+    AgentKind, BootId, Cloud, ENROLL_KEY_LEN, EnrollKey, EnrollKeyError, EnrollRequest, ErrorBody,
+    ErrorCode, Interface, Inventory, InventoryHash, KeyAlg, KeyPair, Kubernetes, Network,
+    PollResponse, Previous, PreviousReason, PreviousRun, Primary, PublicKey, RefreshRequest,
+    RekeyRequest, Server, ServerError, Signature, SignedMessageError, TokenResponse, fingerprint,
+    inventory_hash, signed_message,
 };
 
 #[test]
@@ -236,6 +239,220 @@ fn a_stored_hybrid_key_reads_back_as_the_same_key() {
         );
         assert_eq!(read, pair);
     }
+}
+
+#[test]
+fn public_key_verify_and_signature_parse_header_roundtrip() {
+    let pair = KeyPair::generate().unwrap();
+    let pubkey = pair.public_key();
+    assert_eq!(
+        pubkey.bytes().len(),
+        KeyAlg::Ed25519MlDsa65.public_key_len()
+    );
+    assert_eq!(
+        pubkey.fingerprint(),
+        fingerprint(pubkey.alg(), pubkey.bytes())
+    );
+
+    let encoded_pk = serde_json::to_string(&pubkey).unwrap();
+    let decoded_pk: PublicKey = serde_json::from_str(&encoded_pk).unwrap();
+    assert_eq!(decoded_pk, pubkey);
+    assert!(PublicKey::new(KeyAlg::Ed25519MlDsa65, vec![0; 32]).is_none());
+
+    let origin = "https://microscope.dev";
+    let path = "/api/agent/v1/refresh";
+    let body = b"{\"agent_id\":7}";
+    let header = pair.signature_header(origin, path, body).unwrap();
+    let sig = Signature::parse_header(&header).expect("parse valid signature header");
+    assert_eq!(sig.alg(), KeyAlg::Ed25519MlDsa65);
+    assert_eq!(sig.header_value(), header);
+    assert_eq!(format!("{sig:?}"), "ed25519+ml-dsa-65 signature");
+
+    assert!(pubkey.verify(|alg| signed_message(alg, origin, path, body).unwrap(), &sig));
+    assert!(!pubkey.verify(
+        |alg| signed_message(alg, origin, path, b"{\"agent_id\":8}").unwrap(),
+        &sig
+    ));
+
+    assert!(Signature::parse_header("bad").is_none());
+    assert!(Signature::parse_header("unknown aaaa").is_none());
+    assert!(Signature::parse_header("ed25519+ml-dsa-65 aaaa").is_none());
+    assert!(Signature::new(KeyAlg::Ed25519MlDsa65, vec![0; 64]).is_none());
+}
+
+#[test]
+fn enroll_key_generate_seed_parse_and_hash() {
+    let generated = EnrollKey::generate().unwrap();
+    assert_eq!(generated.expose().len(), ENROLL_KEY_LEN);
+    let reparsed = EnrollKey::parse(generated.expose()).unwrap();
+    assert_eq!(reparsed, generated);
+    assert_eq!(reparsed.hash(), generated.hash());
+
+    let seeded = EnrollKey::from_seed_bytes(&[0_u8; 30]);
+    assert_eq!(
+        seeded.expose(),
+        "mse_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaasnb47oni"
+    );
+    assert_eq!(EnrollKey::from_random(&[0_u8; 30]), seeded);
+    assert_ne!(seeded.hash(), [0_u8; 32]);
+}
+
+#[test]
+fn boot_id_and_inventory_hash_roundtrip() {
+    let uuid = "0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e93";
+    let parsed: BootId = uuid.parse().unwrap();
+    assert_eq!(parsed.to_string(), uuid);
+    assert_eq!(format!("{parsed:?}"), uuid);
+    assert_eq!(BootId::from_bytes(*parsed.as_bytes()), parsed);
+
+    let json = serde_json::to_string(&parsed).unwrap();
+    assert_eq!(json, format!("\"{uuid}\""));
+    let roundtrip: BootId = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip, parsed);
+
+    for bad in [
+        "",
+        "0C4F8E57-2B8A-4D3E-9F61-0D2C5A1B7E93",
+        "0c4f8e572b8a4d3e9f610d2c5a1b7e93",
+        "0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e9g",
+        "0c4f8e57_2b8a-4d3e-9f61-0d2c5a1b7e93",
+    ] {
+        assert!(bad.parse::<BootId>().is_err(), "{bad}");
+    }
+
+    let hash = InventoryHash::of(b"{\"hostname\":\"web-1\"}");
+    let encoded = serde_json::to_string(&hash).unwrap();
+    assert_eq!(
+        encoded,
+        format!("\"{}\"", inventory_hash(b"{\"hostname\":\"web-1\"}"))
+    );
+    let decoded: InventoryHash = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, hash);
+    assert_eq!(format!("{hash:?}").len(), 12);
+    assert!(serde_json::from_str::<InventoryHash>("\"short\"").is_err());
+}
+
+#[test]
+fn server_wire_requests_responses_and_inventory_json_roundtrip() {
+    let pair = KeyPair::generate().unwrap();
+    let boot_id: BootId = "0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e93".parse().unwrap();
+    let inventory = Inventory {
+        hostname: "node-1".to_owned(),
+        agent_version: "0.9.0".to_owned(),
+        key_algs: vec![KeyAlg::Ed25519MlDsa65.to_string()],
+        tags: std::collections::BTreeMap::from([("env".to_owned(), "prod".to_owned())]),
+        host_ids: vec!["machine:abc".to_owned()],
+        cloud: Some(Cloud {
+            provider: Some("aws".to_owned()),
+            region: Some("us-east-1".to_owned()),
+            zone: Some("us-east-1a".to_owned()),
+            instance_type: Some("c7g.xlarge".to_owned()),
+            instance_id: Some("i-123".to_owned()),
+            private_ips: vec!["10.0.0.5".parse().unwrap()],
+            public_ips: vec!["203.0.113.5".parse().unwrap()],
+        }),
+        kubernetes: Some(Kubernetes {
+            node: Some("ip-10-0-0-5".to_owned()),
+            node_ips: vec!["10.0.0.5".parse().unwrap()],
+        }),
+        network: Some(Network {
+            interfaces: vec![Interface {
+                name: "eth0".to_owned(),
+                mac: Some("aa:bb:cc:dd:ee:ff".to_owned()),
+                addresses: vec!["10.0.0.5/24".to_owned()],
+            }],
+            primary: Some(Primary {
+                address: "10.0.0.5".parse().unwrap(),
+                interface: Some("eth0".to_owned()),
+            }),
+        }),
+    };
+    let inv_bytes = serde_json::to_vec(&inventory).unwrap();
+    let inv_hash = InventoryHash::of(&inv_bytes);
+
+    assert_eq!(
+        AgentKind::parse(AgentKind::Node.as_str()),
+        Some(AgentKind::Node)
+    );
+    assert_eq!(
+        AgentKind::parse(AgentKind::Cluster.as_str()),
+        Some(AgentKind::Cluster)
+    );
+    assert_eq!(AgentKind::parse("unknown"), None);
+
+    let alg_json = serde_json::to_string(&KeyAlg::Ed25519MlDsa65).unwrap();
+    assert_eq!(alg_json, "\"ed25519+ml-dsa-65\"");
+    assert_eq!(
+        serde_json::from_str::<KeyAlg>(&alg_json).unwrap(),
+        KeyAlg::Ed25519MlDsa65
+    );
+
+    let enroll = EnrollRequest {
+        public_key: pair.public_key(),
+        time: 1_700_000_000,
+        boot_id,
+        inventory_hash: inv_hash,
+        inventory: inventory.clone(),
+        previous: Some(Previous {
+            agent_id: 42,
+            reason: PreviousReason::Duplicate,
+        }),
+        kind: AgentKind::Cluster,
+    };
+    let enroll_json = serde_json::to_string(&enroll).unwrap();
+    let enroll_rt: EnrollRequest = serde_json::from_str(&enroll_json).unwrap();
+    assert_eq!(enroll_rt, enroll);
+    let enroll_val: EnrollRequest<serde_json::Value> = serde_json::from_str(&enroll_json).unwrap();
+    assert_eq!(enroll_val.inventory["hostname"], "node-1");
+
+    let refresh = RefreshRequest {
+        agent_id: 7,
+        time: 1_700_000_100,
+        boot_id,
+        inventory_hash: inv_hash,
+        inventory: Some(inventory),
+        previous_run: Some(PreviousRun::HostDied),
+    };
+    let refresh_json = serde_json::to_string(&refresh).unwrap();
+    let refresh_rt: RefreshRequest = serde_json::from_str(&refresh_json).unwrap();
+    assert_eq!(refresh_rt, refresh);
+
+    let rekey = RekeyRequest {
+        agent_id: 7,
+        time: 1_700_000_200,
+        new_key: pair.public_key(),
+    };
+    let rekey_json = serde_json::to_string(&rekey).unwrap();
+    let rekey_rt: RekeyRequest = serde_json::from_str(&rekey_json).unwrap();
+    assert_eq!(rekey_rt, rekey);
+}
+
+#[test]
+fn token_response_and_error_body_json_roundtrip() {
+    let token = TokenResponse {
+        agent_id: 7,
+        token: "tok".to_owned(),
+        expires_in: 3600,
+        refresh_after: 1800,
+        rekey: Some("ed25519+ml-dsa-65".to_owned()),
+    };
+    let token_json = serde_json::to_string(&token).unwrap();
+    let token_rt: TokenResponse = serde_json::from_str(&token_json).unwrap();
+    assert_eq!(token_rt.agent_id, 7);
+    assert_eq!(token_rt.rekey.as_deref(), Some("ed25519+ml-dsa-65"));
+
+    let err_body = ErrorBody {
+        error: ErrorCode::Clock,
+        message: "clock skew".to_owned(),
+        time: Some(1_700_000_000),
+    };
+    let err_json = serde_json::to_string(&err_body).unwrap();
+    let err_rt: ErrorBody = serde_json::from_str(&err_json).unwrap();
+    assert_eq!(err_rt.error, ErrorCode::Clock);
+    assert_eq!(err_rt.time, Some(1_700_000_000));
+    let unknown_err: ErrorBody =
+        serde_json::from_str(r#"{"error":"future_code","message":"hi"}"#).unwrap();
+    assert_eq!(unknown_err.error, ErrorCode::Unknown);
 }
 
 proptest! {
