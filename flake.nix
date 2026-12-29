@@ -693,10 +693,12 @@
         nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
           --cc:clang --opt:speed "--nimcache:$build/niml2" "--out:$out/library-nim-clang-o2" "$src/nim/library.nim"
 
-        mkdir -p "$build/ada0" "$build/ada2"
+        mkdir -p "$build/ada0" "$build/ada2" "$build/adal0" "$build/adal2"
         (cd "$build/ada0" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O0 -o "$out/values-ada-o0" "$src/ada/values.adb")
         (cd "$build/ada2" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O2 -o "$out/values-ada-o2" "$src/ada/values.adb")
 
+        (cd "$build/adal0" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O0 -o "$out/library-ada-o0" "$src/ada/library.adb")
+        (cd "$build/adal2" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O2 -o "$out/library-ada-o2" "$src/ada/library.adb")
 
         nuke-refs \
           -e "${pkgs.glibc}" \

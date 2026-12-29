@@ -285,7 +285,13 @@ pub(super) fn load_function_metadata_with_mode<'data>(
         &code_instances,
         go_table,
     );
-    crate::debug_info::roles::mark_library(&mut functions, files.paths());
+    crate::debug_info::roles::mark_library(&mut functions, files.paths(), |function| {
+        // GNAT writes an instance of a generic into the function that makes it.
+        let index = *named_definitions.get(function.id.index())?;
+        (function.language == SourceLanguage::Ada)
+            .then(|| enclosing_file(&raw, index))
+            .flatten()
+    });
     drop(roles);
     let records = raw.len();
     crate::model::free(raw, records);
@@ -461,6 +467,19 @@ pub(super) fn origin_role(
     }
 
     role
+}
+
+fn enclosing_file(raw: &RawFunctions, index: usize) -> Option<microscope_core::SourceFileId> {
+    let mut parent = raw[index].parent;
+    while let Some(current) = parent {
+        let function = &raw[raw.at(current).ok()?];
+        if let Some(declaration) = &function.declaration {
+            return Some(declaration.file);
+        }
+        parent = function.parent;
+    }
+
+    None
 }
 
 fn in_zig_library(function: &RawFunction, catalog: &UnitCatalog<'_>) -> bool {

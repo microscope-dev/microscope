@@ -62,6 +62,13 @@ async fn steps_pass_over_nims_library() {
     }
 }
 
+#[tokio::test]
+async fn steps_pass_over_adas_library() {
+    for (build, folded) in [("ada-o0", &[][..]), ("ada-o2", &["operator", "comparison"])] {
+        steps_pass_over_the_library("ada/library.adb", build, folded).await;
+    }
+}
+
 /// `step` goes to the next call of a comparison. The others are the way out.
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

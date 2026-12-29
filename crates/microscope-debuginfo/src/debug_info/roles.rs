@@ -64,8 +64,13 @@ const LIBRARY_ROOTS: &[(SourceLanguage, &str)] = &[
 ];
 
 /// Marks the functions of a language's standard library, which the folder of
-/// their file tells.
-pub fn mark_library(functions: &mut [FunctionInfo], source_files: &[PathBuf]) {
+/// their file tells. `enclosing` is the file of the function around one that has
+/// none.
+pub fn mark_library(
+    functions: &mut [FunctionInfo],
+    source_files: &[PathBuf],
+    enclosing: impl Fn(&FunctionInfo) -> Option<microscope_core::SourceFileId>,
+) {
     let roots = LIBRARY_ROOTS
         .iter()
         .filter_map(|(language, known)| {
@@ -82,11 +87,29 @@ pub fn mark_library(functions: &mut [FunctionInfo], source_files: &[PathBuf]) {
         .map(|path| library_language(path.to_str()?, &roots))
         .collect::<Vec<_>>();
 
+    // GNAT's library is partly C, beside the rest.
+    let gnat = source_files
+        .iter()
+        .zip(&library)
+        .filter(|(_, language)| **language == Some(SourceLanguage::Ada))
+        .filter_map(|(path, _)| path.parent())
+        .collect::<BTreeSet<_>>();
+    let library = source_files
+        .iter()
+        .zip(&library)
+        .map(|(path, language)| {
+            let in_c = path.extension().is_some_and(|extension| extension == "c");
+            language
+                .or_else(|| (in_c && gnat.contains(path.parent()?)).then_some(SourceLanguage::C))
+        })
+        .collect::<Vec<_>>();
+
     for function in functions {
         let within = function
             .declaration
             .as_ref()
             .map(|location| location.file)
+            .or_else(|| enclosing(function))
             .and_then(|file| library.get(file.index()).copied().flatten());
         if within == Some(function.language) && function.role == CodeRole::Ordinary {
             function.role = CodeRole::Library;
@@ -99,6 +122,20 @@ fn library_language(path: &str, roots: &[(SourceLanguage, &str)]) -> Option<Sour
     // GCC's is in `include/c++/16.2.0`, and Clang's in `include/c++/v1`.
     if path.contains("/include/c++/") {
         return Some(SourceLanguage::Cpp);
+    }
+
+    // GNAT names the files of its library so that no other unit's can match:
+    // `a-convec.adb` for `Ada.Containers.Vectors`.
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let (name, extension) = file.rsplit_once('.').unwrap_or((file, ""));
+    if matches!(extension, "adb" | "ads")
+        && (matches!(name.as_bytes(), [b'a' | b'g' | b'i' | b's', b'-', ..])
+            || matches!(name, "ada" | "gnat" | "interfac" | "system")
+            // What starts the program and ends it, from gnatbind.
+            || name.starts_with("b~")
+            || name.starts_with("b__"))
+    {
+        return Some(SourceLanguage::Ada);
     }
 
     roots
