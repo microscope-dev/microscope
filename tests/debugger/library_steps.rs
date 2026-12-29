@@ -28,6 +28,18 @@ async fn steps_pass_over_libcxx() {
     steps_pass_over_the_library("cpp/library.cpp", "cpp-libcxx-o0", &[]).await;
 }
 
+#[tokio::test]
+async fn steps_pass_over_zigs_library() {
+    let folded = ["hash", "comparison"];
+    for (build, folded) in [
+        ("zig-o0", &[][..]),
+        ("zig-o2", &folded),
+        ("zig-self-hosted", &[]),
+    ] {
+        steps_pass_over_the_library("zig/library.zig", build, folded).await;
+    }
+}
+
 /// `step` goes to the next call of a comparison. The others are the way out.
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

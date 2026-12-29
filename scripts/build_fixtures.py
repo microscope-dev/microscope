@@ -1467,6 +1467,9 @@ def _wave_a_rust_go_zig_gallery() -> list[tuple]:
         wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o0", *Z_DBG))
         wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_FAST))
     wave_a.extend([
+        task(build_zig, ZIG_DIR / "library.zig", OUT / "library-zig-o0", *Z_DBG),
+        task(build_zig, ZIG_DIR / "library.zig", OUT / "library-zig-o2", *Z_SAFE),
+        task(build_zig_self, ZIG_DIR / "library.zig", OUT / "library-zig-self-hosted", "-O", "Debug"),
         task(build_zig, ZIG_DIR / "generics.zig", OUT / "generics-zig-o0", *Z_DBG),
         task(build_zig_self, ZIG_DIR / "generics.zig", OUT / "generics-zig-self-hosted", "-O", "Debug"),
         task(build_zig, ZIG_DIR / "floats.zig", OUT / "floats-zig", "-O", "Debug"),

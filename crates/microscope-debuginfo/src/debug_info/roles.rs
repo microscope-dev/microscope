@@ -55,19 +55,35 @@ fn declared_in(
         .collect()
 }
 
+/// A file that every program of the language has, and that tells where its
+/// library is.
+const LIBRARY_ROOTS: &[(SourceLanguage, &str)] = &[(SourceLanguage::Zig, "std/start.zig")];
+
 /// Marks the functions of a language's standard library, which the folder of
 /// their file tells.
 pub fn mark_library(functions: &mut [FunctionInfo], source_files: &[PathBuf]) {
+    let roots = LIBRARY_ROOTS
+        .iter()
+        .filter_map(|(language, known)| {
+            let root = source_files.iter().find_map(|path| {
+                path.to_str()?
+                    .strip_suffix(known)
+                    .filter(|root| root.ends_with('/'))
+            })?;
+            Some((*language, root))
+        })
+        .collect::<Vec<_>>();
     let library = source_files
         .iter()
-        .map(|path| path.to_str().and_then(library_language))
+        .map(|path| library_language(path.to_str()?, &roots))
         .collect::<Vec<_>>();
 
     for function in functions {
         let within = function
             .declaration
             .as_ref()
-            .and_then(|location| library.get(location.file.index()).copied().flatten());
+            .map(|location| location.file)
+            .and_then(|file| library.get(file.index()).copied().flatten());
         if within == Some(function.language) && function.role == CodeRole::Ordinary {
             function.role = CodeRole::Library;
         }
@@ -75,10 +91,23 @@ pub fn mark_library(functions: &mut [FunctionInfo], source_files: &[PathBuf]) {
 }
 
 /// The language whose standard library has the file.
-fn library_language(path: &str) -> Option<SourceLanguage> {
+fn library_language(path: &str, roots: &[(SourceLanguage, &str)]) -> Option<SourceLanguage> {
     // GCC's is in `include/c++/16.2.0`, and Clang's in `include/c++/v1`.
-    path.contains("/include/c++/")
-        .then_some(SourceLanguage::Cpp)
+    if path.contains("/include/c++/") {
+        return Some(SourceLanguage::Cpp);
+    }
+
+    roots
+        .iter()
+        .find(|(_, root)| path.starts_with(root))
+        .map(|(language, _)| *language)
+}
+
+/// Zig's own backend gives a function no file, but its unit the folder of `std`.
+pub fn is_zig_library(directory: &str) -> bool {
+    ["/lib/zig/std", "/lib/std", "/lib/zig"]
+        .iter()
+        .any(|library| directory.ends_with(library))
 }
 
 /// `std::vector<int, std::allocator<int>>`, for one.

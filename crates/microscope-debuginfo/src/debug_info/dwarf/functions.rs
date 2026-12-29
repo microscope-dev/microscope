@@ -220,7 +220,12 @@ pub(super) fn load_function_metadata_with_mode<'data>(
             let origin = &raw[*definition];
 
             function_name(origin).map(|name| {
-                let role = origin_role(origin, &name, &futures);
+                let role = match origin_role(origin, &name, &futures) {
+                    microscope_core::CodeRole::Ordinary if in_zig_library(origin, catalog) => {
+                        microscope_core::CodeRole::Library
+                    }
+                    role => role,
+                };
                 (name, role)
             })
         })
@@ -446,6 +451,19 @@ pub(super) fn origin_role(
     }
 
     role
+}
+
+fn in_zig_library(function: &RawFunction, catalog: &UnitCatalog<'_>) -> bool {
+    function.language == SourceLanguage::Zig
+        && function.declaration.is_none()
+        && catalog
+            .units
+            .unit(function.key.unit)
+            .ok()
+            .and_then(|unit| unit.comp_dir.as_ref())
+            .is_some_and(|directory| {
+                crate::debug_info::roles::is_zig_library(&super::text(*directory))
+            })
 }
 
 pub(super) fn written_name(language: SourceLanguage, name: &str) -> Option<String> {

@@ -1174,11 +1174,15 @@ pub(super) fn file_of(
     image: &ModuleImage,
     function: crate::image::functions::Function<'_>,
 ) -> Option<crate::SourceFileId> {
-    // GCC gives a lambda no file, but its lines have one.
+    // GCC gives a lambda no file, and Zig's own backend no function, but their
+    // lines have one.
     let first = || {
-        (function.language() == crate::SourceLanguage::Cpp)
-            .then(|| function.instances().find_map(|it| first_line(image, it)))
-            .flatten()
+        matches!(
+            function.language(),
+            crate::SourceLanguage::Cpp | crate::SourceLanguage::Zig
+        )
+        .then(|| function.instances().find_map(|it| first_line(image, it)))
+        .flatten()
     };
     function
         .declaration()
