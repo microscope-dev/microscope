@@ -1,272 +1,273 @@
-//! Explicit OTLP/HTTP JSON decoders implementing the OpenTelemetry JSON
-//! protobuf mapping: lowercase-hex `traceId`/`spanId` and string-or-number
-//! 64-bit integers.
+//! OTLP/HTTP JSON decoders backed by `opentelemetry-proto`'s `serde` mapping.
+//!
+//! Normalizes incoming OTLP JSON (`camelCase`/`snake_case` keys, enum string names,
+//! stringified numbers, and invalid-hex ID fallback) into the tonic protobuf
+//! request types and delegates conversion directly to [`crate::otlp`].
 
-use std::collections::BTreeMap;
+use microscope_primitives::encoding::hex_nibble;
+use opentelemetry_proto::tonic::{
+    collector::{
+        logs::v1::ExportLogsServiceRequest, metrics::v1::ExportMetricsServiceRequest,
+        trace::v1::ExportTraceServiceRequest,
+    },
+    logs::v1::SeverityNumber,
+    metrics::v1::{AggregationTemporality, metric},
+    trace::v1::{span::SpanKind, status::StatusCode},
+};
+use serde_json::{Map, Number, Value};
 
-use serde::Deserialize;
-use serde_json::Value;
-
-use super::normalizer::{
-    MetricKindTag, RawHistogram, RawLog, RawMetric, RawSenderContext, RawSpan, RawSpanEvent,
-    RawSpanLink, TelemetryEvent, unix_now_ns,
+use crate::{
+    normalizer::{TelemetryEvent, unix_now_ns},
+    otlp::{convert_otlp_logs, convert_otlp_metrics, convert_otlp_traces},
 };
 
-#[derive(Deserialize, Default)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "field names match OTLP JSON protobuf schema (string_value, int_value, ...)"
-)]
-struct JsonAnyValue {
-    #[serde(default, rename = "stringValue", alias = "string_value")]
-    string_value: Option<String>,
-    #[serde(default, rename = "intValue", alias = "int_value")]
-    int_value: Option<StrOrI64>,
-    #[serde(default, rename = "doubleValue", alias = "double_value")]
-    double_value: Option<StrOrF64>,
-    #[serde(default, rename = "boolValue", alias = "bool_value")]
-    bool_value: Option<bool>,
-    #[serde(default, rename = "bytesValue", alias = "bytes_value")]
-    bytes_value: Option<String>,
-    #[serde(default, rename = "arrayValue", alias = "array_value")]
-    array_value: Option<Value>,
-    #[serde(default, rename = "kvlistValue", alias = "kvlist_value")]
-    kvlist_value: Option<Value>,
-}
-
-impl JsonAnyValue {
-    fn into_string(self) -> String {
-        if let Some(s) = self.string_value {
-            return s;
-        }
-        if let Some(n) = self.int_value {
-            return n.0.to_string();
-        }
-        if let Some(f) = self.double_value {
-            return f.0.to_string();
-        }
-        if let Some(b) = self.bool_value {
-            return b.to_string();
-        }
-        if let Some(s) = self.bytes_value {
-            return s;
-        }
-        if let Some(v) = self.array_value {
-            return v.to_string();
-        }
-        if let Some(v) = self.kvlist_value {
-            return v.to_string();
-        }
-        String::new()
-    }
-}
-
-#[derive(Default)]
-struct StrOrI64(i64);
-
-impl<'de> Deserialize<'de> for StrOrI64 {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl serde::de::Visitor<'_> for V {
-            type Value = StrOrI64;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an integer or stringified integer")
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(StrOrI64(v))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(StrOrI64(i64::try_from(v).unwrap_or(0)))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(StrOrI64(v.parse::<i64>().unwrap_or(0)))
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrI64(0))
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrI64(0))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-#[derive(Default)]
-struct StrOrF64(f64);
-
-impl<'de> Deserialize<'de> for StrOrF64 {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl serde::de::Visitor<'_> for V {
-            type Value = StrOrF64;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a float or stringified float")
-            }
-            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(StrOrF64(v))
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "OTLP JSON numeric metric fields widen integer samples to f64"
-                )]
-                Ok(StrOrF64(v as f64))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "OTLP JSON numeric metric fields widen unsigned integer samples to f64"
-                )]
-                Ok(StrOrF64(v as f64))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(StrOrF64(v.parse::<f64>().unwrap_or(0.0)))
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrF64(0.0))
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrF64(0.0))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-enum StrOrU64 {
-    Uint(u64),
-    Int(i64),
-    Str(String),
-}
-
-impl<'de> Deserialize<'de> for StrOrU64 {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl serde::de::Visitor<'_> for V {
-            type Value = StrOrU64;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an integer or enum string")
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Uint(v))
-            }
-            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Int(v))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Str(v.to_owned()))
-            }
-            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Str(v))
-            }
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Uint(0))
-            }
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(StrOrU64::Uint(0))
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct JsonKv {
-    #[serde(default)]
-    key: String,
-    #[serde(default)]
-    value: Option<JsonAnyValue>,
-}
-
-fn kv_vec_to_map(kvs: Vec<JsonKv>) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for kv in kvs {
-        if kv.key.is_empty() {
-            continue;
-        }
-        let val = kv.value.map(JsonAnyValue::into_string).unwrap_or_default();
-        map.insert(kv.key, val);
-    }
-    map
-}
-
-#[derive(Deserialize, Default)]
-struct JsonResource {
-    #[serde(default)]
-    attributes: Vec<JsonKv>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonScope {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonLogsRequest {
-    #[serde(default, rename = "resourceLogs", alias = "resource_logs")]
-    resource_logs: Vec<JsonResourceLogs>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonResourceLogs {
-    #[serde(default)]
-    resource: Option<JsonResource>,
-    #[serde(default, rename = "scopeLogs", alias = "scope_logs")]
-    scope_logs: Vec<JsonScopeLogs>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonScopeLogs {
-    #[serde(default)]
-    scope: Option<JsonScope>,
-    #[serde(default, rename = "logRecords", alias = "log_records")]
-    log_records: Vec<JsonLogRecord>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonLogRecord {
-    #[serde(default, rename = "timeUnixNano", alias = "time_unix_nano")]
-    time_unix_nano: Option<StrOrI64>,
-    #[serde(
-        default,
-        rename = "observedTimeUnixNano",
-        alias = "observed_time_unix_nano"
-    )]
-    observed_time_unix_nano: Option<StrOrI64>,
-    #[serde(default, rename = "severityNumber", alias = "severity_number")]
-    severity_number: Option<StrOrU64>,
-    #[serde(default, rename = "severityText", alias = "severity_text")]
-    severity_text: String,
-    #[serde(default)]
-    body: Option<JsonAnyValue>,
-    #[serde(default, rename = "traceId", alias = "trace_id")]
-    trace_id: String,
-    #[serde(default, rename = "spanId", alias = "span_id")]
-    span_id: String,
-    #[serde(default, rename = "eventName", alias = "event_name")]
-    event_name: Option<String>,
-    #[serde(default)]
-    attributes: Vec<JsonKv>,
-}
-
-fn parse_severity_typed(num: Option<&StrOrU64>, text: &str) -> u8 {
-    if let Some(v) = num {
-        match v {
-            StrOrU64::Uint(n) => return u8::try_from((*n).min(24)).unwrap_or(0),
-            StrOrU64::Int(n) => return u8::try_from((*n).clamp(0, 24)).unwrap_or(0),
-            StrOrU64::Str(s) => {
-                if let Ok(n) = s.parse::<u64>() {
-                    return u8::try_from(n.min(24)).unwrap_or(0);
+/// Decodes OTLP JSON `ExportLogsServiceRequest` into `TelemetryEvent`s.
+pub fn decode_otlp_logs_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
+    let mut root: Value = serde_json::from_slice(bytes)?;
+    normalize_otlp_value(&mut root);
+    let mut req: ExportLogsServiceRequest = serde_json::from_value(root)?;
+    let now = unix_now_ns().cast_unsigned();
+    for rl in &mut req.resource_logs {
+        for sl in &mut rl.scope_logs {
+            for rec in &mut sl.log_records {
+                if rec.observed_time_unix_nano == 0 {
+                    rec.observed_time_unix_nano = now;
                 }
-                if let Some(mapped) = severity_text_to_num(s) {
-                    return mapped;
+                if rec.severity_number == 0
+                    && !rec.severity_text.is_empty()
+                    && let Some(sev) = severity_text_to_num(&rec.severity_text)
+                {
+                    rec.severity_number = i32::from(sev);
                 }
             }
         }
     }
-    severity_text_to_num(text).unwrap_or(0)
+    Ok(convert_otlp_logs(req))
+}
+
+/// Decodes OTLP JSON `ExportTraceServiceRequest` into `TelemetryEvent`s.
+pub fn decode_otlp_traces_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
+    let mut root: Value = serde_json::from_slice(bytes)?;
+    normalize_otlp_value(&mut root);
+    let mut req: ExportTraceServiceRequest = serde_json::from_value(root)?;
+    for rs in &mut req.resource_spans {
+        for ss in &mut rs.scope_spans {
+            for sp in &mut ss.spans {
+                for ev in &mut sp.events {
+                    if ev.time_unix_nano == 0 {
+                        ev.time_unix_nano = sp.start_time_unix_nano;
+                    }
+                }
+            }
+        }
+    }
+    Ok(convert_otlp_traces(req))
+}
+
+/// Decodes OTLP JSON `ExportMetricsServiceRequest` into `TelemetryEvent`s.
+pub fn decode_otlp_metrics_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
+    let mut root: Value = serde_json::from_slice(bytes)?;
+    normalize_otlp_value(&mut root);
+    let mut req: ExportMetricsServiceRequest = serde_json::from_value(root)?;
+    let now = unix_now_ns().cast_unsigned();
+    for rm in &mut req.resource_metrics {
+        for sm in &mut rm.scope_metrics {
+            for m in &mut sm.metrics {
+                match m.data.as_mut() {
+                    Some(metric::Data::Gauge(g)) => {
+                        for dp in &mut g.data_points {
+                            if dp.time_unix_nano == 0 {
+                                dp.time_unix_nano = now;
+                            }
+                        }
+                    }
+                    Some(metric::Data::Sum(s)) => {
+                        for dp in &mut s.data_points {
+                            if dp.time_unix_nano == 0 {
+                                dp.time_unix_nano = now;
+                            }
+                        }
+                    }
+                    Some(metric::Data::Histogram(h)) => {
+                        for dp in &mut h.data_points {
+                            if dp.time_unix_nano == 0 {
+                                dp.time_unix_nano = now;
+                            }
+                        }
+                    }
+                    Some(metric::Data::ExponentialHistogram(eh)) => {
+                        for dp in &mut eh.data_points {
+                            if dp.time_unix_nano == 0 {
+                                dp.time_unix_nano = now;
+                            }
+                        }
+                    }
+                    Some(metric::Data::Summary(sum)) => {
+                        for dp in &mut sum.data_points {
+                            if dp.time_unix_nano == 0 {
+                                dp.time_unix_nano = now;
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    Ok(convert_otlp_metrics(req))
+}
+
+fn normalize_otlp_value(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                normalize_otlp_value(item);
+            }
+        }
+        Value::Object(map) => {
+            let old = std::mem::take(map);
+            let mut out = Map::with_capacity(old.len());
+            for (key, mut val) in old {
+                if val.is_null() {
+                    continue;
+                }
+                let camel = snake_to_camel(&key);
+                normalize_otlp_value(&mut val);
+                normalize_field(&camel, &mut val);
+                out.insert(camel, val);
+            }
+            *map = out;
+        }
+        _ => {}
+    }
+}
+
+fn normalize_field(key: &str, val: &mut Value) {
+    match key {
+        "traceId" | "spanId" | "parentSpanId" => {
+            let valid = val.as_str().is_some_and(|s| {
+                s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            if !valid {
+                *val = Value::String(String::new());
+            }
+        }
+        "severityNumber" => normalize_enum_field(val, parse_severity_str),
+        "kind" => normalize_enum_field(val, parse_span_kind_str),
+        "code" => normalize_enum_field(val, parse_status_code_str),
+        "aggregationTemporality" => normalize_enum_field(val, parse_temporality_str),
+        "doubleValue" | "asDouble" | "sum" | "min" | "max" | "zeroThreshold" => {
+            normalize_f64_field(val);
+        }
+        "explicitBounds" => {
+            if let Value::Array(items) = val {
+                for item in items {
+                    normalize_f64_field(item);
+                }
+            }
+        }
+        "scale" | "offset" => normalize_i32_field(val),
+        "arrayValue" => {
+            if let Value::Object(obj) = val {
+                obj.entry("values")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+            }
+        }
+        "kvlistValue" => {
+            if let Value::Object(obj) = val {
+                let values = obj
+                    .entry("values")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                ensure_kv_keys(values);
+            }
+        }
+        "attributes" => ensure_kv_keys(val),
+        _ => {}
+    }
+}
+
+fn ensure_kv_keys(val: &mut Value) {
+    if let Value::Array(items) = val {
+        for item in items {
+            if let Value::Object(obj) = item {
+                obj.entry("key")
+                    .or_insert_with(|| Value::String(String::new()));
+            }
+        }
+    }
+}
+
+fn normalize_enum_field(val: &mut Value, parse_str: fn(&str) -> i32) {
+    if let Some(s) = val.as_str() {
+        *val = Value::Number(Number::from(parse_str(s)));
+    }
+}
+
+fn normalize_f64_field(val: &mut Value) {
+    if let Some(s) = val.as_str()
+        && let Ok(f) = s.parse::<f64>()
+        && let Some(num) = Number::from_f64(f)
+    {
+        *val = Value::Number(num);
+    }
+}
+
+fn normalize_i32_field(val: &mut Value) {
+    if let Some(s) = val.as_str()
+        && let Ok(n) = s.parse::<i32>()
+    {
+        *val = Value::Number(Number::from(n));
+    }
+}
+
+fn snake_to_camel(key: &str) -> String {
+    if !key.contains('_') {
+        return key.to_owned();
+    }
+    let mut out = String::with_capacity(key.len());
+    let mut upper_next = false;
+    for ch in key.chars() {
+        if ch == '_' {
+            upper_next = true;
+        } else if upper_next {
+            out.push(ch.to_ascii_uppercase());
+            upper_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_severity_str(s: &str) -> i32 {
+    if let Some(sev) = SeverityNumber::from_str_name(s) {
+        return sev as i32;
+    }
+    if let Ok(n) = s.parse::<i32>() {
+        return n;
+    }
+    severity_text_to_num(s).map_or(0, i32::from)
+}
+
+fn parse_span_kind_str(s: &str) -> i32 {
+    if let Some(kind) = SpanKind::from_str_name(s) {
+        return kind as i32;
+    }
+    s.parse::<i32>().unwrap_or(0)
+}
+
+fn parse_status_code_str(s: &str) -> i32 {
+    if let Some(code) = StatusCode::from_str_name(s) {
+        return code as i32;
+    }
+    s.parse::<i32>().unwrap_or(0)
+}
+
+fn parse_temporality_str(s: &str) -> i32 {
+    if let Some(temp) = AggregationTemporality::from_str_name(s) {
+        return temp as i32;
+    }
+    s.parse::<i32>().unwrap_or(0)
 }
 
 fn severity_text_to_num(text: &str) -> Option<u8> {
@@ -291,535 +292,6 @@ fn severity_text_to_num(text: &str) -> Option<u8> {
     }
 }
 
-/// Decodes OTLP JSON `ExportLogsServiceRequest` into `TelemetryEvent`s.
-pub fn decode_otlp_logs_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
-    let root: JsonLogsRequest = serde_json::from_slice(bytes)?;
-    let mut out = Vec::new();
-    let now = unix_now_ns();
-    for rl in root.resource_logs {
-        let res_ctx = RawSenderContext::from_otlp_resource(
-            rl.resource
-                .map_or_else(BTreeMap::new, |r| kv_vec_to_map(r.attributes)),
-        );
-        for sl in rl.scope_logs {
-            let scope = sl.scope.map_or_else(String::new, |s| s.name);
-            out.reserve(sl.log_records.len());
-            for rec in sl.log_records {
-                let ts_ns = rec.time_unix_nano.map_or(0, |v| v.0);
-                let obs_ns = rec.observed_time_unix_nano.map_or(now, |v| v.0);
-                let effective_ts = if ts_ns != 0 { ts_ns } else { obs_ns };
-                let severity =
-                    parse_severity_typed(rec.severity_number.as_ref(), &rec.severity_text);
-                let body = rec.body.map(JsonAnyValue::into_string).unwrap_or_default();
-                let trace_id = parse_hex_16(&rec.trace_id).unwrap_or([0; 16]);
-                let span_id = parse_hex_u64(&rec.span_id).unwrap_or(0);
-                let attrs = kv_vec_to_map(rec.attributes);
-                let event = rec
-                    .event_name
-                    .or_else(|| attrs.get("event.name").cloned())
-                    .unwrap_or_default();
-                out.push(TelemetryEvent::Log(RawLog {
-                    ts_ns: effective_ts,
-                    observed_ts_ns: obs_ns,
-                    trace_id,
-                    span_id,
-                    severity,
-                    severity_text: rec.severity_text,
-                    event,
-                    body,
-                    scope: scope.clone(),
-                    attrs,
-                    sender: res_ctx.clone(),
-                }));
-            }
-        }
-    }
-    Ok(out)
-}
-
-#[derive(Deserialize, Default)]
-struct JsonTracesRequest {
-    #[serde(default, rename = "resourceSpans", alias = "resource_spans")]
-    resource_spans: Vec<JsonResourceSpans>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonResourceSpans {
-    #[serde(default)]
-    resource: Option<JsonResource>,
-    #[serde(default, rename = "scopeSpans", alias = "scope_spans")]
-    scope_spans: Vec<JsonScopeSpans>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonScopeSpans {
-    #[serde(default)]
-    scope: Option<JsonScope>,
-    #[serde(default)]
-    spans: Vec<JsonSpan>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonSpanStatus {
-    #[serde(default)]
-    code: Option<StrOrU64>,
-    #[serde(default)]
-    message: String,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonSpanEvent {
-    #[serde(default, rename = "timeUnixNano", alias = "time_unix_nano")]
-    time_unix_nano: Option<StrOrI64>,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    attributes: Vec<JsonKv>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonSpanLink {
-    #[serde(default, rename = "traceId", alias = "trace_id")]
-    trace_id: String,
-    #[serde(default, rename = "spanId", alias = "span_id")]
-    span_id: String,
-    #[serde(default)]
-    attributes: Vec<JsonKv>,
-}
-
-#[derive(Deserialize, Default)]
-struct JsonSpan {
-    #[serde(default, rename = "startTimeUnixNano", alias = "start_time_unix_nano")]
-    start_time_unix_nano: Option<StrOrI64>,
-    #[serde(default, rename = "endTimeUnixNano", alias = "end_time_unix_nano")]
-    end_time_unix_nano: Option<StrOrI64>,
-    #[serde(default, rename = "traceId", alias = "trace_id")]
-    trace_id: String,
-    #[serde(default, rename = "spanId", alias = "span_id")]
-    span_id: String,
-    #[serde(default, rename = "parentSpanId", alias = "parent_span_id")]
-    parent_span_id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    kind: Option<StrOrU64>,
-    #[serde(default)]
-    status: Option<JsonSpanStatus>,
-    #[serde(default)]
-    attributes: Vec<JsonKv>,
-    #[serde(default)]
-    events: Vec<JsonSpanEvent>,
-    #[serde(default)]
-    links: Vec<JsonSpanLink>,
-}
-
-fn parse_span_kind_typed(v: Option<&StrOrU64>) -> u8 {
-    match v {
-        Some(StrOrU64::Uint(n)) => u8::try_from((*n).min(5)).unwrap_or(0),
-        Some(StrOrU64::Int(n)) => u8::try_from((*n).clamp(0, 5)).unwrap_or(0),
-        Some(StrOrU64::Str(s)) => match s.as_str() {
-            "SPAN_KIND_INTERNAL" => 1,
-            "SPAN_KIND_SERVER" => 2,
-            "SPAN_KIND_CLIENT" => 3,
-            "SPAN_KIND_PRODUCER" => 4,
-            "SPAN_KIND_CONSUMER" => 5,
-            other => other.parse::<u8>().ok().map_or(0, |n| n.min(5)),
-        },
-        None => 0,
-    }
-}
-
-fn parse_status_typed(v: Option<JsonSpanStatus>) -> (u8, String) {
-    let Some(st) = v else {
-        return (0, String::new());
-    };
-    let code = match st.code {
-        Some(StrOrU64::Uint(n)) => u8::try_from(n.min(2)).unwrap_or(0),
-        Some(StrOrU64::Int(n)) => u8::try_from(n.clamp(0, 2)).unwrap_or(0),
-        Some(StrOrU64::Str(s)) => match s.as_str() {
-            "STATUS_CODE_OK" => 1,
-            "STATUS_CODE_ERROR" => 2,
-            other => other.parse::<u8>().ok().map_or(0, |n| n.min(2)),
-        },
-        None => 0,
-    };
-    (code, st.message)
-}
-
-/// Decodes OTLP JSON `ExportTraceServiceRequest` into `TelemetryEvent`s.
-pub fn decode_otlp_traces_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
-    let root: JsonTracesRequest = serde_json::from_slice(bytes)?;
-    let mut out = Vec::new();
-    for rs in root.resource_spans {
-        let res_ctx = RawSenderContext::from_otlp_resource(
-            rs.resource
-                .map_or_else(BTreeMap::new, |r| kv_vec_to_map(r.attributes)),
-        );
-        for ss in rs.scope_spans {
-            let scope = ss.scope.map_or_else(String::new, |s| s.name);
-            out.reserve(ss.spans.len());
-            for sp in ss.spans {
-                let start_ns = sp.start_time_unix_nano.map_or(0, |v| v.0);
-                let end_ns = sp.end_time_unix_nano.map_or(start_ns, |v| v.0);
-                let duration_ns = end_ns.saturating_sub(start_ns).max(0).cast_unsigned();
-                let trace_id = parse_hex_16(&sp.trace_id).unwrap_or([0; 16]);
-                let span_id = parse_hex_u64(&sp.span_id).unwrap_or(0);
-                let parent_span_id = parse_hex_u64(&sp.parent_span_id).unwrap_or(0);
-                let kind = parse_span_kind_typed(sp.kind.as_ref());
-                let (status, status_message) = parse_status_typed(sp.status);
-                let attrs = kv_vec_to_map(sp.attributes);
-
-                let events = sp
-                    .events
-                    .into_iter()
-                    .map(|ev| RawSpanEvent {
-                        ts_ns: ev.time_unix_nano.map_or(start_ns, |v| v.0),
-                        name: ev.name,
-                        attrs: kv_vec_to_map(ev.attributes),
-                    })
-                    .collect();
-                let links = sp
-                    .links
-                    .into_iter()
-                    .map(|lk| RawSpanLink {
-                        trace_id: parse_hex_16(&lk.trace_id).unwrap_or([0; 16]),
-                        span_id: parse_hex_u64(&lk.span_id).unwrap_or(0),
-                        attrs: kv_vec_to_map(lk.attributes),
-                    })
-                    .collect();
-
-                out.push(TelemetryEvent::Span(RawSpan {
-                    ts_ns: start_ns,
-                    duration_ns,
-                    trace_id,
-                    span_id,
-                    parent_span_id,
-                    name: sp.name,
-                    kind,
-                    status,
-                    status_message,
-                    scope: scope.clone(),
-                    attrs,
-                    events,
-                    links,
-                    sender: res_ctx.clone(),
-                }));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Decodes OTLP JSON `ExportMetricsServiceRequest` into `TelemetryEvent`s.
-#[expect(
-    clippy::too_many_lines,
-    reason = "decodes gauge, sum, histogram, exponentialHistogram, and summary OTLP JSON variants"
-)]
-pub fn decode_otlp_metrics_json(bytes: &[u8]) -> crate::Result<Vec<TelemetryEvent>> {
-    let root: Value = serde_json::from_slice(bytes)?;
-    let mut out = Vec::new();
-    let now = unix_now_ns();
-    for rm in arr_field(&root, "resourceMetrics", "resource_metrics") {
-        let res_ctx = parse_resource_json(rm.get("resource"));
-        for sm in arr_field(rm, "scopeMetrics", "scope_metrics") {
-            for m in arr_field(sm, "metrics", "metrics") {
-                let name = m
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if name.is_empty() {
-                    continue;
-                }
-                let unit = m
-                    .get("unit")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-
-                if let Some(g) = m.get("gauge") {
-                    for dp in arr_field(g, "dataPoints", "data_points") {
-                        let ts_ns = i64_field(dp, "timeUnixNano", "time_unix_nano").unwrap_or(now);
-                        let value = number_dp_value_json(dp);
-                        out.push(TelemetryEvent::Metric(RawMetric {
-                            ts_ns,
-                            start_ts_ns: i64_field(dp, "startTimeUnixNano", "start_time_unix_nano")
-                                .unwrap_or(0),
-                            name: name.clone(),
-                            kind: MetricKindTag::Gauge,
-                            unit: unit.clone(),
-                            is_delta: false,
-                            monotonic: false,
-                            value,
-                            labels: parse_kv_list_json(dp.get("attributes")),
-                            sender: res_ctx.clone(),
-                        }));
-                    }
-                } else if let Some(s) = m.get("sum") {
-                    let is_delta = parse_temporality_json(
-                        s.get("aggregationTemporality")
-                            .or_else(|| s.get("aggregation_temporality")),
-                    );
-                    let monotonic = s
-                        .get("isMonotonic")
-                        .or_else(|| s.get("is_monotonic"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let kind = if monotonic {
-                        MetricKindTag::Counter
-                    } else {
-                        MetricKindTag::UpDownCounter
-                    };
-                    for dp in arr_field(s, "dataPoints", "data_points") {
-                        let ts_ns = i64_field(dp, "timeUnixNano", "time_unix_nano").unwrap_or(now);
-                        let value = number_dp_value_json(dp);
-                        out.push(TelemetryEvent::Metric(RawMetric {
-                            ts_ns,
-                            start_ts_ns: i64_field(dp, "startTimeUnixNano", "start_time_unix_nano")
-                                .unwrap_or(0),
-                            name: name.clone(),
-                            kind,
-                            unit: unit.clone(),
-                            is_delta,
-                            monotonic,
-                            value,
-                            labels: parse_kv_list_json(dp.get("attributes")),
-                            sender: res_ctx.clone(),
-                        }));
-                    }
-                } else if let Some(h) = m.get("histogram") {
-                    let is_delta = parse_temporality_json(
-                        h.get("aggregationTemporality")
-                            .or_else(|| h.get("aggregation_temporality")),
-                    );
-                    for dp in arr_field(h, "dataPoints", "data_points") {
-                        let ts_ns = i64_field(dp, "timeUnixNano", "time_unix_nano").unwrap_or(now);
-                        let start_ts_ns =
-                            i64_field(dp, "startTimeUnixNano", "start_time_unix_nano").unwrap_or(0);
-                        let count = u64_field(dp, "count", "count").unwrap_or(0);
-                        let sum = dp.get("sum").and_then(value_to_f64).unwrap_or(0.0);
-                        let bounds: Vec<f64> = arr_field(dp, "explicitBounds", "explicit_bounds")
-                            .iter()
-                            .filter_map(value_to_f64)
-                            .collect();
-                        let counts: Vec<u64> = arr_field(dp, "bucketCounts", "bucket_counts")
-                            .iter()
-                            .filter_map(value_to_u64)
-                            .collect();
-                        out.push(TelemetryEvent::Histogram(RawHistogram {
-                            ts_ns,
-                            start_ts_ns,
-                            name: name.clone(),
-                            unit: unit.clone(),
-                            is_delta,
-                            count,
-                            sum,
-                            scale: i8::MIN,
-                            bounds,
-                            counts,
-                            zero_count: 0,
-                            positive_offset: 0,
-                            negative_offset: 0,
-                            negative_counts: Vec::new(),
-                            labels: parse_kv_list_json(dp.get("attributes")),
-                            sender: res_ctx.clone(),
-                        }));
-                    }
-                } else if let Some(eh) = m
-                    .get("exponentialHistogram")
-                    .or_else(|| m.get("exponential_histogram"))
-                {
-                    let is_delta = parse_temporality_json(
-                        eh.get("aggregationTemporality")
-                            .or_else(|| eh.get("aggregation_temporality")),
-                    );
-                    for dp in arr_field(eh, "dataPoints", "data_points") {
-                        let ts_ns = i64_field(dp, "timeUnixNano", "time_unix_nano").unwrap_or(now);
-                        let start_ts_ns =
-                            i64_field(dp, "startTimeUnixNano", "start_time_unix_nano").unwrap_or(0);
-                        let count = u64_field(dp, "count", "count").unwrap_or(0);
-                        let sum = dp.get("sum").and_then(value_to_f64).unwrap_or(0.0);
-                        let scale = dp
-                            .get("scale")
-                            .and_then(value_to_i64)
-                            .and_then(|v| i8::try_from(v).ok())
-                            .unwrap_or(0);
-                        let zero_count = u64_field(dp, "zeroCount", "zero_count").unwrap_or(0);
-                        let (pos_off, pos_counts) = parse_exp_buckets_json(dp.get("positive"));
-                        let (neg_off, neg_counts) = parse_exp_buckets_json(dp.get("negative"));
-                        out.push(TelemetryEvent::Histogram(RawHistogram {
-                            ts_ns,
-                            start_ts_ns,
-                            name: name.clone(),
-                            unit: unit.clone(),
-                            is_delta,
-                            count,
-                            sum,
-                            scale,
-                            bounds: Vec::new(),
-                            counts: pos_counts,
-                            zero_count,
-                            positive_offset: pos_off,
-                            negative_offset: neg_off,
-                            negative_counts: neg_counts,
-                            labels: parse_kv_list_json(dp.get("attributes")),
-                            sender: res_ctx.clone(),
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn parse_exp_buckets_json(v: Option<&Value>) -> (i32, Vec<u64>) {
-    let Some(obj) = v else {
-        return (0, Vec::new());
-    };
-    let offset = obj
-        .get("offset")
-        .and_then(value_to_i64)
-        .and_then(|x| i32::try_from(x).ok())
-        .unwrap_or(0);
-    let counts = arr_field(obj, "bucketCounts", "bucket_counts")
-        .iter()
-        .filter_map(value_to_u64)
-        .collect();
-    (offset, counts)
-}
-
-fn parse_resource_json(res: Option<&Value>) -> RawSenderContext {
-    let attrs = parse_kv_list_json(res.and_then(|r| r.get("attributes")));
-    RawSenderContext::from_otlp_resource(attrs)
-}
-
-fn parse_kv_list_json(v: Option<&Value>) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    let Some(arr) = v.and_then(Value::as_array) else {
-        return map;
-    };
-    for item in arr {
-        let Some(k) = item.get("key").and_then(Value::as_str) else {
-            continue;
-        };
-        if k.is_empty() {
-            continue;
-        }
-        let val = item
-            .get("value")
-            .map(any_value_to_string)
-            .unwrap_or_default();
-        map.insert(k.to_owned(), val);
-    }
-    map
-}
-
-fn any_value_to_string(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.to_owned();
-    }
-    if let Some(s) = str_field(v, "stringValue", "string_value") {
-        return s.to_owned();
-    }
-    if let Some(b) = v
-        .get("boolValue")
-        .or_else(|| v.get("bool_value"))
-        .and_then(Value::as_bool)
-    {
-        return if b { "true" } else { "false" }.to_owned();
-    }
-    if let Some(i) = i64_field(v, "intValue", "int_value") {
-        return i.to_string();
-    }
-    if let Some(d) = v
-        .get("doubleValue")
-        .or_else(|| v.get("double_value"))
-        .and_then(value_to_f64)
-    {
-        return d.to_string();
-    }
-    if let Some(b64) = str_field(v, "bytesValue", "bytes_value") {
-        return b64.to_owned();
-    }
-    if let Some(arr) = v.get("arrayValue").or_else(|| v.get("array_value")) {
-        let vals: Vec<String> = arr_field(arr, "values", "values")
-            .iter()
-            .map(any_value_to_string)
-            .collect();
-        return serde_json::to_string(&vals).unwrap_or_default();
-    }
-    if let Some(kv) = v.get("kvlistValue").or_else(|| v.get("kvlist_value")) {
-        let map = parse_kv_list_json(kv.get("values"));
-        return serde_json::to_string(&map).unwrap_or_default();
-    }
-    String::new()
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "OTLP JSON int64 metric samples are represented as f64 in RawMetric"
-)]
-fn number_dp_value_json(dp: &Value) -> f64 {
-    if let Some(d) = dp
-        .get("asDouble")
-        .or_else(|| dp.get("as_double"))
-        .and_then(value_to_f64)
-    {
-        return d;
-    }
-    if let Some(i) = i64_field(dp, "asInt", "as_int") {
-        return i as f64;
-    }
-    0.0
-}
-
-fn parse_temporality_json(v: Option<&Value>) -> bool {
-    let Some(v) = v else { return false };
-    if let Some(n) = value_to_u64(v) {
-        return n == 1;
-    }
-    v.as_str() == Some("AGGREGATION_TEMPORALITY_DELTA")
-}
-
-fn arr_field<'a>(v: &'a Value, camel: &str, snake: &str) -> &'a [Value] {
-    v.get(camel)
-        .or_else(|| v.get(snake))
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-
-fn str_field<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a str> {
-    v.get(camel)
-        .or_else(|| v.get(snake))
-        .and_then(Value::as_str)
-}
-
-fn i64_field(v: &Value, camel: &str, snake: &str) -> Option<i64> {
-    v.get(camel).or_else(|| v.get(snake)).and_then(value_to_i64)
-}
-
-fn u64_field(v: &Value, camel: &str, snake: &str) -> Option<u64> {
-    v.get(camel).or_else(|| v.get(snake)).and_then(value_to_u64)
-}
-
-fn value_to_i64(v: &Value) -> Option<i64> {
-    v.as_i64()
-        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
-        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-}
-
-fn value_to_u64(v: &Value) -> Option<u64> {
-    v.as_u64()
-        .or_else(|| v.as_i64().and_then(|i| u64::try_from(i).ok()))
-        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-}
-
-fn value_to_f64(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-}
-
 #[must_use]
 pub fn parse_hex_16(hex: &str) -> Option<[u8; 16]> {
     let bytes = hex.as_bytes();
@@ -827,10 +299,10 @@ pub fn parse_hex_16(hex: &str) -> Option<[u8; 16]> {
         return None;
     }
     let mut out = [0_u8; 16];
-    for i in 0..16 {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
+    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        *dst = (hi << 4) | lo;
     }
     Some(out)
 }
@@ -848,11 +320,143 @@ pub fn parse_hex_u64(hex: &str) -> Option<u64> {
     Some(out)
 }
 
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::normalizer::MetricKindTag;
+
+    #[test]
+    fn logs_json_handles_snake_case_severity_text_fallback_and_hex_ids() {
+        let payload = br#"{
+          "resource_logs": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"string_value": "api"}}]},
+            "scope_logs": [{
+              "scope": {"name": "logger"},
+              "log_records": [{
+                "time_unix_nano": "1700000000000000000",
+                "severity_text": "WARN",
+                "body": {"string_value": "slow query"},
+                "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+                "span_id": "00f067aa0ba902b7",
+                "attributes": [{"key": "db.rows", "value": {"int_value": "42"}}]
+              }, {
+                "severityNumber": "SEVERITY_NUMBER_ERROR",
+                "body": {"stringValue": "boom"},
+                "traceId": "not-valid-hex"
+              }]
+            }]
+          }]
+        }"#;
+        let events = decode_otlp_logs_json(payload).unwrap();
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            TelemetryEvent::Log(l) => {
+                assert_eq!(l.ts_ns, 1_700_000_000_000_000_000);
+                assert_eq!(l.severity, 13);
+                assert_eq!(l.severity_text, "WARN");
+                assert_eq!(l.body, "slow query");
+                assert_eq!(l.span_id, 0x00f0_67aa_0ba9_02b7);
+                assert_eq!(l.sender.service, "api");
+                assert_eq!(l.attrs.get("db.rows").map(String::as_str), Some("42"));
+            }
+            other => panic!("expected log, got {other:?}"),
+        }
+        match &events[1] {
+            TelemetryEvent::Log(l) => {
+                assert_eq!(l.severity, 17);
+                assert_eq!(l.trace_id, [0; 16]);
+                assert!(l.observed_ts_ns > 0);
+            }
+            other => panic!("expected log, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn metrics_json_handles_all_metric_kinds_and_string_enums() {
+        let payload = br#"{
+          "resource_metrics": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "billing"}}]},
+            "scope_metrics": [{
+              "metrics": [
+                {
+                  "name": "cpu_load",
+                  "gauge": {"data_points": [{"time_unix_nano": "100", "as_double": "0.75"}]}
+                },
+                {
+                  "name": "reqs",
+                  "sum": {
+                    "aggregation_temporality": "AGGREGATION_TEMPORALITY_DELTA",
+                    "is_monotonic": true,
+                    "data_points": [{"as_int": "9"}]
+                  }
+                },
+                {
+                  "name": "lat",
+                  "histogram": {
+                    "aggregationTemporality": "AGGREGATION_TEMPORALITY_CUMULATIVE",
+                    "dataPoints": [{
+                      "timeUnixNano": "200",
+                      "count": "3",
+                      "sum": "1.5",
+                      "explicitBounds": [0.1, "1.0"],
+                      "bucketCounts": ["1", 2, "0"]
+                    }]
+                  }
+                },
+                {
+                  "name": "exp_lat",
+                  "exponential_histogram": {
+                    "aggregation_temporality": 1,
+                    "data_points": [{
+                      "time_unix_nano": "300",
+                      "count": "4",
+                      "sum": 10.0,
+                      "scale": "2",
+                      "zero_count": "1",
+                      "positive": {"offset": "0", "bucket_counts": ["1", "2"]}
+                    }]
+                  }
+                }
+              ]
+            }]
+          }]
+        }"#;
+        let events = decode_otlp_metrics_json(payload).unwrap();
+        assert_eq!(events.len(), 4);
+        match &events[0] {
+            TelemetryEvent::Metric(m) => {
+                assert_eq!(m.kind, MetricKindTag::Gauge);
+                assert!((m.value - 0.75).abs() < f64::EPSILON);
+                assert_eq!(m.ts_ns, 100);
+            }
+            other => panic!("expected gauge metric, got {other:?}"),
+        }
+        match &events[1] {
+            TelemetryEvent::Metric(m) => {
+                assert_eq!(m.kind, MetricKindTag::Counter);
+                assert!(m.is_delta);
+                assert!((m.value - 9.0).abs() < f64::EPSILON);
+                assert!(m.ts_ns > 0);
+            }
+            other => panic!("expected sum metric, got {other:?}"),
+        }
+        match &events[2] {
+            TelemetryEvent::Histogram(h) => {
+                assert!(!h.is_delta);
+                assert_eq!(h.count, 3);
+                assert_eq!(h.bounds, vec![0.1, 1.0]);
+                assert_eq!(h.counts, vec![1, 2, 0]);
+            }
+            other => panic!("expected histogram, got {other:?}"),
+        }
+        match &events[3] {
+            TelemetryEvent::Histogram(h) => {
+                assert!(h.is_delta);
+                assert_eq!(h.scale, 2);
+                assert_eq!(h.zero_count, 1);
+                assert_eq!(h.counts, vec![1, 2]);
+            }
+            other => panic!("expected exp histogram, got {other:?}"),
+        }
     }
 }
