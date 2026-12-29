@@ -58,36 +58,11 @@ export function parseScopes(body: unknown): Scope[] {
     }));
 }
 
-/** How many points the Plot column keeps per value. */
-export const HISTORY = 32;
-/** How many values keep a plot at once. */
-export const MOST_PLOTS = 2_000;
-
-/** Reads a shown value as a number for the Plot column: decimal, hex, or float. */
-export function plotNumber(text: string): number | null {
-  const trimmed = text.trim();
-  if (/^-?0x[0-9a-f]+$/iu.test(trimmed)) {
-    const negative = trimmed.startsWith("-");
-    const magnitude = Number(BigInt(trimmed.replace("-", "")));
-    return negative ? -magnitude : magnitude;
-  }
-  if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/iu.test(trimmed)) {
-    // 1e400 reads as Infinity, which has no place on a plot.
-    const number = Number(trimmed);
-    return Number.isFinite(number) ? number : null;
-  }
-  return null;
-}
-
-/**
- * What each value showed at earlier stops, keyed by a row's place in a tree. A row whose text
- * differs from the stop before is marked changed, and numbers keep a short history to plot.
- */
+/** Remembers each row's text for comparison with the previous stop. */
 export function createRecall() {
   let stop = -1;
   let now = new Map<string, string>();
   let before = new Map<string, string>();
-  const history = new Map<string, number[]>();
 
   return {
     /** Records a row at a stop and says what it was at the stop before, if it was seen then. */
@@ -102,25 +77,9 @@ export function createRecall() {
       }
       if (!now.has(key)) {
         now.set(key, text);
-        const number = plotNumber(text);
-        if (number === null) {
-          history.delete(key);
-        } else {
-          const points = history.get(key) ?? [];
-          points.push(number);
-          // Last used goes last, so the first is the one to forget when there are too many,
-          // such as old console results and locals long out of scope.
-          history.delete(key);
-          history.set(key, points.slice(-HISTORY));
-          const oldest = history.keys().next();
-          if (history.size > MOST_PLOTS && !oldest.done) {
-            history.delete(oldest.value);
-          }
-        }
       }
       return before.get(key);
     },
-    points: (key: string): readonly number[] => history.get(key) ?? [],
   };
 }
 

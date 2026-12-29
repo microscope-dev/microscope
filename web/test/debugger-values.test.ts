@@ -11,7 +11,7 @@ import {
 } from "../src/debugger/memory";
 import { complete, parseCompletions } from "../src/debugger/panes/Console";
 import { fetchSource } from "../src/debugger/panes/Source";
-import { createRecall, HISTORY, MOST_PLOTS, parseValue, plotNumber } from "../src/debugger/values";
+import { createRecall, parseValue } from "../src/debugger/values";
 
 describe("memory helpers", () => {
   test("little-endian bytes read as signed and unsigned", () => {
@@ -101,18 +101,6 @@ describe("value rows", () => {
     expect(answer).toMatchObject({ name: "x", value: "-9", ref: 0, readOnly: false });
   });
 
-  test("plot reads decimal, negative hex, and floats, and nothing else", () => {
-    expect(plotNumber("-7")).toBe(-7);
-    expect(plotNumber("0x10")).toBe(16);
-    expect(plotNumber("-0x10")).toBe(-16);
-    expect(plotNumber("1.5e3")).toBe(1500);
-    expect(plotNumber("{<2 fields>}")).toBeNull();
-    expect(plotNumber("0x")).toBeNull();
-    // Too big for a double: no point at all beats one at Infinity, which draws as NaN.
-    expect(plotNumber("1e400")).toBeNull();
-    expect(plotNumber("-1e400")).toBeNull();
-  });
-
   test("a value is changed against the stop before, not the first time it is seen", () => {
     const recall = createRecall();
     expect(recall.note(1, "a", "1")).toBeUndefined();
@@ -126,32 +114,6 @@ describe("value rows", () => {
     expect(recall.note(4, "b", "1")).toBeUndefined();
     expect(recall.note(5, "c", "1")).toBeUndefined();
     expect(recall.note(6, "b", "2")).toBeUndefined();
-    expect(recall.points("a")).toEqual([1, 2, 3]);
-  });
-
-  test("plots are kept for the values used last, not for every value ever shown", () => {
-    const recall = createRecall();
-    let stop = 1;
-    for (let at = 0; at < MOST_PLOTS + 10; at++) {
-      recall.note(stop, `console/${at}`, "1");
-      // A value shown at every stop stays among the latest.
-      if (at % 100 === 0) {
-        stop += 1;
-        recall.note(stop, "kept", String(stop));
-      }
-    }
-    expect(recall.points("console/0")).toEqual([]);
-    expect(recall.points(`console/${MOST_PLOTS + 9}`)).toEqual([1]);
-    expect(recall.points("kept").length).toBeGreaterThan(1);
-  });
-
-  test("the plot keeps only the latest points", () => {
-    const recall = createRecall();
-    for (let stop = 1; stop <= HISTORY + 5; stop++) {
-      recall.note(stop, "n", String(stop));
-    }
-    expect(recall.points("n")).toHaveLength(HISTORY);
-    expect(recall.points("n").at(-1)).toBe(HISTORY + 5);
   });
 });
 

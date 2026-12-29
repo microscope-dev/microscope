@@ -228,7 +228,6 @@ export function RegistersPane(props: ValuePaneProps) {
                 label="Registers"
                 session={s}
                 recall={recall}
-                plot={false}
                 set={(row, parentRef, text) => assign(s, row, parentRef, text)}
               >
                 <ScopeRows session={s} scope={scope()} />

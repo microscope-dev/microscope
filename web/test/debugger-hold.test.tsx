@@ -208,6 +208,8 @@ test("a value is marked changed against the stop before, not one it was only dra
   expect(title()).not.toContain("was");
   await step();
   expect(title()).toContain("was 1");
+  expect(page.textContent).not.toContain("Plot");
+  expect(page.querySelector("svg")).toBeNull();
   await step();
   expect(title()).not.toContain("was");
   p.dispose();

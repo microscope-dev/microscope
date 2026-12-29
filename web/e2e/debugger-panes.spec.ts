@@ -170,7 +170,7 @@ test.describe("debugger panes", () => {
     }
   });
 
-  test("a watch plots its value at every stop", async ({ page }) => {
+  test("an unchanged watch keeps its full value across stops", async ({ page }) => {
     const app = await localApp([fixture("basic")]);
     try {
       await stopIn(page, app.control, "main");
@@ -179,17 +179,19 @@ test.describe("debugger panes", () => {
       await add.fill("microscope_value");
       await add.press("Enter");
       const watch = page.getByRole("group", { name: "Watch" });
+      const value = "1234605616436508552";
       await expect(watch.locator("li").first()).toContainText("uint64_t");
+      await expect(watch).toContainText(value);
 
       await showPane(page, "Stops");
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(2);
-      await expect(watch.locator("svg[data-points='2']")).toBeVisible();
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(3);
       await tab(page, "Watch");
-      // One point per stop; the value did not change, so it is not marked as changed.
-      await expect(watch.locator("svg[data-points='3']")).toBeVisible();
+      await expect(watch).toContainText(value);
+      await expect(watch).not.toContainText("Plot");
+      await expect(watch.locator("svg")).toHaveCount(0);
       await expect(watch.locator("[title^='was']")).toHaveCount(0);
     } finally {
       await app.stop();
@@ -206,6 +208,7 @@ test.describe("debugger panes", () => {
       await log(page).getByRole("button", { name: "Open *record", exact: true }).click();
       await log(page).getByRole("button", { name: "Open inner", exact: true }).click();
       await expect(log(page)).toContainText("signed_value");
+      await expect(log(page)).not.toContainText("Plot");
 
       await toolbar(page).getByRole("button", { name: "Step over", exact: true }).click();
       await showPane(page, "Stops");

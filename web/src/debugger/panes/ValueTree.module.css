@@ -12,15 +12,11 @@
 
 .row {
   display: grid;
-  grid-template-columns: minmax(8ch, 2fr) minmax(4ch, 1fr) minmax(8ch, 3fr) minmax(76px, auto);
+  grid-template-columns: minmax(8ch, 2fr) minmax(8ch, 1fr) minmax(8ch, 4fr);
   align-items: center;
   gap: var(--space-2);
   min-height: var(--row-h);
   padding: 0 var(--space-2);
-}
-
-.noPlot .row {
-  grid-template-columns: minmax(8ch, 2fr) minmax(4ch, 1fr) minmax(8ch, 3fr);
 }
 
 .row > * {
@@ -38,6 +34,9 @@
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--ink-muted);
+}
+
+.head > span {
   font-family: var(--font-ui);
   font-size: 0.85em;
 }
@@ -57,6 +56,18 @@
   color: var(--ink-muted);
   font: inherit;
   cursor: pointer;
+}
+
+.valueCell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.value,
+.edit {
+  flex: 1;
+  min-width: 8ch;
 }
 
 .type,
@@ -89,31 +100,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
-}
-
-.plot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1);
-}
-
-.spark {
-  width: 40px;
-  height: 14px;
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 1.5;
-}
-
-.actions {
-  display: flex;
-  gap: 2px;
-  margin-left: auto;
 }
 
 .action {
+  flex: none;
   padding: 0 var(--space-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
