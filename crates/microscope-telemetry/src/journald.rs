@@ -6,8 +6,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io::{self, Write as _},
+    fs, io,
     os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
 };
@@ -65,17 +64,8 @@ impl JournalCursor {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension("tmp");
-        {
-            let mut f = File::create(&tmp)?;
-            writeln!(f, "{}:{}", self.seqnum, self.realtime_usec)?;
-            f.sync_all()?;
-        }
-        fs::rename(&tmp, path)?;
-        Ok(())
+        let content = format!("{}:{}\n", self.seqnum, self.realtime_usec);
+        microscope_infra::fs::write_atomic(path, content.as_bytes())
     }
 }
 
@@ -548,7 +538,9 @@ pub(super) mod tests {
                 if name.contains('@') {
                     continue;
                 }
-                let Ok(file) = File::open(path) else { continue };
+                let Ok(file) = fs::File::open(path) else {
+                    continue;
+                };
                 let count = |cursor: &mut JournalCursor| {
                     let mut matches = 0;
                     scan(

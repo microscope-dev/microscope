@@ -14,8 +14,7 @@ mod timestamp_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self as stdfs, File},
-    io::{self, Write as _},
+    fs as stdfs, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -155,14 +154,7 @@ impl<F: TailFs> LogTailer<F> {
             buf.extend_from_slice(&ckpt.ino.to_le_bytes());
             buf.extend_from_slice(&ckpt.offset.to_le_bytes());
         }
-        let tmp = path.with_extension("bin.tmp");
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&buf)?;
-            f.sync_all()?;
-        }
-        stdfs::rename(&tmp, path)?;
-        Ok(())
+        microscope_infra::fs::write_atomic(path, &buf)
     }
 
     /// Registers a path to tail (resuming from saved checkpoint if fingerprint/inode matches).

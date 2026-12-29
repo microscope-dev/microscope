@@ -4,12 +4,11 @@
 //! explicit-bucket histograms, and exponential histograms (including scale
 //! downscaling), while bounding memory via LRU eviction and a 10-minute idle TTL.
 
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::{self, Write as _},
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+pub use microscope_primitives::encoding::downscale_exp_bucket_counts as downscale_buckets;
+use microscope_primitives::encoding::downscale_exp_bucket_counts;
+use serde::{Deserialize, Serialize};
 
 const CHECKPOINT_MAGIC: &[u8; 8] = b"MSCTR01\0";
 /// Default entry cap (~16 MiB across counter and histogram state).
@@ -27,25 +26,27 @@ pub struct CounterRestartGap {
     pub end_ns: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct CounterEntry {
     last_value: f64,
     start_ts_ns: i64,
     last_seen_ns: i64,
+    #[serde(skip)]
     lru_seq: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct ExplicitHistEntry {
     count: u64,
     sum: f64,
     counts: Vec<u64>,
     start_ts_ns: i64,
     last_seen_ns: i64,
+    #[serde(skip)]
     lru_seq: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct ExpHistEntry {
     scale: i8,
     count: u64,
@@ -57,14 +58,47 @@ struct ExpHistEntry {
     negative_counts: Vec<u64>,
     start_ts_ns: i64,
     last_seen_ns: i64,
+    #[serde(skip)]
     lru_seq: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum StateEntry {
     Counter(CounterEntry),
     ExplicitHist(ExplicitHistEntry),
     ExpHist(ExpHistEntry),
+}
+
+impl StateEntry {
+    const fn set_lru_seq(&mut self, seq: u64) {
+        match self {
+            Self::Counter(e) => e.lru_seq = seq,
+            Self::ExplicitHist(e) => e.lru_seq = seq,
+            Self::ExpHist(e) => e.lru_seq = seq,
+        }
+    }
+
+    const fn buckets_within_bounds(&self) -> bool {
+        match self {
+            Self::Counter(_) => true,
+            Self::ExplicitHist(e) => e.counts.len() <= 4096,
+            Self::ExpHist(e) => e.positive_counts.len() <= 4096 && e.negative_counts.len() <= 4096,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CheckpointPayloadRef<'a> {
+    clean: bool,
+    checkpoint_ts_ns: i64,
+    entries: Vec<(u64, &'a StateEntry)>,
+}
+
+#[derive(Deserialize)]
+struct CheckpointPayload {
+    clean: bool,
+    checkpoint_ts_ns: i64,
+    entries: Vec<(u64, StateEntry)>,
 }
 
 impl StateEntry {
@@ -440,10 +474,16 @@ impl CounterStateMachine {
                     }
                 } else {
                     let shift = i32::from(prev.scale) - i32::from(input.scale);
-                    let (prev_pos_off, prev_pos) =
-                        downscale_buckets(prev.positive_offset, &prev.positive_counts, shift);
-                    let (prev_neg_off, prev_neg) =
-                        downscale_buckets(prev.negative_offset, &prev.negative_counts, shift);
+                    let (prev_pos_off, prev_pos) = downscale_exp_bucket_counts(
+                        prev.positive_offset,
+                        &prev.positive_counts,
+                        shift,
+                    );
+                    let (prev_neg_off, prev_neg) = downscale_exp_bucket_counts(
+                        prev.negative_offset,
+                        &prev.negative_counts,
+                        shift,
+                    );
 
                     let pos_diff = subtract_exp_buckets(
                         input.positive_offset,
@@ -542,84 +582,26 @@ impl CounterStateMachine {
         now_ns: i64,
         clean_shutdown: bool,
     ) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut buf = Vec::with_capacity(64 + self.entries.len() * 48);
+        let mut buf = Vec::with_capacity(64 + self.entries.len() * 64);
         buf.extend_from_slice(CHECKPOINT_MAGIC);
-        buf.push(u8::from(clean_shutdown));
-        buf.extend_from_slice(&now_ns.to_le_bytes());
-        let entry_count = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
-        buf.extend_from_slice(&entry_count.to_le_bytes());
-
-        for (&series_id, entry) in &self.entries {
-            buf.extend_from_slice(&series_id.to_le_bytes());
-            match entry {
-                StateEntry::Counter(e) => {
-                    buf.push(1);
-                    buf.extend_from_slice(&e.last_value.to_le_bytes());
-                    buf.extend_from_slice(&e.start_ts_ns.to_le_bytes());
-                    buf.extend_from_slice(&e.last_seen_ns.to_le_bytes());
-                }
-                StateEntry::ExplicitHist(e) => {
-                    buf.push(2);
-                    buf.extend_from_slice(&e.count.to_le_bytes());
-                    buf.extend_from_slice(&e.sum.to_le_bytes());
-                    buf.extend_from_slice(&e.start_ts_ns.to_le_bytes());
-                    buf.extend_from_slice(&e.last_seen_ns.to_le_bytes());
-                    let n = u32::try_from(e.counts.len()).unwrap_or(u32::MAX);
-                    buf.extend_from_slice(&n.to_le_bytes());
-                    for &c in &e.counts {
-                        buf.extend_from_slice(&c.to_le_bytes());
-                    }
-                }
-                StateEntry::ExpHist(e) => {
-                    buf.push(3);
-                    buf.push(e.scale.cast_unsigned());
-                    buf.extend_from_slice(&e.count.to_le_bytes());
-                    buf.extend_from_slice(&e.sum.to_le_bytes());
-                    buf.extend_from_slice(&e.zero_count.to_le_bytes());
-                    buf.extend_from_slice(&e.start_ts_ns.to_le_bytes());
-                    buf.extend_from_slice(&e.last_seen_ns.to_le_bytes());
-                    buf.extend_from_slice(&e.positive_offset.to_le_bytes());
-                    let np = u32::try_from(e.positive_counts.len()).unwrap_or(u32::MAX);
-                    buf.extend_from_slice(&np.to_le_bytes());
-                    for &c in &e.positive_counts {
-                        buf.extend_from_slice(&c.to_le_bytes());
-                    }
-                    buf.extend_from_slice(&e.negative_offset.to_le_bytes());
-                    let nn = u32::try_from(e.negative_counts.len()).unwrap_or(u32::MAX);
-                    buf.extend_from_slice(&nn.to_le_bytes());
-                    for &c in &e.negative_counts {
-                        buf.extend_from_slice(&c.to_le_bytes());
-                    }
-                }
-            }
-        }
-
-        let tmp = path.with_extension("bin.tmp");
-        {
-            let mut file = File::create(&tmp)?;
-            file.write_all(&buf)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp, path)?;
-        if let Some(parent) = path.parent()
-            && let Ok(dir) = File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-        Ok(())
+        let payload = CheckpointPayloadRef {
+            clean: clean_shutdown,
+            checkpoint_ts_ns: now_ns,
+            entries: self
+                .entries
+                .iter()
+                .map(|(&id, entry)| (id, entry))
+                .collect(),
+        };
+        serde_json::to_writer(&mut buf, &payload)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        microscope_infra::fs::write_atomic(path, &buf)
     }
 
     /// Loads a checkpoint if present. Returns an optional single machine-level
     /// `CounterRestartGap` if the previous run ended uncleanly or the checkpoint
     /// was missing/corrupt while `prior_run_existed` is true.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "binary checkpoint decoder validates magic, checksum, staleness, and entry bounds"
-    )]
     pub fn load_checkpoint(
         path: &Path,
         agent_started_ts_ns: i64,
@@ -627,7 +609,6 @@ impl CounterStateMachine {
         idle_ttl_ns: i64,
         prior_run_existed: bool,
     ) -> (Self, Option<CounterRestartGap>) {
-        type DecodedCkpt = (bool, i64, Vec<(u64, StateEntry)>);
         let mut sm = Self::new(agent_started_ts_ns, max_entries, idle_ttl_ns);
         let Ok(bytes) = fs::read(path) else {
             let gap = prior_run_existed.then_some(CounterRestartGap {
@@ -639,99 +620,17 @@ impl CounterStateMachine {
             return (sm, gap);
         };
 
-        let mut cur = bytes.as_slice();
-        let decode = (|| -> Option<DecodedCkpt> {
-            let magic = take_bytes(&mut cur, 8)?;
-            if magic != CHECKPOINT_MAGIC {
-                return None;
-            }
-            let clean = take_u8(&mut cur)? != 0;
-            let checkpoint_ts = take_i64(&mut cur)?;
-            let count = usize::try_from(take_u32(&mut cur)?).ok()?;
-            let mut out = Vec::with_capacity(count.min(max_entries));
-            for idx in 0..count {
-                let series_id = take_u64(&mut cur)?;
-                let tag = take_u8(&mut cur)?;
-                let seq = (idx as u64).saturating_add(1);
-                let entry = match tag {
-                    1 => StateEntry::Counter(CounterEntry {
-                        last_value: take_f64(&mut cur)?,
-                        start_ts_ns: take_i64(&mut cur)?,
-                        last_seen_ns: take_i64(&mut cur)?,
-                        lru_seq: seq,
-                    }),
-                    2 => {
-                        let c = take_u64(&mut cur)?;
-                        let sum = take_f64(&mut cur)?;
-                        let start_ts_ns = take_i64(&mut cur)?;
-                        let last_seen_ns = take_i64(&mut cur)?;
-                        let n = usize::try_from(take_u32(&mut cur)?).ok()?;
-                        if n > 4096 {
-                            return None;
-                        }
-                        let mut counts = Vec::with_capacity(n);
-                        for _ in 0..n {
-                            counts.push(take_u64(&mut cur)?);
-                        }
-                        StateEntry::ExplicitHist(ExplicitHistEntry {
-                            count: c,
-                            sum,
-                            counts,
-                            start_ts_ns,
-                            last_seen_ns,
-                            lru_seq: seq,
-                        })
-                    }
-                    3 => {
-                        let scale = take_u8(&mut cur)?.cast_signed();
-                        let c = take_u64(&mut cur)?;
-                        let sum = take_f64(&mut cur)?;
-                        let zero_count = take_u64(&mut cur)?;
-                        let start_ts_ns = take_i64(&mut cur)?;
-                        let last_seen_ns = take_i64(&mut cur)?;
-                        let positive_offset = take_i32(&mut cur)?;
-                        let np = usize::try_from(take_u32(&mut cur)?).ok()?;
-                        if np > 4096 {
-                            return None;
-                        }
-                        let mut positive_counts = Vec::with_capacity(np);
-                        for _ in 0..np {
-                            positive_counts.push(take_u64(&mut cur)?);
-                        }
-                        let negative_offset = take_i32(&mut cur)?;
-                        let nn = usize::try_from(take_u32(&mut cur)?).ok()?;
-                        if nn > 4096 {
-                            return None;
-                        }
-                        let mut negative_counts = Vec::with_capacity(nn);
-                        for _ in 0..nn {
-                            negative_counts.push(take_u64(&mut cur)?);
-                        }
-                        StateEntry::ExpHist(ExpHistEntry {
-                            scale,
-                            count: c,
-                            sum,
-                            zero_count,
-                            positive_offset,
-                            positive_counts,
-                            negative_offset,
-                            negative_counts,
-                            start_ts_ns,
-                            last_seen_ns,
-                            lru_seq: seq,
-                        })
-                    }
-                    _ => return None,
-                };
-                out.push((series_id, entry));
-            }
-            if !cur.is_empty() {
-                return None;
-            }
-            Some((clean, checkpoint_ts, out))
-        })();
+        let decoded = bytes
+            .strip_prefix(CHECKPOINT_MAGIC)
+            .and_then(|rest| serde_json::from_slice::<CheckpointPayload>(rest).ok())
+            .filter(|payload| {
+                payload
+                    .entries
+                    .iter()
+                    .all(|(_, entry)| entry.buckets_within_bounds())
+            });
 
-        let Some((clean, checkpoint_ts, loaded)) = decode else {
+        let Some(payload) = decoded else {
             return (
                 sm,
                 Some(CounterRestartGap {
@@ -743,61 +642,27 @@ impl CounterStateMachine {
             );
         };
 
-        sm.checkpoint_ts_ns = Some(checkpoint_ts);
-        for (series_id, entry) in loaded {
-            sm.next_seq = sm.next_seq.max(entry.lru_seq().saturating_add(1));
+        sm.checkpoint_ts_ns = Some(payload.checkpoint_ts_ns);
+        for (idx, (series_id, mut entry)) in payload.entries.into_iter().enumerate() {
+            let seq = (idx as u64).saturating_add(1);
+            entry.set_lru_seq(seq);
+            sm.next_seq = sm.next_seq.max(seq.saturating_add(1));
             sm.upsert(series_id, entry);
         }
         sm.evict_idle(agent_started_ts_ns);
 
-        let gap = if clean {
+        let gap = if payload.clean {
             None
         } else {
             Some(CounterRestartGap {
                 source: "counters",
                 reason: "agent_restart",
-                start_ns: checkpoint_ts.min(agent_started_ts_ns),
+                start_ns: payload.checkpoint_ts_ns.min(agent_started_ts_ns),
                 end_ns: agent_started_ts_ns,
             })
         };
         (sm, gap)
     }
-}
-
-/// Downscales exponential histogram buckets by `shift` levels (`shift >= 0`),
-/// merging each pair of adjacent indices `(2k, 2k+1)` into bucket `k` per round.
-#[must_use]
-pub fn downscale_buckets(offset: i32, counts: &[u64], shift: i32) -> (i32, Vec<u64>) {
-    if counts.is_empty() || shift <= 0 {
-        return (offset, counts.to_vec());
-    }
-    let mut cur_offset = offset;
-    let mut cur = counts.to_vec();
-    for _ in 0..shift.min(20) {
-        if cur.is_empty() {
-            break;
-        }
-        let first_idx = cur_offset;
-        let last_idx = cur_offset.saturating_add(i32::try_from(cur.len() - 1).unwrap_or(i32::MAX));
-        let new_first = first_idx.div_euclid(2);
-        let new_last = last_idx.div_euclid(2);
-        let new_len = usize::try_from(new_last.saturating_sub(new_first).saturating_add(1))
-            .unwrap_or(0)
-            .min(4096);
-        let mut next = vec![0_u64; new_len];
-        for (i, &c) in cur.iter().enumerate() {
-            let old_idx = cur_offset.saturating_add(i32::try_from(i).unwrap_or(0));
-            let target = old_idx.div_euclid(2).saturating_sub(new_first);
-            if let Ok(t) = usize::try_from(target)
-                && let Some(slot) = next.get_mut(t)
-            {
-                *slot = slot.saturating_add(c);
-            }
-        }
-        cur_offset = new_first;
-        cur = next;
-    }
-    (cur_offset, cur)
 }
 
 /// Subtracts `prev` buckets from `cur` buckets (aligned by offset). Returns `None`
@@ -828,39 +693,6 @@ fn subtract_exp_buckets(
         return None;
     }
     Some(out)
-}
-
-const fn take_bytes<'a>(cur: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
-    if cur.len() < n {
-        return None;
-    }
-    let (head, tail) = cur.split_at(n);
-    *cur = tail;
-    Some(head)
-}
-
-fn take_u8(cur: &mut &[u8]) -> Option<u8> {
-    Some(take_bytes(cur, 1)?[0])
-}
-
-fn take_u32(cur: &mut &[u8]) -> Option<u32> {
-    Some(u32::from_le_bytes(take_bytes(cur, 4)?.try_into().ok()?))
-}
-
-fn take_i32(cur: &mut &[u8]) -> Option<i32> {
-    Some(i32::from_le_bytes(take_bytes(cur, 4)?.try_into().ok()?))
-}
-
-fn take_u64(cur: &mut &[u8]) -> Option<u64> {
-    Some(u64::from_le_bytes(take_bytes(cur, 8)?.try_into().ok()?))
-}
-
-fn take_i64(cur: &mut &[u8]) -> Option<i64> {
-    Some(i64::from_le_bytes(take_bytes(cur, 8)?.try_into().ok()?))
-}
-
-fn take_f64(cur: &mut &[u8]) -> Option<f64> {
-    Some(f64::from_le_bytes(take_bytes(cur, 8)?.try_into().ok()?))
 }
 
 #[cfg(test)]
@@ -1047,6 +879,47 @@ mod tests {
                 end_ns: 2_000,
             })
         );
+    }
+
+    #[test]
+    fn checkpoint_rejects_bad_magic_truncated_and_oversized_buckets() {
+        let dir = crate::scratch::Scratch::new();
+        let path = dir.path().join("counters.bin");
+
+        // Bad magic
+        fs::write(&path, b"BADMAGIC{}").unwrap();
+        let (sm, gap) = CounterStateMachine::load_checkpoint(&path, 5_000, 16, 1_000, true);
+        assert!(sm.is_empty());
+        assert!(gap.is_some());
+
+        // Valid magic, truncated JSON
+        let mut trunc = CHECKPOINT_MAGIC.to_vec();
+        trunc.extend_from_slice(b"{\"clean\":true");
+        fs::write(&path, &trunc).unwrap();
+        let (sm, gap) = CounterStateMachine::load_checkpoint(&path, 5_000, 16, 1_000, true);
+        assert!(sm.is_empty());
+        assert!(gap.is_some());
+
+        // Oversized explicit histogram buckets (> 4096) rejected cleanly.
+        let mut bad_bounds = CHECKPOINT_MAGIC.to_vec();
+        let entry = StateEntry::ExplicitHist(ExplicitHistEntry {
+            count: 1,
+            sum: 1.0,
+            counts: vec![0; 4097],
+            start_ts_ns: 0,
+            last_seen_ns: 4_900,
+            lru_seq: 1,
+        });
+        let oversized = CheckpointPayloadRef {
+            clean: true,
+            checkpoint_ts_ns: 4_900,
+            entries: vec![(1, &entry)],
+        };
+        serde_json::to_writer(&mut bad_bounds, &oversized).unwrap();
+        fs::write(&path, &bad_bounds).unwrap();
+        let (sm, gap) = CounterStateMachine::load_checkpoint(&path, 5_000, 16, 1_000, true);
+        assert!(sm.is_empty());
+        assert!(gap.is_some());
     }
 
     proptest! {
