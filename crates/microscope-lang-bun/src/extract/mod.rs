@@ -28,7 +28,7 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut i = 0;
     while i < a.len() {
-        #[allow(
+        #[expect(
             clippy::indexing_slicing,
             reason = "index is strictly less than equal slice lengths inside const fn"
         )]
@@ -40,7 +40,7 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-#[allow(
+#[expect(
     clippy::indexing_slicing,
     reason = "const verification fails the build on out-of-bounds index"
 )]

@@ -412,3 +412,59 @@ fn darwin_bsd_syscall_paths_are_redacted_and_detected_unclean() {
         "redacted Darwin BSD capture must report clean"
     );
 }
+
+#[test]
+fn capture_is_clean_detects_dirty_syscall_notes_json_argv_and_debug_paths() {
+    let sanitizer = Sanitizer::new(&Builtin::ALL, Vec::new(), HashKey::new(b"clean-edge-key"));
+
+    // 1. Dirty syscall_notes blob payload.
+    let mut b = CaptureBuilder::new();
+    let proc_id = b.process(Pid::new(10), 1_000);
+    let t = b.thread(Pid::new(10), Tid::new(10), 1_000);
+    let text = b.string("note");
+    b.syscall_note(
+        SyscallNote {
+            time: 1_100,
+            value: 0,
+            extra: 0,
+            thread: t,
+            process: proc_id,
+            text,
+            stack: NONE,
+            blob: NONE,
+            blob_len: 0,
+            calls: 0,
+            kind: NoteKind::Descriptor as u8,
+            flags: 0,
+        },
+        b"AKIAIOSFODNN7EXAMPLE",
+    );
+    assert!(
+        !crate::capture_is_clean_for_sanitizer(&b.finish(), &sanitizer),
+        "dirty syscall_notes blob must fail cleanliness check"
+    );
+
+    // 2. Leading-whitespace JSON-array `arguments` setting.
+    let mut b = CaptureBuilder::new();
+    b.setting(
+        "arguments",
+        "  [\"/usr/bin/app\", \"--token=supersecret123\"]",
+    );
+    assert!(
+        !crate::capture_is_clean_for_sanitizer(&b.finish(), &sanitizer),
+        "dirty JSON-array arguments must fail cleanliness check"
+    );
+
+    // 3. Anchored `debug information ` / `image cache ` module-path setting keys.
+    for key in [
+        "debug information /home/alice/debug/app.dwp",
+        "image cache /home/alice/.cache/microscope/img",
+    ] {
+        let mut b = CaptureBuilder::new();
+        b.setting(key, "hit");
+        assert!(
+            !crate::capture_is_clean_for_sanitizer(&b.finish(), &sanitizer),
+            "dirty `{key}` setting must fail cleanliness check"
+        );
+    }
+}

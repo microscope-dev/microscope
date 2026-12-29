@@ -990,6 +990,40 @@ mod tests {
         let words_12_empty = [0, (1_u64 << 29) << 32, 1 << 32, 75 << 32];
         assert_eq!(eval((12, 4), S::PositionInfo, &words_12_empty), at(640, 0));
         assert_eq!(eval((12, 4), S::DependentCode, &words_12_empty), Ok(None));
+
+        // Optional bit-gated slices: SavedClassVariableInfo (bit 10), OuterScopeInfo (bit 22),
+        // LocalsBlockList (bit 28, V8 12.4), and DependentCode (bit 4, V8 13.6+).
+        // Note: scope_type=0 (CLASS_SCOPE) with bit 29=0 also includes PositionInfo (+16) in 12.4.
+        let flags_12_opt = (1_u32 << 10) | (1_u32 << 22) | (1_u32 << 28);
+        let words_12_opt = [0, u64::from(flags_12_opt) << 32, 0, 0];
+        assert_eq!(
+            eval((12, 4), S::SavedClassVariableInfo, &words_12_opt),
+            at(32, 1)
+        );
+        assert_eq!(eval((12, 4), S::OuterScopeInfo, &words_12_opt), at(56, 1));
+        assert_eq!(eval((12, 4), S::LocalsBlockList, &words_12_opt), at(64, 1));
+
+        let flags_13_opt = (1_u32 << 4) | (1_u32 << 10) | (1_u32 << 22);
+        let words_13_opt = [0, u64::from(flags_13_opt), 0, 0, 0, 0];
+        assert_eq!(
+            eval((13, 6), S::SavedClassVariableInfo, &words_13_opt),
+            at(48, 1)
+        );
+        assert_eq!(eval((13, 6), S::OuterScopeInfo, &words_13_opt), at(56, 1));
+        assert_eq!(eval((13, 6), S::DependentCode, &words_13_opt), at(64, 1));
+
+        let flags_14_opt = 4_u32 | (1_u32 << 4) | (1_u32 << 10) | (1_u32 << 22);
+        let words_14_opt = [0, u64::from(flags_14_opt), 0, 0, 0, 0];
+        assert_eq!(
+            eval((14, 6), S::SavedClassVariableInfo, &words_14_opt),
+            at(48, 1)
+        );
+        assert_eq!(eval((14, 6), S::OuterScopeInfo, &words_14_opt), at(56, 1));
+        assert_eq!(eval((14, 6), S::DependentCode, &words_14_opt), at(64, 1));
+        assert_eq!(
+            eval((14, 6), S::UnusedParameterBits, &words_14_opt),
+            at(72, 1)
+        );
     }
 
     #[test]
