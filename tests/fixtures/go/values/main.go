@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"math"
@@ -206,6 +208,13 @@ func pieces(text string, numbers []int, boxed any, pair Point, ratio complex128)
 	return len(text) + len(numbers) + pair.X + len(fmt.Sprint(boxed)) + int(real(ratio))
 }
 
+// An optimized build keeps each half of an interface in a place of its own.
+//
+//go:noinline
+func interfaces(ctx context.Context, failure error, plain any, none error) int {
+	return len(fmt.Sprint(ctx, failure, plain, none))
+}
+
 //go:noinline
 func returning(n int) (count int, ok bool, ratio float64, wave complex128, text string, failure error, pair Point) {
 	count, ok, ratio, wave, text, pair = n*2, true, 1.5, complex(0.5, -2), "go", Point{X: n, Y: -n}
@@ -282,6 +291,11 @@ func main() {
 	truth("pieces", "pair.Y", "int", 8)
 	truth("pieces", "ratio", "c128", bits64(0.5)+":"+bits64(-1))
 	pieces(text, numbers, 42, Point{X: 7, Y: 8}, complex(0.5, -1))
+	truth("interfaces", "failure", "summary", `*errors.errorString *"disk full"`)
+	truth("interfaces", "plain", "summary", "main.Point {X: 7, Y: 8}")
+	truth("interfaces", "none", "summary", "nil")
+	truth("interfaces", "ctx", "summary", "context.backgroundCtx {emptyCtx: {}}")
+	interfaces(context.Background(), errors.New("disk full"), Point{X: 7, Y: 8}, nil)
 	returning(21)
 	returningOnStack(5)
 	returningDeferred(4)

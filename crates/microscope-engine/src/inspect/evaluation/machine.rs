@@ -98,6 +98,16 @@ impl<'a, 'b, P: TargetRead> StopMachine<'a, 'b, P> {
             .map_err(Stop::Failed)
     }
 
+    /// Where a value is. An optimized build can split it over registers and
+    /// memory, and then this has its bytes in one piece.
+    pub fn whole(&mut self, place: &StopPlace) -> Option<ValueStorage> {
+        let module = self.module(place.module).ok()?;
+        let mut runtime = self.frame.runtime(module);
+        module
+            .variables
+            .whole(&place.located, &mut runtime, self.budget)
+    }
+
     fn accessed(
         accessed: crate::debug_info::Accessed,
         module: ModuleId,

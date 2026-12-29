@@ -945,6 +945,31 @@ impl DwarfVariableInfo {
         self.materialize_inspected_value(at.ty, type_info, &at.storage, context, runtime, budget)
     }
 
+    /// The storage of a value, with the bytes of its pieces put together.
+    pub fn whole(
+        &self,
+        at: &Located,
+        runtime: &mut dyn VariableRuntime,
+        budget: &mut InspectionBudget,
+    ) -> Option<crate::model::ValueStorage> {
+        use crate::model::ValueStorage;
+
+        if !matches!(at.storage, ValueStorage::Composite(_)) {
+            return Some(at.storage.clone());
+        }
+
+        let size = Self::type_info(self, at.ty).ok()?.byte_size?;
+        let size = usize::try_from(size).ok()?;
+        let (source, raw) = storage::read(&at.storage, size, runtime, budget).ok()?;
+        Some(ValueStorage::Bytes {
+            source,
+            start: 0,
+            end: raw.len(),
+            raw,
+            address: None,
+        })
+    }
+
     #[must_use]
     pub fn object_storage(&self, object: ObjectKey) -> ObjectStorage {
         self.storage_of(self.object(object))

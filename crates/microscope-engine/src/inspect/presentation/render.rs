@@ -445,13 +445,17 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
         }))
     }
 
-    fn go_dynamic(&self, type_info: &TypeInfo, place: &StopPlace) -> Option<Dynamic> {
+    fn go_dynamic(&mut self, type_info: &TypeInfo, place: &StopPlace) -> Option<Dynamic> {
         let (_, record) = crate::eval::types::representation(self, type_info.reference).ok()?;
         let TypeKind::Record { .. } = &record.kind else {
             return None;
         };
 
-        let stored = match &place.located.storage {
+        let name = Arc::clone(&record.name);
+        crate::eval::types::interface_type_field(&name)?;
+
+        let whole = self.whole(place)?;
+        let stored = match &whole {
             ValueStorage::Memory(address) => StoredValue::Memory(*address),
             ValueStorage::Bytes {
                 raw, start, end, ..
@@ -459,10 +463,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
             _ => return None,
         };
 
-        let Some(Ok(held)) = self
-            .frame
-            .runtime_dynamic(place.module, &record.name, stored)
-        else {
+        let Some(Ok(held)) = self.frame.runtime_dynamic(place.module, &name, stored) else {
             return None;
         };
 
@@ -478,7 +479,7 @@ impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
         let (module, _) = self.module_at(descriptor.get())?;
         let ty = module.image.go_runtime_type(offset)?;
 
-        match (held, &place.located.storage) {
+        match (held, &whole) {
             (HeldPlace::Memory(address), _) => Some(Dynamic::at(module, ty, address.get())),
             (
                 HeldPlace::Within(within),

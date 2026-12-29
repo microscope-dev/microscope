@@ -84,6 +84,17 @@ pub trait TypeSource {
 
 const MAX_WRAPPERS: usize = 64;
 
+/// The field of a Go interface that tells the type it holds, by the name of the
+/// interface's record. It is null in an interface that is nil.
+#[must_use]
+pub fn interface_type_field(record: &str) -> Option<&'static str> {
+    match record {
+        "runtime.iface" => Some("tab"),
+        "runtime.eface" => Some("_type"),
+        _ => None,
+    }
+}
+
 /// Unwraps typedefs, qualifiers, and distinct named aliases to the underlying type.
 ///
 /// Stops after `MAX_WRAPPERS` hops to avoid infinite loops on cyclic debug info.

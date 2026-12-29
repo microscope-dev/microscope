@@ -560,12 +560,15 @@ async fn go_values_agree_with_their_program() {
                 "funcs:closure.offset",
                 "funcs:closure.total",
                 "escape:counter",
+                "interfaces:failure",
+                "interfaces:plain",
+                "interfaces:none",
             ][..],
         ),
     ] {
         check_gallery(&Gallery {
             fixture,
-            breakpoints: &["main.reached", "main.pieces"],
+            breakpoints: &["main.reached", "main.pieces", "main.interfaces"],
             checkpoints: &[
                 "complex",
                 "funcs",
@@ -582,6 +585,7 @@ async fn go_values_agree_with_their_program() {
                 "shape-point",
                 "shape-other",
                 "pieces",
+                "interfaces",
                 "returned-registers",
                 "returned-stack",
                 "returned-deferred",
