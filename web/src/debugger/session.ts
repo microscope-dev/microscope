@@ -530,7 +530,7 @@ export function createDebugSession(connection: Connection) {
     restart: () => live() && now() !== "idle",
     /** Only a program the debugger launched can run again once it has ended. */
     again: () => live() && now() === "ended" && !attached(),
-    stop: () => canControl() && now() !== "idle",
+    stop: () => canControl() && now() !== "idle" && now() !== "ended",
   });
   const offered = allowed(shownStatus);
   // One stop is left once: a second key press before the program runs would only be refused.

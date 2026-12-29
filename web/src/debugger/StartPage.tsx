@@ -9,6 +9,7 @@ import { ErrorState, LoadingState } from "../ui/States";
 import { Tabs } from "../ui/Tabs";
 import { useLocalConnection } from "./connection";
 import { ConnectionBar } from "./ConnectionBar";
+import type { DebuggerTransport } from "./transport";
 
 import styles from "./panes.module.css";
 import page from "./StartPage.module.css";
@@ -101,6 +102,20 @@ const megabytes = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 type Mode = "launch" | "attach" | "core";
 
+/** A program that ended is kept to run again, and no other can load until it is let go. */
+async function letGo(transport: DebuggerTransport): Promise<void> {
+  const gone = new Promise<void>((done) => {
+    const off = transport.onEvent((event) => {
+      if (event === "microscope/sessionEnded") {
+        off();
+        done();
+      }
+    });
+  });
+  await transport.request("disconnect", {});
+  await gone;
+}
+
 /** /app/debug/start: launch a program, attach to a process, or open a core dump in microscope web. */
 export function StartPage() {
   const runtime = useRuntime();
@@ -176,6 +191,9 @@ export function StartPage() {
     setBusy(true);
     setError("");
     try {
+      if (connection.status() === "ended") {
+        await letGo(transport);
+      }
       // A big program can take a while to index; the hub answers once it is loaded.
       await transport.request(command, body, { timeoutMs: 300_000 });
       navigate("/app/debug/s/local");

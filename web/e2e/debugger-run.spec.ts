@@ -55,11 +55,14 @@ test.describe("debugger execution", () => {
     // F5 continues, as in other debuggers.
     await page.keyboard.press("F5");
     await expect(status(page)).toContainText("Program ended");
-    await expect(button(page, "Continue")).toBeDisabled();
+    await expect(button(page, "Run again")).toBeEnabled();
     await expect(page.locator(".ms-pc, .ms-target")).toHaveCount(0);
     await expect(page.getByRole("tabpanel", { name: "Threads" })).toContainText(
       "The program ended.",
     );
+
+    // Another program takes the place of one that ended.
+    await launchFromStartPage(page, local.control, fixture("basic"));
   });
 
   test("what the program prints shows in Output, and a C program has no tasks", async ({

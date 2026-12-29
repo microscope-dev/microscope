@@ -76,18 +76,7 @@ export function RunToolbar(props: { session: DebugSession }) {
         />{" "}
         By instruction
       </label>
-      <Show
-        when={s.status() !== "ended"}
-        fallback={
-          <Button
-            {...state("stop")}
-            onClick={s.run.stop}
-            title="Close this program, to debug another (Shift+F5)"
-          >
-            Close
-          </Button>
-        }
-      >
+      <Show when={s.status() !== "ended"}>
         <Button {...state("restart")} onClick={s.run.restart} title="Restart (Ctrl+Shift+F5)">
           Restart
         </Button>

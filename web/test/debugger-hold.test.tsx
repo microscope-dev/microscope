@@ -337,7 +337,7 @@ test("a launched program that ended can run again, any number of times", async (
   for (const run of [1, 2]) {
     p.ends();
     expect(button("Stop")).toBeUndefined();
-    expect(button("Close")?.disabled).toBe(false);
+    expect(p.session.can.stop()).toBe(false);
     // The program takes a moment to start; pressing again meanwhile must not start it twice.
     act(() => button("Run again")?.click());
     act(() => button("Run again")?.click());
