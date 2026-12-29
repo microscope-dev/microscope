@@ -221,44 +221,6 @@ test.describe("debugger panes", () => {
     }
   });
 
-  test("a click in the source keeps the view where it is", async ({ page }) => {
-    const app = await localApp([fixture("basic")]);
-    try {
-      await page.goto(app.control);
-      await expect(status(page)).toContainText("Program loaded, not started");
-      const link = new URL(`${app.origin}/app/debug/s/local`);
-      link.searchParams.set("src", path.join(root, "tests", "fixtures", "c", "returns.c"));
-      link.searchParams.set("line", "1");
-      await page.goto(link.toString());
-      const scroller = page.locator(".cm-scroller");
-      await expect(page.locator(".cm-line").first()).toBeVisible();
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
-
-      // The last line in view: centering it would scroll.
-      const line = await scroller.evaluate((node) => {
-        const bottom = node.getBoundingClientRect().bottom;
-        const lines = [...node.querySelectorAll(".cm-line")];
-        return lines.filter((each) => each.getBoundingClientRect().bottom < bottom).length;
-      });
-      expect(line).toBeGreaterThan(3);
-      await page
-        .locator(".cm-line")
-        .nth(line - 1)
-        .click();
-      await expect(page).toHaveURL(new RegExp(`[?&]line=${line}(&|$)`, "u"));
-      // Two frames: CodeMirror scrolls in the frame after a change.
-      await page.evaluate(
-        () =>
-          new Promise((done) => {
-            requestAnimationFrame(() => requestAnimationFrame(done));
-          }),
-      );
-      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
-    } finally {
-      await app.stop();
-    }
-  });
-
   test("a change to a value leaves the source the person picked", async ({ page }) => {
     const app = await localApp([records]);
     try {
@@ -268,7 +230,7 @@ test.describe("debugger panes", () => {
       link.searchParams.set("src", other);
       link.searchParams.set("line", "3");
       await page.goto(link.toString());
-      await expect(page.locator(".cm-line.ms-target")).toContainText("microscope_value");
+      await expect(page.locator(".cm-line.ms-target:visible")).toContainText("microscope_value");
 
       await tab(page, "Variables");
       await variables(page).getByRole("button", { name: "Open record", exact: true }).click();

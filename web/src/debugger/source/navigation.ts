@@ -291,6 +291,7 @@ export function createNavigation(
     explicit?: "right" | "bottom",
   ) {
     if (!place.src) return;
+    setPreview(null);
     const d = getDock();
     const layout = d.layout();
     const allViews = ids(layout);
@@ -329,7 +330,11 @@ export function createNavigation(
     if (!reuse || place.line > 0 || place.snapshot) {
       v.place = nextPlace;
       v.line = place.line;
-    } else if (deliberate) requestAnimationFrame(() => v?.editor?.focus());
+    } else if (deliberate)
+      requestAnimationFrame(() => {
+        if (active === id && !picker() && !(document.activeElement instanceof HTMLInputElement))
+          v?.editor?.focus();
+      });
     if (!reuse) v.temporary = how === "follow";
     if (deliberate) v.temporary = false;
     let next = layout;
@@ -426,6 +431,7 @@ export function createNavigation(
   };
   const sidebar = (mode: Mode, id?: string) => {
     interacted = true;
+    setPreview(null);
     if (mode !== "results") generation += 1;
     const tab = id ?? ensure();
     choose(tab);
@@ -777,6 +783,7 @@ export function createNavigation(
   }
   async function search(value: string, include: boolean) {
     const ticket = ++generation;
+    setPreview(null);
     setQuery(value);
     setResults({ title: "Text matches", hits: [], detail: "Searching…" });
     if (!value) {
@@ -800,7 +807,12 @@ export function createNavigation(
             (data.skipped ? ", " + data.skipped + " skipped" : ""),
         });
     } catch (error) {
-      if (ticket === generation) report(error);
+      if (ticket === generation)
+        setResults({
+          title: "Text matches",
+          hits: [],
+          detail: error instanceof Error ? error.message : String(error),
+        });
     }
   }
   let pendingSymbol = -1;
@@ -908,6 +920,7 @@ export function createNavigation(
   };
   function cancel() {
     generation += 1;
+    setPreview(null);
     setPanel(null);
   }
   const shortcuts = (e: KeyboardEvent) => {

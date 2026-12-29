@@ -158,7 +158,7 @@ impl Session {
             }
         }
         Ok(json!({"symbols":results.into_iter().map(|(name,location)|{
-            let (path,line)=location.unwrap_or_default();
+            let (path,line)=location.filter(|(path, _)| path.is_absolute() && path.is_file()).unwrap_or_default();
             json!({"name":name,"path":path,"line":line})
         }).collect::<Vec<_>>() }))
     }

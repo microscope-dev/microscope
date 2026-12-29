@@ -171,7 +171,7 @@ export function SourcePane(props: Props) {
     nav.setFind(null);
     nav.view(id)?.editor?.focus();
   };
-  const preview = () => (nav.picker()?.id === id ? nav.preview() : null);
+  const preview = () => ((nav.picker() ?? nav.panel())?.id === id ? nav.preview() : null);
   return (
     <div class={own.source}>
       <SourceBar nav={nav} id={id} />
@@ -380,7 +380,15 @@ function Editor(props: Props & { preview: boolean }) {
       if (!view || !data || !target) return;
       if ("snapshot" in target && target.snapshot) view.restore(target.snapshot);
       else view.reveal(Math.max(1, target.line), target.column);
-      if ("focus" in target && target.focus && untrack(nav.current) === id) view.focus();
+      // A pending file read can finish after the reader has started typing.
+      if (
+        "focus" in target &&
+        target.focus &&
+        untrack(nav.current) === id &&
+        !untrack(nav.picker) &&
+        !(document.activeElement instanceof HTMLInputElement)
+      )
+        view.focus();
     },
   );
   createEffect(

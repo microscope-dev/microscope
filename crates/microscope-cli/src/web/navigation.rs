@@ -290,6 +290,10 @@ fn walk(
 }
 
 pub(super) fn read_text(path: &Path, max: u64) -> Option<String> {
+    // Relative build paths must first be resolved by the debug adapter.
+    if !path.is_absolute() {
+        return None;
+    }
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > max {
         return None;
@@ -412,6 +416,7 @@ mod tests {
     }
     #[test]
     fn project_search_is_literal_and_outlines_are_separate() {
+        assert!(read_text(Path::new("Cargo.toml"), 1024 * 1024).is_none());
         let paths = [PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/web/navigation.rs")];
         let found = search(&paths, "fn discover(", false).expect("query");
         assert_eq!(

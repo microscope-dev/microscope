@@ -291,6 +291,44 @@ test.describe("debugger source and breakpoints", () => {
     }
   });
 
+  test("a click in the source keeps the view where it is", async ({ page }) => {
+    const app = await localApp([fixture("basic")]);
+    try {
+      await page.goto(app.control);
+      await expect(status(page)).toContainText("Program loaded, not started");
+      const link = new URL(`${app.origin}/app/debug/s/local`);
+      link.searchParams.set("src", path.join(root, "tests", "fixtures", "c", "returns.c"));
+      link.searchParams.set("line", "1");
+      await page.goto(link.toString());
+      const scroller = page.locator(".cm-scroller:visible");
+      await expect(page.locator(".cm-line:visible").first()).toBeVisible();
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+
+      // The last line in view: centering it would scroll.
+      const line = await scroller.evaluate((node) => {
+        const bottom = node.getBoundingClientRect().bottom;
+        const lines = [...node.querySelectorAll(".cm-line")];
+        return lines.filter((each) => each.getBoundingClientRect().bottom < bottom).length;
+      });
+      expect(line).toBeGreaterThan(3);
+      await page
+        .locator(".cm-line:visible")
+        .nth(line - 1)
+        .click();
+      await expect(page).toHaveURL(new RegExp(`[?&]line=${line}(&|$)`, "u"));
+      // Two frames: CodeMirror scrolls in the frame after a change.
+      await page.evaluate(
+        () =>
+          new Promise((done) => {
+            requestAnimationFrame(() => requestAnimationFrame(done));
+          }),
+      );
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+    } finally {
+      await app.stop();
+    }
+  });
+
   test("a source file that is gone says so instead of an empty pane", async ({ page }) => {
     const app = await localApp([fixture("basic")]);
     try {
@@ -415,10 +453,14 @@ test("a project file can be found before launch, rearranged, searched, and reope
     const input = side.getByRole("searchbox", { name: "Search text" });
     await input.fill("uint64_t second = breakpoint_target();");
     await input.press("Enter");
-    await side
-      .getByRole("button", { name: /^11 .*uint64_t second/u })
-      .first()
-      .click();
+    const match = side.getByRole("button", { name: /^11 .*uint64_t second/u }).first();
+    await expect(match).toBeVisible();
+    await input.press("ArrowDown");
+    await expect(page.locator(".ms-target:visible")).toContainText("uint64_t second");
+    await expect(page).toHaveURL(/line-sliding\.c/u);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".ms-target:visible")).toHaveCount(0);
+    await match.click();
     await expect(page.locator(".ms-target:visible")).toContainText("uint64_t second");
     await expect(input).toHaveValue("uint64_t second = breakpoint_target();");
     await side.getByRole("button", { name: "Close sidebar" }).click();
@@ -544,6 +586,67 @@ test("leaving a file while a definition is pending cancels the jump", async ({ p
     await expect(page).toHaveURL(/line-sliding\.c/u);
   } finally {
     release();
+    await app.stop();
+  }
+});
+
+test("missing tools offer possible definitions and text search without claiming references", async ({
+  page,
+}) => {
+  const app = await localApp([fixture("basic")], { env: { PATH: "" } });
+  try {
+    await openBasic(page, app.control);
+    await quick(page, ":10");
+    await page.keyboard.press("End");
+    for (let i = 0; i < 5; i += 1) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("F12");
+    const panel = page.getByRole("complementary", { name: "Source navigation" });
+    await expect(panel).toContainText("Possible definitions of breakpoint_target");
+    await expect(panel).toContainText("clangd is unavailable on PATH");
+    await expect(
+      panel.getByRole("button", { name: /^5 .*breakpoint_target/u }).first(),
+    ).toBeVisible();
+    await page.keyboard.press("Shift+F12");
+    await expect(panel).toContainText("Search for “breakpoint_target”");
+    await panel.getByRole("button", { name: "Search for “breakpoint_target”" }).click();
+    await expect(panel).toContainText("Text matches");
+    await expect(
+      panel.getByRole("button", { name: /^10 .*breakpoint_target/u }).first(),
+    ).toBeVisible();
+  } finally {
+    await app.stop();
+  }
+});
+
+test("a stop during Quick Open preserves the preview and offers a return to execution", async ({
+  page,
+}) => {
+  const app = await localApp([fixture("basic")]);
+  try {
+    await openBasic(page, app.control);
+    await quick(page, ":10");
+    await page.keyboard.press("F9");
+    await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
+    await quick(page, ":12");
+    await page.keyboard.press("Control+p");
+    const input = page.getByRole("combobox", { name: "Open file" });
+    await input.fill(":6");
+    await input.press("ArrowDown");
+    await expect(page.locator(".ms-target:visible")).toContainText("return microscope_value");
+    await input.press("F5");
+    const stopped = page.getByRole("button", { name: /Paused at basic\.c:10/u });
+    await expect(stopped).toBeVisible();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(":6");
+    await input.press("Escape");
+    await expect(page.locator(".ms-target:visible")).toContainText("return first");
+    await stopped.click();
+    await expect(pcLine(page)).toContainText("uint64_t first");
+    await expect(page.locator(".ms-target")).toHaveCount(0);
+    await button(page, "Continue").click();
+    await expect(status(page)).toContainText("Program ended");
+    await expect(page.locator(".ms-pc, .ms-target")).toHaveCount(0);
+  } finally {
     await app.stop();
   }
 });

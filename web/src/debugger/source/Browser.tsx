@@ -168,6 +168,26 @@ export function SidePanel(props: Props & { control: boolean }) {
   const scope = () => nav.files().some((f) => f.deemphasized);
   const go = (hit: Hit, side = false) => nav.jump(hit, side, id);
   let box: HTMLDivElement | undefined;
+  // Keyboard previews share Quick Open's temporary editor. Only Enter or a
+  // gutter click commits a visit, so comparing matches leaves history intact.
+  function browseResults(e: KeyboardEvent) {
+    if (!box || e.isComposing || nav.picker()) return;
+    if (e.key === "Escape" && nav.preview()) {
+      nav.setPreview(null);
+      nav.view(id)?.editor?.focus();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const buttons = [...box.querySelectorAll<HTMLButtonElement>("[data-match]")];
+      if (buttons.length === 0) return;
+      const at = buttons.findIndex((b) => b === e.target);
+      const index =
+        e.key === "ArrowDown" ? (at + 1) % buttons.length : (at <= 0 ? buttons.length : at) - 1;
+      const button = buttons[index];
+      button?.focus();
+      const hit = nav.results().hits[Number(button?.dataset.match)];
+      nav.setPreview(hit?.path ? hit : null);
+    } else return;
+    e.preventDefault();
+  }
   createEffect(mode, (next) => {
     requestAnimationFrame(() => {
       if (!box) return;
@@ -241,7 +261,8 @@ export function SidePanel(props: Props & { control: boolean }) {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void nav.search(nav.query(), nav.all());
+            const value = e.currentTarget.querySelector("input")?.value ?? "";
+            void nav.search(value, nav.all());
           }}
         >
           <input
@@ -249,6 +270,7 @@ export function SidePanel(props: Props & { control: boolean }) {
               requestAnimationFrame(() => el.focus());
             }}
             type="search"
+            onKeyDown={browseResults}
             aria-label="Search text"
             placeholder="Literal text, then Enter"
             value={nav.query()}
@@ -302,6 +324,8 @@ export function SidePanel(props: Props & { control: boolean }) {
                       {(hit) => (
                         <button
                           type="button"
+                          data-match={nav.results().hits.indexOf(hit)}
+                          onKeyDown={browseResults}
                           title={hit.text ?? hit.name}
                           onClick={(e) => go(hit, e.metaKey || e.ctrlKey)}
                         >
@@ -465,6 +489,7 @@ export function Picker(props: Props & { control: boolean }) {
         }}
         aria-label="Open file"
         onKeyDown={(e) => {
+          if (e.isComposing) return;
           if (e.key === "Escape") nav.dismiss();
           else if (e.key === "ArrowDown") step(1);
           else if (e.key === "ArrowUp") step(-1);

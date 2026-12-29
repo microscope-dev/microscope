@@ -94,6 +94,10 @@ impl Servers {
         references: bool,
         trusted: bool,
     ) -> Result<Value> {
+        ensure!(
+            path.is_absolute(),
+            "Locate source before looking up a symbol"
+        );
         let path = path.canonicalize()?;
         let (language, tools) = language(&path).context("No language server for this file type")?;
         let (command, args) = tools
