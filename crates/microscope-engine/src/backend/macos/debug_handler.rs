@@ -1081,8 +1081,18 @@ impl ExceptionHandler for DebugExceptionHandler {
                         }
 
                         // 3. Hardware single-step completion (`MDSCR_EL1.SS`)?
-                        let was_stepping = st.stepping.remove(&tid).is_some();
                         let cur_pc = exc.inline_state.as_ref().map(|s| s.pc);
+                        let stepped_from = st.stepping.remove(&tid);
+                        // A step from a breakpoint's address runs its `brk`,
+                        // which leaves the program counter where it was.
+                        let hit = stepped_from.is_some()
+                            && stepped_from == cur_pc
+                            && cur_pc.and_then(|pc| st.task.read_u32(pc).ok())
+                                == Some(u32::from_le_bytes(BREAKPOINT_OPCODE_BYTES));
+                        if hit {
+                            let _ = st.arm_thread_debug_state(tid, false);
+                        }
+                        let was_stepping = stepped_from.is_some() && !hit;
                         if was_stepping {
                             if let Some(pc) = cur_pc {
                                 st.last_step_pc.insert(tid, pc);

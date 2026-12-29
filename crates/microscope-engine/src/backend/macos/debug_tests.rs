@@ -379,6 +379,64 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `-O1` leaves `add` without a prologue, so the step into it lands on the
+/// breakpoint's own address.
+#[tokio::test]
+async fn live_macos_step_onto_a_breakpoint_stops_at_it() {
+    let dir = temp_dir("step-onto");
+    let bin = compile_c(
+        &dir,
+        "step_onto",
+        r"
+__attribute__((noinline)) int add(int a, int b) { return a * 3 + b; }
+
+int main(int argc, char **argv) {
+    int total = argc;
+    total = add(total, 2);
+    return total - 5;
+}
+",
+        &["-O1"],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open step_onto");
+    let handle = debugger.handle();
+    for function in ["main", "add"] {
+        handle
+            .add_breakpoint(BreakpointSpec::Function(function.into()))
+            .await
+            .expect("set breakpoint");
+    }
+
+    let reason = handle.run().await.expect("launch step_onto");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{reason:?}"
+    );
+
+    let reason = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle.step(StepKind::IntoSource),
+    )
+    .await
+    .expect("the step came back")
+    .expect("step into add");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "{reason:?}"
+    );
+
+    let backtrace = handle.backtrace().await.expect("backtrace");
+    let function = backtrace.frames[0].function.as_ref().expect("a function");
+    assert_eq!(&*function.name, "add");
+
+    let reason = handle.resume().await.expect("continue");
+    assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn live_macos_debugger_64_threads_reconcile_and_breakpoint() {
     let dir = temp_dir("threads64");
