@@ -2,6 +2,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::process_atlas::symbols::{is_v8_entry_builtin, v8_unreadable_truncated};
 
 fn interpreted(thread: u64, frames: &[(&str, bool)]) -> InterpretedStacks {
     InterpretedStacks {

@@ -13,10 +13,14 @@ use crate::model::Pid;
 use crate::process_atlas::image_map::{
     ImageHandle as Image, ImageIdentity as Identity, MappedEntry, SampleUnwinder, VdsoCache,
 };
+use crate::process_atlas::interpreted_walk::{
+    classify_native_v8, decode_v8_record, detect_go_layout, detect_python_model, detect_v8_model,
+    interpreter_activations, native_v8_address, place_interpreted_calls, sampled_code_frame,
+    v8_end_truncation, v8_layout_from_result,
+};
 use crate::process_atlas::sampler_wire::{self as sampler, RawPyLayout};
 use crate::process_atlas::{
-    InterpretedWait, IntervalMapped, LiveStop, NativeV8, Sampled, is_v8_entry_builtin, line_input,
-    positions, read_record, uncover, v8_unreadable_truncated,
+    IntervalMapped, LiveStop, NativeV8, Sampled, line_input, positions, read_record, uncover,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -480,24 +484,18 @@ impl Stacks {
                 .or_insert_with(|| {
                     let info = mapped.image.info()?;
                     let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
-                    if microscope_lang_python::runtime_from_runtime_image(image.as_ref()).is_none()
-                        && microscope_lang_node::runtime_from_runtime_image(image.as_ref())
-                            .is_none()
+                    if microscope_lang_node::runtime_from_runtime_image(image.as_ref()).is_some()
+                        && let Some(model) = detect_v8_model(&image)
                     {
-                        return None;
+                        return Some(model);
                     }
-                    let stop = LiveStop::with_access(proc_access.clone(), mapped.loaded.load_bias);
-                    crate::runtime_extensions::detect_runtimes(&image)
-                        .into_iter()
-                        .flatten()
-                        .find(|model| {
-                            model.jit_code().is_some_and(
-                                crate::runtime_model::JitCodeRuntime::owns_generated_code,
-                            ) || model
-                                .interpreted_runtime()
-                                .and_then(|interp| interp.walked_threads(&stop))
-                                .is_some()
-                        })
+                    if microscope_lang_python::runtime_from_runtime_image(image.as_ref()).is_some()
+                    {
+                        let stop =
+                            LiveStop::with_access(proc_access.clone(), mapped.loaded.load_bias);
+                        return detect_python_model(&image, &stop);
+                    }
+                    None
                 });
             if let Some(model) = model {
                 found = Some((Arc::clone(model), mapped.loaded));
@@ -623,21 +621,14 @@ impl Stacks {
             return NativeV8::None;
         };
         if generated {
-            return NativeV8::Active;
+            return classify_native_v8(true, None);
         }
-        let is_entry = self
-            .mapping_at(process, address.get())
-            .and_then(|mapped| {
-                let info = mapped.image.info()?;
-                let image_addr = mapped.loaded.load_bias.wrapping_unload(address);
-                Some(is_v8_entry_builtin(&info.image.symbolize(image_addr)?.name))
-            })
-            .unwrap_or(false);
-        if is_entry {
-            NativeV8::Entry
-        } else {
-            NativeV8::Active
-        }
+        let symbol_name = self.mapping_at(process, address.get()).and_then(|mapped| {
+            let info = mapped.image.info()?;
+            let image_addr = mapped.loaded.load_bias.wrapping_unload(address);
+            Some(info.image.symbolize(image_addr)?.name)
+        });
+        classify_native_v8(false, symbol_name.as_deref())
     }
 
     fn sampled_code_frames(
@@ -659,30 +650,17 @@ impl Stacks {
         let walked: Vec<_> = record
             .frames
             .iter()
-            .map(|sampled| (sampled.fp, native_address(sampled)))
+            .map(|sampled| (sampled.fp, native_v8_address(sampled)))
             .collect();
         let positions = positions(&natives, &walked);
         let mut calls = Vec::new();
         for (sampled, before) in record.frames.iter().zip(positions) {
-            let pc = VirtualAddress::new(sampled.pc);
             let after_call = sampled.at_instruction == 0;
-            let address = native_address(sampled);
+            let address = native_v8_address(sampled);
             let Some(generated) = self.owned_at(process, model, runtime, stored, address) else {
                 continue;
             };
-            let frame = runtime_model::SampledCodeFrame {
-                frame_pointer: sampled.fp,
-                instruction: pc,
-                after_call,
-                generated,
-                function: sampled.function,
-                shared: sampled.shared,
-                script: sampled.script,
-                script_id: sampled.script_id,
-                literal_id: sampled.literal_id,
-                bytecode: sampled.bytecode,
-                bytecode_offset: sampled.bytecode_offset,
-            };
+            let frame = sampled_code_frame(sampled, generated, after_call);
             let Some(functions) = model
                 .jit_code()
                 .and_then(|jit| jit.sampled_code_frame(stop, &frame))
@@ -715,11 +693,7 @@ impl Stacks {
             }
             microscope_lang_node::runtime_from_image(&mapped.image.info_if_loaded()?.image)
         })?;
-        Some(match runtime.layout {
-            Ok(layout) => sampler::v8_layout(&layout)
-                .map_err(|missing| format!("V8's layout has no {missing}")),
-            Err(why) => Err(why.to_string()),
-        })
+        Some(v8_layout_from_result(&runtime.layout))
     }
 
     pub fn go_layout(&mut self, process: Pid) -> Option<Result<sampler::RawGoLayout, String>> {
@@ -732,11 +706,7 @@ impl Stacks {
                     return None;
                 }
                 let image = &mapped.image.info()?.image;
-                let layout = crate::runtime_model::go_stack_layout(image.as_ref())?.ok()?;
-                Some(
-                    sampler::go_layout(&layout, Some(mapped.loaded.load_bias))
-                        .map_err(str::to_owned),
-                )
+                detect_go_layout(image.as_ref(), Some(mapped.loaded.load_bias))
             })
     }
 
@@ -870,32 +840,22 @@ impl Stacks {
             })
             .collect();
         let runs_v8 = native_v8.iter().any(|(_, _, kind)| *kind != NativeV8::None);
-        let record = python
-            .filter(|bytes| sampler::is_v8(bytes))
-            .and_then(|bytes| sampler::decode_v8(bytes).ok());
-        let truncation = match record {
+        let truncation = match decode_v8_record(python) {
             Some(record) => {
                 stack.interpreted = self
                     .sampled_code_frames(process, (model, loaded, &stored), &stop, frames, &record)
                     .into();
-                match record.end {
-                    sampler::V8End::Complete => None,
-                    sampler::V8End::Bounded => Some(Truncation::InterpretedEnded),
-                    sampler::V8End::Unreadable => {
-                        let walked: Vec<_> = record
-                            .frames
-                            .iter()
-                            .map(|sampled| (sampled.fp, native_address(sampled)))
-                            .collect();
-                        v8_unreadable_truncated(
-                            matches!(end, StackEnd::Complete),
-                            &native_v8,
-                            &walked,
-                        )
-                        .then_some(Truncation::InterpretedEnded)
-                    }
-                    sampler::V8End::NoLayout => runs_v8.then_some(Truncation::InterpretedUnknown),
-                }
+                let walked: Vec<_> = record
+                    .frames
+                    .iter()
+                    .map(|sampled| (sampled.fp, native_v8_address(sampled)))
+                    .collect();
+                v8_end_truncation(
+                    record.end,
+                    matches!(end, StackEnd::Complete),
+                    &native_v8,
+                    &walked,
+                )
             }
             None => runs_v8.then_some(Truncation::InterpretedUnknown),
         };
@@ -1178,14 +1138,6 @@ impl Stacks {
     }
 }
 
-const fn native_address(sampled: &sampler::RawV8Frame) -> VirtualAddress {
-    if sampled.at_instruction == 0 {
-        VirtualAddress::new(sampled.pc.wrapping_sub(1))
-    } else {
-        VirtualAddress::new(sampled.pc)
-    }
-}
-
 fn ends_outside(frames: &[SampledFrame], end: StackEnd) -> bool {
     frames.last().is_some_and(|last| {
         last.module.is_none() || matches!(end, StackEnd::Truncated(Truncation::UnmappedAddress, _))
@@ -1225,32 +1177,7 @@ fn activations(
     modules: &[UnwindModule<'_>],
     frames: &[SampledFrame],
 ) -> Vec<usize> {
-    let names: Vec<Option<Arc<str>>> = frames
-        .iter()
-        .map(|frame| {
-            let module = modules.get(frame.module?)?;
-            (frame.role == CodeRole::Interpreter).then_some(())?;
-            let address = module.loaded.load_bias.wrapping_unload(frame.address);
-            Some(module.image.symbolize(address)?.name)
-        })
-        .collect();
-
-    (0..frames.len())
-        .filter(|&index| {
-            let inner = index
-                .checked_sub(1)
-                .and_then(|inner| names.get(inner))
-                .and_then(Option::as_deref);
-            names
-                .get(index)
-                .and_then(Option::as_deref)
-                .is_some_and(|name| {
-                    model
-                        .interpreted_runtime()
-                        .is_some_and(|interp| interp.activation(name, inner))
-                })
-        })
-        .collect()
+    interpreter_activations(model, modules, frames)
 }
 
 fn place(
@@ -1260,69 +1187,7 @@ fn place(
     natives: usize,
     native_complete: bool,
 ) -> (Vec<InterpretedCall>, Option<Truncation>) {
-    let call = |frame, before: usize| {
-        let wait = InterpretedWait::of_frame(frame);
-        InterpretedCall {
-            before: u32::try_from(before).unwrap_or(u32::MAX),
-            function: wait.function,
-            file: wait.file,
-            line: wait.line,
-            first_line: wait.first_line,
-        }
-    };
-
-    let threads: Vec<_> = stacks
-        .threads
-        .iter()
-        .filter(|interpreted| interpreted.thread == thread)
-        .collect();
-    let [interpreted] = threads.as_slice() else {
-        let frames = threads
-            .iter()
-            .flat_map(|interpreted| stacks.frames_of(interpreted))
-            .map(|frame| call(frame, natives))
-            .collect::<Vec<_>>();
-        let truncation = if frames.is_empty() {
-            (!activations.is_empty()).then_some(Truncation::InterpretedUnknown)
-        } else {
-            Some(Truncation::InterpretedUnplaced)
-        };
-
-        return (frames, truncation);
-    };
-
-    let frames = stacks.frames_of(interpreted);
-    let segments: Vec<_> = frames.split_inclusive(|frame| frame.outermost).collect();
-    let exact = segments.len() == activations.len();
-    let (leading, paired) = if segments.len() > activations.len() && native_complete {
-        segments.split_at(segments.len() - activations.len())
-    } else {
-        (&[][..], segments.as_slice())
-    };
-
-    let mut placed = Vec::with_capacity(frames.len());
-    for segment in leading {
-        placed.extend(segment.iter().map(|frame| call(frame, 0)));
-    }
-    let mut paired = paired.iter();
-    for &activation in activations {
-        if let Some(segment) = paired.next() {
-            placed.extend(segment.iter().map(|frame| call(frame, activation)));
-        }
-    }
-    for segment in paired {
-        placed.extend(segment.iter().map(|frame| call(frame, natives)));
-    }
-
-    let truncation = if exact {
-        interpreted
-            .end
-            .is_some()
-            .then_some(Truncation::InterpretedEnded)
-    } else {
-        Some(Truncation::InterpretedUnplaced)
-    };
-    (placed, truncation)
+    place_interpreted_calls(stacks, thread, activations, natives, native_complete)
 }
 
 #[cfg(test)]

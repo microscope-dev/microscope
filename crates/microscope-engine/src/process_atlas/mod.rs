@@ -20,6 +20,6 @@ pub use image_map::{MappedEntry, SampleUnwinder, VdsoCache, cached_stored_code};
 pub use intervals::{IntervalMapped, uncover};
 pub use memory::{LiveProcessMemory, LiveStop};
 pub use symbols::{
-    InterpretedWait, NativeV8, OwnedLine, PlacedFrame, Sampled, hex, is_v8_entry_builtin,
-    line_input, positions, read_record, read_record_with, symbolize_lines, v8_unreadable_truncated,
+    InterpretedWait, NativeV8, OwnedLine, PlacedFrame, Sampled, hex, line_input, positions,
+    read_record, read_record_with, symbolize_lines,
 };

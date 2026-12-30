@@ -6,17 +6,47 @@
 //! Windows/BSD backends) so 100% of frame naming, GIL attribution, and stack
 //! splicing is shared across all operating systems.
 
+use std::sync::Arc;
+
 use zerocopy::{FromZeros as _, IntoBytes as _};
 
+use super::memory::LiveStop;
 use super::sampler_wire::{
-    ABSENT, GO_TLS_OFFSET, GO_TLS_SLOT, GO_VDSO_FRAME, NO_OFFSET, PY_END_BEFORE_BASE,
-    PY_END_BOUNDED, PY_END_COMPLETE, PY_END_NO_THREAD, PY_END_UNREADABLE, PY_FRAMES, PY_GIL_HELD,
-    PY_GIL_OFF, PY_GIL_RELEASED, PY_GIL_UNKNOWN, PY_GIL_WAITING, PY_SEARCH, RECORD_GO_STACK,
-    RECORD_PY_STACK, RECORD_V8_STACK, RawGoLayout, RawGoStackRecord, RawPyFrame, RawPyLayout,
-    RawPyStackRecord, RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord, V8_END_BOUNDED,
-    V8_END_COMPLETE, V8_END_UNREADABLE, V8_FRAMES, V8_ISOLATE_MACHO_TLV, V8_ISOLATE_NOT_READ,
-    V8_ISOLATE_OFFSET, V8_ISOLATE_READ, V8_ISOLATE_SLOT, V8_ISOLATE_UNREADABLE, V8_STEPS,
+    self as sampler, ABSENT, GO_TLS_OFFSET, GO_TLS_SLOT, GO_VDSO_FRAME, NO_OFFSET,
+    PY_END_BEFORE_BASE, PY_END_BOUNDED, PY_END_COMPLETE, PY_END_NO_THREAD, PY_END_UNREADABLE,
+    PY_FRAMES, PY_GIL_HELD, PY_GIL_OFF, PY_GIL_RELEASED, PY_GIL_UNKNOWN, PY_GIL_WAITING, PY_SEARCH,
+    RECORD_GO_STACK, RECORD_PY_STACK, RECORD_V8_STACK, RawGoLayout, RawGoStackRecord, RawPyFrame,
+    RawPyLayout, RawPyStackRecord, RawRecord, RawV8Frame, RawV8Layout, RawV8StackRecord,
+    V8_END_BOUNDED, V8_END_COMPLETE, V8_END_UNREADABLE, V8_FRAMES, V8_ISOLATE_MACHO_TLV,
+    V8_ISOLATE_NOT_READ, V8_ISOLATE_OFFSET, V8_ISOLATE_READ, V8_ISOLATE_SLOT,
+    V8_ISOLATE_UNREADABLE, V8_STEPS, V8End,
 };
+use super::symbols::{
+    InterpretedWait, NativeV8, Sampled, is_v8_entry_builtin, v8_unreadable_truncated,
+};
+use crate::capture::records::Truncation;
+use crate::runtime_model::{
+    self, InterpretedFrame, InterpretedStacks, InterpretedThread, JitCodeRuntime, RuntimeImage,
+    RuntimeModel, SampledCodeFrame,
+};
+use crate::syscalls::InterpretedCall;
+use crate::unwind::UnwindModule;
+use crate::unwind::sample::SampledFrame;
+use crate::{CodeRole, LoadBias, RecordedFrame, ThreadId, VirtualAddress};
+
+fn write_record_with_frames<
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    F: zerocopy::IntoBytes + zerocopy::Immutable,
+>(
+    header: &H,
+    frames: &[F],
+    out: &mut Vec<u8>,
+) {
+    let total_size = size_of::<H>() + size_of_val(frames);
+    out.reserve(total_size);
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(frames.as_bytes());
+}
 
 fn read_u64(read: &dyn Fn(u64, &mut [u8]) -> bool, addr: u64) -> Option<u64> {
     let mut buf = [0_u8; 8];
@@ -384,10 +414,7 @@ pub fn walk_python(
     header.frames = u32::try_from(frames.len()).unwrap_or(0);
     let total_size = size_of::<RawPyStackRecord>() + frames.len() * size_of::<RawPyFrame>();
     header.header.size = u32::try_from(total_size).unwrap_or(0);
-
-    out.reserve(total_size);
-    out.extend_from_slice(header.as_bytes());
-    out.extend_from_slice(frames.as_bytes());
+    write_record_with_frames(&header, &frames, out);
     state
 }
 
@@ -609,10 +636,7 @@ pub fn walk_v8(
     header.frames = u32::try_from(frames.len()).unwrap_or(0);
     let total_size = size_of::<RawV8StackRecord>() + frames.len() * size_of::<RawV8Frame>();
     header.header.size = u32::try_from(total_size).unwrap_or(0);
-
-    out.reserve(total_size);
-    out.extend_from_slice(header.as_bytes());
-    out.extend_from_slice(frames.as_bytes());
+    write_record_with_frames(&header, &frames, out);
 }
 
 /// Per-thread inputs for [`read_go_stacks`].
@@ -810,6 +834,394 @@ fn copy_goroutine(
         at = next;
     }
     go.copied = u32::try_from(at - from).unwrap_or(0);
+}
+
+// ---------------------------------------------------------------------------
+// Shared runtime dispatch, layout binding, V8 frame decoding, and interleaving
+// ---------------------------------------------------------------------------
+
+/// Result of looking up a single thread's interpreted stacks in [`InterpretedStacks`].
+pub enum ThreadStackLookup<'a> {
+    None,
+    Single(&'a InterpretedThread, &'a [InterpretedFrame]),
+    Multiple(Vec<&'a InterpretedThread>),
+}
+
+/// Finds all interpreted thread entries matching `thread`.
+#[must_use]
+pub fn lookup_thread_stack(stacks: &InterpretedStacks, thread: ThreadId) -> ThreadStackLookup<'_> {
+    let threads: Vec<_> = stacks
+        .threads
+        .iter()
+        .filter(|interpreted| interpreted.thread == thread)
+        .collect();
+    match threads.as_slice() {
+        [] => ThreadStackLookup::None,
+        [single] => ThreadStackLookup::Single(single, stacks.frames_of(single)),
+        _ => ThreadStackLookup::Multiple(threads),
+    }
+}
+
+/// Splits an innermost-first interpreted frame slice into per-activation segments.
+#[must_use]
+pub fn split_interpreted_segments(frames: &[InterpretedFrame]) -> Vec<&[InterpretedFrame]> {
+    frames.split_inclusive(|frame| frame.outermost).collect()
+}
+
+/// Plan for aligning interpreted segments against native interpreter activations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentSplicePlan<'a, T> {
+    /// Extra innermost segments placed before frame 0 when the native stack is complete.
+    pub leading: &'a [T],
+    /// Segments paired in order with native activations (leftovers go past the native end).
+    pub paired: &'a [T],
+    /// `true` when `segments.len() == activation_count`.
+    pub exact: bool,
+}
+
+/// Computes how interpreted segments align with native activations.
+#[must_use]
+pub fn plan_segment_splice<T>(
+    segments: &[T],
+    activation_count: usize,
+    native_complete: bool,
+) -> SegmentSplicePlan<'_, T> {
+    let exact = segments.len() == activation_count;
+    let (leading, paired) = if segments.len() > activation_count && native_complete {
+        segments.split_at(segments.len() - activation_count)
+    } else {
+        (&[][..], segments)
+    };
+    SegmentSplicePlan {
+        leading,
+        paired,
+        exact,
+    }
+}
+
+/// Splices interpreted `segments` (innermost-first) into `native` frames
+/// (innermost-first, flagged where an interpreter activation sits).
+#[must_use]
+pub fn splice_interpreted<T: Copy>(
+    native: &[(T, bool)],
+    segments: &[Vec<T>],
+    native_complete: bool,
+) -> (Vec<T>, bool) {
+    let activations = native.iter().filter(|(_, activation)| *activation).count();
+    let total = native.len() + segments.iter().map(Vec::len).sum::<usize>();
+    let mut spliced = Vec::with_capacity(total);
+    let plan = plan_segment_splice(segments, activations, native_complete);
+
+    spliced.extend(plan.leading.iter().flatten().copied());
+    let mut paired = plan.paired.iter();
+    for &(frame, activation) in native {
+        if activation {
+            spliced.extend(paired.next().into_iter().flatten().copied());
+        }
+        spliced.push(frame);
+    }
+    spliced.extend(paired.flatten().copied());
+
+    (spliced, plan.exact)
+}
+
+/// Places a thread's interpreted frames before their matching native activation indices.
+#[must_use]
+pub fn place_interpreted_calls(
+    stacks: &InterpretedStacks,
+    thread: ThreadId,
+    activations: &[usize],
+    natives: usize,
+    native_complete: bool,
+) -> (Vec<InterpretedCall>, Option<Truncation>) {
+    let call = |frame: &InterpretedFrame, before: usize| {
+        let wait = InterpretedWait::of_frame(frame);
+        InterpretedCall {
+            before: u32::try_from(before).unwrap_or(u32::MAX),
+            function: wait.function,
+            file: wait.file,
+            line: wait.line,
+            first_line: wait.first_line,
+        }
+    };
+
+    let (interpreted, frames) = match lookup_thread_stack(stacks, thread) {
+        ThreadStackLookup::None => {
+            let truncation = (!activations.is_empty()).then_some(Truncation::InterpretedUnknown);
+            return (Vec::new(), truncation);
+        }
+        ThreadStackLookup::Multiple(threads) => {
+            let frames = threads
+                .iter()
+                .flat_map(|interpreted| stacks.frames_of(interpreted))
+                .map(|frame| call(frame, natives))
+                .collect();
+            return (frames, Some(Truncation::InterpretedUnplaced));
+        }
+        ThreadStackLookup::Single(interpreted, frames) => (interpreted, frames),
+    };
+
+    let segments = split_interpreted_segments(frames);
+    let plan = plan_segment_splice(&segments, activations.len(), native_complete);
+
+    let mut placed = Vec::with_capacity(frames.len());
+    for segment in plan.leading {
+        placed.extend(segment.iter().map(|frame| call(frame, 0)));
+    }
+    let mut paired = plan.paired.iter();
+    for &activation in activations {
+        if let Some(segment) = paired.next() {
+            placed.extend(segment.iter().map(|frame| call(frame, activation)));
+        }
+    }
+    for segment in paired {
+        placed.extend(segment.iter().map(|frame| call(frame, natives)));
+    }
+
+    let truncation = if plan.exact {
+        interpreted
+            .end
+            .is_some()
+            .then_some(Truncation::InterpretedEnded)
+    } else {
+        Some(Truncation::InterpretedUnplaced)
+    };
+    (placed, truncation)
+}
+
+/// Normalizes an [`InterpretedFrame`] into a [`RecordedFrame`] for presentation.
+#[must_use]
+pub fn recorded_frame_from_interpreted(frame: &InterpretedFrame) -> Option<RecordedFrame> {
+    frame.function.clone().map(|function| RecordedFrame {
+        function,
+        language: frame.language,
+        place: frame.place.clone(),
+        first_line: frame.first_line,
+        declared_in: None,
+        generated: None,
+        problem: None,
+    })
+}
+
+/// Finds native frame indices that correspond to interpreter-loop activations of `model`.
+#[must_use]
+pub fn interpreter_activations(
+    model: &dyn RuntimeModel,
+    modules: &[UnwindModule<'_>],
+    frames: &[SampledFrame],
+) -> Vec<usize> {
+    let names: Vec<Option<Arc<str>>> = frames
+        .iter()
+        .map(|frame| {
+            let module = modules.get(frame.module?)?;
+            (frame.role == CodeRole::Interpreter).then_some(())?;
+            let address = module.loaded.load_bias.wrapping_unload(frame.address);
+            Some(module.image.symbolize(address)?.name)
+        })
+        .collect();
+
+    (0..frames.len())
+        .filter(|&index| {
+            let inner = index
+                .checked_sub(1)
+                .and_then(|inner| names.get(inner))
+                .and_then(Option::as_deref);
+            names
+                .get(index)
+                .and_then(Option::as_deref)
+                .is_some_and(|name| {
+                    model
+                        .interpreted_runtime()
+                        .is_some_and(|interp| interp.activation(name, inner))
+                })
+        })
+        .collect()
+}
+
+/// Returns the call-site or exact instruction address for a raw sampled V8 frame.
+#[must_use]
+pub const fn native_v8_address(sampled: &RawV8Frame) -> VirtualAddress {
+    if sampled.at_instruction == 0 {
+        VirtualAddress::new(sampled.pc.wrapping_sub(1))
+    } else {
+        VirtualAddress::new(sampled.pc)
+    }
+}
+
+/// Builds a [`SampledCodeFrame`] from a raw BPF/userspace V8 frame record.
+#[must_use]
+pub const fn sampled_code_frame(
+    sampled: &RawV8Frame,
+    generated: bool,
+    after_call: bool,
+) -> SampledCodeFrame {
+    SampledCodeFrame {
+        frame_pointer: sampled.fp,
+        instruction: VirtualAddress::new(sampled.pc),
+        after_call,
+        generated,
+        function: sampled.function,
+        shared: sampled.shared,
+        script: sampled.script,
+        script_id: sampled.script_id,
+        literal_id: sampled.literal_id,
+        bytecode: sampled.bytecode,
+        bytecode_offset: sampled.bytecode_offset,
+    }
+}
+
+/// Decodes a raw `sampler_wire` V8 stack record when present and validly tagged.
+#[must_use]
+pub fn decode_v8_record(record: Option<&[u8]>) -> Option<sampler::V8Stack<'_>> {
+    record
+        .filter(|bytes| sampler::is_v8(bytes))
+        .and_then(|bytes| sampler::decode_v8(bytes).ok())
+}
+
+/// Classifies a V8-owned native frame as active JS/builtin vs. C++-to-JS entry trampoline.
+#[must_use]
+pub fn classify_native_v8(is_generated: bool, symbol_name: Option<&str>) -> NativeV8 {
+    if is_generated {
+        return NativeV8::Active;
+    }
+    if symbol_name.is_some_and(is_v8_entry_builtin) {
+        NativeV8::Entry
+    } else {
+        NativeV8::Active
+    }
+}
+
+/// Computes the truncation reason for a decoded [`V8End`] status against native frames.
+#[must_use]
+pub fn v8_end_truncation(
+    end: V8End,
+    native_complete: bool,
+    natives: &[(VirtualAddress, Option<u64>, NativeV8)],
+    walked: &[(u64, VirtualAddress)],
+) -> Option<Truncation> {
+    let runs_v8 = natives.iter().any(|(_, _, kind)| *kind != NativeV8::None);
+    match end {
+        V8End::Complete => None,
+        V8End::Bounded => Some(Truncation::InterpretedEnded),
+        V8End::Unreadable => v8_unreadable_truncated(native_complete, natives, walked)
+            .then_some(Truncation::InterpretedEnded),
+        V8End::NoLayout => runs_v8.then_some(Truncation::InterpretedUnknown),
+    }
+}
+
+/// Computes the truncation reason for a settled [`Sampled`] V8 stack against native frames.
+#[must_use]
+pub fn v8_truncation(
+    sampled: &Sampled,
+    native_complete: bool,
+    natives: &[(VirtualAddress, Option<u64>, NativeV8)],
+) -> Option<Truncation> {
+    let runs_v8 = natives.iter().any(|(_, _, kind)| *kind != NativeV8::None);
+    match sampled {
+        Sampled::Unknown => runs_v8.then_some(Truncation::InterpretedUnknown),
+        Sampled::Placed {
+            frames,
+            ended,
+            unreadable,
+        } => {
+            let end = if *ended {
+                V8End::Bounded
+            } else if *unreadable {
+                V8End::Unreadable
+            } else {
+                V8End::Complete
+            };
+            let walked: Vec<_> = frames
+                .iter()
+                .map(|frame| (frame.frame_pointer, frame.address))
+                .collect();
+            v8_end_truncation(end, native_complete, natives, &walked)
+        }
+        Sampled::None | Sampled::Frames { .. } => None,
+    }
+}
+
+/// Converts a parsed V8 layout result into a wire [`RawV8Layout`].
+pub fn v8_layout_from_result(
+    v8_layout: &Result<microscope_lang_node::V8Layout, Arc<str>>,
+) -> Result<RawV8Layout, String> {
+    match v8_layout {
+        Ok(layout) => {
+            sampler::v8_layout(layout).map_err(|missing| format!("V8's layout has no {missing}"))
+        }
+        Err(why) => Err(why.to_string()),
+    }
+}
+
+/// Binds a V8 layout and its current-isolate TLS location at `bias`.
+pub fn bind_v8_layout(
+    v8_layout: &Result<microscope_lang_node::V8Layout, Arc<str>>,
+    isolate: Option<&Result<crate::ThreadLocal, Arc<str>>>,
+    bias: Option<LoadBias>,
+) -> (Result<RawV8Layout, String>, Option<Arc<str>>) {
+    let mut layout = v8_layout_from_result(v8_layout);
+    let placed: Result<(), Arc<str>> = match isolate {
+        Some(Ok(crate::ThreadLocal::Slot(_) | crate::ThreadLocal::MachOTlv(_)))
+            if bias.is_none() =>
+        {
+            Err("its slot of the current isolate is not yet mapped".into())
+        }
+        Some(Ok(place)) => layout.as_mut().map_or(Ok(()), |layout| {
+            layout
+                .place_isolate(*place, bias.unwrap_or_default())
+                .map_err(Arc::from)
+        }),
+        Some(Err(why)) => {
+            Err(format!("its variable of the current isolate is not found: {why}").into())
+        }
+        None => Err("its image names no variable of the current isolate".into()),
+    };
+    let unplaced = placed
+        .err()
+        .map(|why| format!("samples have no isolate labels: {why}").into());
+    (layout, unplaced)
+}
+
+/// Detects the JIT-code [`RuntimeModel`] (V8/Node) for `image`, if any.
+#[must_use]
+pub fn detect_v8_model(
+    image: &Arc<dyn RuntimeImage + Send + Sync>,
+) -> Option<Arc<dyn RuntimeModel>> {
+    crate::runtime_extensions::detect_runtimes(image)
+        .into_iter()
+        .flatten()
+        .find(|model| {
+            model
+                .jit_code()
+                .is_some_and(JitCodeRuntime::owns_generated_code)
+        })
+}
+
+/// Detects the interpreted [`RuntimeModel`] (CPython) that can walk threads in `stop`.
+#[must_use]
+pub fn detect_python_model(
+    image: &Arc<dyn RuntimeImage + Send + Sync>,
+    stop: &LiveStop<'_>,
+) -> Option<Arc<dyn RuntimeModel>> {
+    crate::runtime_extensions::detect_runtimes(image)
+        .into_iter()
+        .flatten()
+        .find(|model| {
+            model
+                .interpreted_runtime()
+                .and_then(|interp| interp.walked_threads(stop))
+                .is_some()
+        })
+}
+
+/// Detects the Go stack layout for `image` bound at optional `bias`.
+#[must_use]
+pub fn detect_go_layout(
+    image: &dyn RuntimeImage,
+    bias: Option<LoadBias>,
+) -> Option<Result<RawGoLayout, String>> {
+    let layout = runtime_model::go_stack_layout(image)?.ok()?;
+    Some(sampler::go_layout(&layout, bias).map_err(str::to_owned))
 }
 
 #[cfg(test)]
