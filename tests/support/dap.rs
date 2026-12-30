@@ -7,7 +7,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use microscope_cli::dap::serve_io;
+use microscope_cli::dap::transport::{read_frame, write_frame};
 use serde_json::{Value, json};
+use tokio::io::{BufReader as TokioBufReader, DuplexStream, WriteHalf};
+use tokio::sync::mpsc as tokio_mpsc;
+use tokio::task::JoinHandle;
 
 use crate::support::flight_recordings;
 
@@ -31,11 +36,8 @@ pub struct Sent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     VsCode,
-
     Neovim,
-
     Helix,
-
     DeferredLaunch,
 }
 
@@ -109,34 +111,23 @@ struct Received {
 pub struct Dap {
     name: String,
     child: Option<Child>,
-
     stdin: Option<Box<dyn std::io::Write + Send>>,
     inbox: Receiver<Result<Value, String>>,
     transcript: Arc<Mutex<Vec<String>>>,
     started: Instant,
     seq: u64,
     received: Vec<Received>,
-
     outstanding: BTreeMap<u64, String>,
     checks: Checks,
-
     process: Option<(u32, bool)>,
     finished: bool,
-
     reported: std::cell::Cell<bool>,
-
     terminals: Vec<Child>,
-
     terminal_output: (mpsc::Sender<String>, Receiver<String>),
-
     refused_terminal: Option<String>,
-
     reference: bool,
-
     held_terminals: Option<Vec<Value>>,
-
     recording: Option<PathBuf>,
-
     children: Children,
 }
 
@@ -160,19 +151,13 @@ impl Drop for MemberStream {
 
 enum Children {
     Unexpected,
-
     Refused(String),
-
     Unattachable(Vec<String>),
-
     Followed {
         configuration: Configuration,
         started: Vec<Dap>,
-
         relayed: bool,
     },
-
-    Routed(Vec<(Dap, Value)>),
 }
 
 #[derive(Default)]
@@ -308,10 +293,6 @@ impl Dap {
         };
     }
 
-    pub fn route_children(&mut self) {
-        self.children = Children::Routed(Vec::new());
-    }
-
     pub fn refuse_children(&mut self, message: &str) {
         self.children = Children::Refused(message.to_owned());
     }
@@ -328,7 +309,6 @@ impl Dap {
             {
                 return failures.remove(0);
             }
-
             self.receive(deadline, "a startDebugging request");
         }
     }
@@ -339,23 +319,8 @@ impl Dap {
             if let Children::Followed { started, .. } = &mut self.children
                 && !started.is_empty()
             {
-                let child = started.remove(0);
-                return (child, Mark::START);
+                return (started.remove(0), Mark::START);
             }
-
-            self.receive(deadline, "a startDebugging request");
-        }
-    }
-
-    pub fn routed_child(&mut self) -> (Self, Value) {
-        let deadline = Instant::now() + EVENT_TIMEOUT;
-        loop {
-            if let Children::Routed(started) = &mut self.children
-                && !started.is_empty()
-            {
-                return started.remove(0);
-            }
-
             self.receive(deadline, "a startDebugging request");
         }
     }
@@ -408,19 +373,6 @@ impl Dap {
                 start["request"] = request.into();
                 child.begin(Profile::VsCode, (request, start), configuration);
                 started.push(child);
-                Some(Ok(()))
-            }
-
-            Children::Routed(started) => {
-                let configuration = &arguments["configuration"];
-                let name = configuration["name"].as_str().expect("child name");
-                let socket = configuration["__microscopeMember"]["socket"]
-                    .as_str()
-                    .expect("a member's session names the socket that serves it");
-                started.push((
-                    Self::connect_member(format!("{} › {name}", self.name), socket.as_ref()),
-                    configuration.clone(),
-                ));
                 Some(Ok(()))
             }
         };
@@ -625,14 +577,9 @@ impl Dap {
     pub fn response(&mut self, sent: Sent) -> Value {
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         loop {
-            if let Some(index) = self.received.iter().position(|received| {
-                received.message["type"] == "response"
-                    && received.message["request_seq"] == sent.seq
-            }) {
-                self.received[index].consumed = true;
-                return self.received[index].message.clone();
+            if let Some(msg) = take_response(&mut self.received, sent.seq) {
+                return msg;
             }
-
             self.receive(deadline, &format!("the response to request {}", sent.seq));
         }
     }
@@ -647,7 +594,6 @@ impl Dap {
         if response["success"] != true {
             self.fail(&format!("request {} failed: {response}", sent.seq));
         }
-
         response["body"].clone()
     }
 
@@ -658,94 +604,49 @@ impl Dap {
 
     pub fn failure(&mut self, sent: Sent) -> String {
         let response = self.response(sent);
-
         if response["success"] != false {
             self.fail(&format!(
                 "request {} unexpectedly succeeded: {response}",
                 sent.seq
             ));
         }
-
-        response["body"]["error"]["format"]
-            .as_str()
-            .unwrap_or_default()
-            .replace("{{", "{")
-            .replace("}}", "}")
+        format_error(&response)
     }
 
     pub fn event(&mut self, mark: Mark, event: &str, predicate: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         let mut searched = mark.0;
         loop {
-            while searched < self.received.len() {
-                let received = &mut self.received[searched];
-                searched += 1;
-                if !received.consumed
-                    && received.message["type"] == "event"
-                    && received.message["event"] == event
-                    && predicate(&received.message["body"])
-                {
-                    received.consumed = true;
-                    return received.message["body"].clone();
-                }
+            if let Some(body) = take_event(&mut self.received, &mut searched, event, &predicate) {
+                return body;
             }
-
             self.receive(deadline, &format!("a {event} event"));
         }
     }
 
     pub fn events(&mut self, mark: Mark, event: &str) -> Vec<Value> {
         self.drain();
-        let mut bodies = Vec::new();
-        for received in &mut self.received[mark.0..] {
-            if received.message["type"] == "event" && received.message["event"] == event {
-                received.consumed = true;
-                bodies.push(received.message["body"].clone());
-            }
-        }
-
-        bodies
+        take_events(&mut self.received, mark, event)
     }
 
     pub fn next_event(&mut self, mark: Mark, kinds: &[&str]) -> (String, Value) {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         let mut searched = mark.0;
         loop {
-            while searched < self.received.len() {
-                let received = &mut self.received[searched];
-                searched += 1;
-                if let Some(kind) = received.message["event"]
-                    .as_str()
-                    .filter(|kind| kinds.contains(kind))
-                    && !received.consumed
-                    && received.message["type"] == "event"
-                {
-                    received.consumed = true;
-                    return (kind.to_owned(), received.message["body"].clone());
-                }
+            if let Some(found) = take_next_event(&mut self.received, &mut searched, kinds) {
+                return found;
             }
-
             self.receive(deadline, &format!("one of the events {kinds:?}"));
         }
     }
 
     pub fn stopped(&mut self, mark: Mark) -> Stopped {
-        let body = self.event(mark, "stopped", |_| true);
-
-        Stopped {
-            thread: body["threadId"].as_i64().expect("threadId"),
-            reason: body["reason"].as_str().expect("reason").to_owned(),
-            body,
-        }
+        stopped_from(self.event(mark, "stopped", |_| true))
     }
 
     pub fn messages_since(&mut self, mark: Mark) -> Vec<Value> {
         self.drain();
-
-        self.received[mark.0..]
-            .iter()
-            .map(|received| received.message.clone())
-            .collect()
+        collect_messages(&self.received, mark)
     }
 
     pub fn output_containing(&mut self, mark: Mark, category: &str, expected: &str) -> String {
@@ -755,7 +656,6 @@ impl Dap {
             if text.contains(expected) {
                 return text;
             }
-
             self.receive(
                 deadline,
                 &format!("{category} output containing {expected:?}"),
@@ -765,15 +665,7 @@ impl Dap {
 
     pub fn output_text(&mut self, mark: Mark, category: &str) -> String {
         self.drain();
-
-        self.received[mark.0..]
-            .iter()
-            .filter(|received| {
-                received.message["event"] == "output"
-                    && received.message["body"]["category"] == category
-            })
-            .filter_map(|received| received.message["body"]["output"].as_str())
-            .collect()
+        collect_output(&self.received, mark, category)
     }
 
     fn drain(&mut self) {
@@ -829,17 +721,7 @@ impl Dap {
             }
         }
 
-        if message["event"] == "exited" && self.process.is_some_and(|(_, attached)| attached) {
-            self.process = None;
-        }
-
-        if message["event"] == "process" {
-            let attached = message["body"]["startMethod"] == "attach";
-            self.process = message["body"]["systemProcessId"]
-                .as_u64()
-                .map(|pid| (u32::try_from(pid).expect("pid fits u32"), attached));
-        }
-
+        update_process(&mut self.process, &message);
         self.received.push(Received {
             message,
             consumed: false,
@@ -1038,29 +920,14 @@ impl Dap {
 
         self.event(mark, "initialized", |_| true);
 
-        let exceptions = configuration.exceptions.clone().unwrap_or_else(|| {
-            let filters = capabilities["exceptionBreakpointFilters"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|filter| filter["default"] == true)
-                .filter_map(|filter| filter["filter"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            json!({"filters": filters})
-        });
+        let exceptions = configuration
+            .exceptions
+            .clone()
+            .unwrap_or_else(|| default_exception_filters(&capabilities));
 
         let mut sent = Vec::new();
-
         for (path, lines) in &configuration.sources {
-            sent.push(self.send(
-                "setBreakpoints",
-                json!({
-                    "source": {"name": path.file_name().map(|name| name.to_string_lossy()), "path": path},
-                    "breakpoints": lines.iter().map(|line| json!({"line": line})).collect::<Vec<_>>(),
-                    "sourceModified": false,
-                }),
-            ));
-
+            sent.push(self.send("setBreakpoints", source_breakpoints_args(path, lines)));
             if profile != Profile::VsCode {
                 let last = *sent.last().expect("just sent");
                 self.success(last);
@@ -1070,7 +937,7 @@ impl Dap {
         let functions = (!configuration.functions.is_empty()).then(|| {
             self.send(
                 "setFunctionBreakpoints",
-                json!({"breakpoints": configuration.functions.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()}),
+                function_breakpoints_args(&configuration.functions),
             )
         });
 
@@ -1120,19 +987,11 @@ impl Dap {
         extra: Value,
         configuration: &Configuration,
     ) -> Started {
-        let mut arguments = json!({
-            "type": "microscope",
-            "request": "launch",
-            "name": "Launch",
-            "program": program,
-            "__sessionId": "d3e5c1a0-0000-4000-8000-000000000000",
-        });
-
-        if let (Some(arguments), Value::Object(extra)) = (arguments.as_object_mut(), extra) {
-            arguments.extend(extra);
-        }
-
-        self.begin(profile, ("launch", arguments), configuration)
+        self.begin(
+            profile,
+            ("launch", build_launch_args(program, extra)),
+            configuration,
+        )
     }
 
     pub fn inspect_as(&mut self, profile: Profile, stopped: &Stopped) -> Vec<Value> {
@@ -1377,6 +1236,515 @@ impl Drop for Dap {
             panic!("{}: the scenario never finished its session", self.name);
         }
     }
+}
+
+pub struct InProcessDap {
+    name: String,
+    writer: Option<WriteHalf<DuplexStream>>,
+    inbox: tokio_mpsc::UnboundedReceiver<Result<Value, String>>,
+    server: Option<JoinHandle<()>>,
+    reader: Option<JoinHandle<()>>,
+    seq: u64,
+    received: Vec<Received>,
+    process: Option<(u32, bool)>,
+    validate: bool,
+}
+
+impl InProcessDap {
+    pub fn start(name: impl Into<String>) -> Self {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let server = tokio::spawn(serve_io(server_read, server_write));
+
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (tx, inbox) = tokio_mpsc::unbounded_channel();
+        let reader = tokio::spawn(async move {
+            let mut reader = TokioBufReader::new(client_read);
+            loop {
+                match read_frame(&mut reader).await {
+                    Ok(Some(frame)) => {
+                        let parsed = serde_json::from_slice::<Value>(&frame.body)
+                            .map_err(|error| format!("invalid JSON: {error}"));
+                        if tx.send(parsed).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        let _ = tx.send(Err(error.to_string()));
+                        return;
+                    }
+                }
+            }
+        });
+
+        Self {
+            name: name.into(),
+            writer: Some(client_write),
+            inbox,
+            server: Some(server),
+            reader: Some(reader),
+            seq: 0,
+            received: Vec::new(),
+            process: None,
+            validate: true,
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(message) = self.inbox.try_recv() {
+            self.accept(message);
+        }
+    }
+
+    fn accept(&mut self, message: Result<Value, String>) {
+        let message =
+            message.unwrap_or_else(|error| panic!("{}: adapter framing error: {error}", self.name));
+        if self.validate
+            && let Err(problem) = validate_schema(&message).and_then(|()| check_ids(&message))
+        {
+            panic!(
+                "{}: protocol violation: {problem}\nmessage: {message}",
+                self.name
+            );
+        }
+        update_process(&mut self.process, &message);
+        self.received.push(Received {
+            message,
+            consumed: false,
+        });
+    }
+
+    async fn receive(&mut self, deadline: tokio::time::Instant, waiting_for: &str) {
+        let message = tokio::time::timeout_at(deadline, self.inbox.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{}: timed out waiting for {waiting_for}", self.name))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: adapter closed output while waiting for {waiting_for}",
+                    self.name
+                )
+            });
+        self.accept(message);
+    }
+
+    pub fn mark(&mut self) -> Mark {
+        self.drain();
+        Mark(self.received.len())
+    }
+
+    pub async fn send(&mut self, command: &str, arguments: Value) -> Sent {
+        let mark = self.mark();
+        self.seq += 1;
+        let mut message = json!({"seq": self.seq, "type": "request", "command": command});
+        if !arguments.is_null() {
+            message["arguments"] = arguments;
+        }
+        let writer = self.writer.as_mut().expect("adapter input is open");
+        write_frame(writer, message.to_string().as_bytes())
+            .await
+            .unwrap_or_else(|error| panic!("{}: write {command}: {error}", self.name));
+        Sent {
+            seq: self.seq,
+            mark,
+        }
+    }
+
+    pub async fn response(&mut self, sent: Sent) -> Value {
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            if let Some(msg) = take_response(&mut self.received, sent.seq) {
+                return msg;
+            }
+            self.receive(deadline, &format!("response to request {}", sent.seq))
+                .await;
+        }
+    }
+
+    pub async fn success(&mut self, sent: Sent) -> Value {
+        let response = self.response(sent).await;
+        assert_eq!(
+            response["success"], true,
+            "{}: request {} failed: {response}",
+            self.name, sent.seq
+        );
+        response["body"].clone()
+    }
+
+    pub async fn failure(&mut self, sent: Sent) -> String {
+        let response = self.response(sent).await;
+        assert_eq!(
+            response["success"], false,
+            "{}: request {} unexpectedly succeeded: {response}",
+            self.name, sent.seq
+        );
+        format_error(&response)
+    }
+
+    pub async fn request(&mut self, command: &str, arguments: Value) -> Value {
+        let sent = self.send(command, arguments).await;
+        self.success(sent).await
+    }
+
+    pub async fn request_error(&mut self, command: &str, arguments: Value) -> String {
+        let sent = self.send(command, arguments).await;
+        self.failure(sent).await
+    }
+
+    pub async fn event(
+        &mut self,
+        mark: Mark,
+        event: &str,
+        predicate: impl Fn(&Value) -> bool + Send,
+    ) -> Value {
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let mut searched = mark.0;
+        loop {
+            if let Some(body) = take_event(&mut self.received, &mut searched, event, &predicate) {
+                return body;
+            }
+            self.receive(deadline, &format!("a {event} event")).await;
+        }
+    }
+
+    pub fn events(&mut self, mark: Mark, event: &str) -> Vec<Value> {
+        self.drain();
+        take_events(&mut self.received, mark, event)
+    }
+
+    pub async fn next_event(&mut self, mark: Mark, kinds: &[&str]) -> (String, Value) {
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        let mut searched = mark.0;
+        loop {
+            if let Some(found) = take_next_event(&mut self.received, &mut searched, kinds) {
+                return found;
+            }
+            self.receive(deadline, &format!("one of the events {kinds:?}"))
+                .await;
+        }
+    }
+
+    pub async fn stopped(&mut self, mark: Mark) -> Stopped {
+        stopped_from(self.event(mark, "stopped", |_| true).await)
+    }
+
+    pub fn messages_since(&mut self, mark: Mark) -> Vec<Value> {
+        self.drain();
+        collect_messages(&self.received, mark)
+    }
+
+    pub fn output_text(&mut self, mark: Mark, category: &str) -> String {
+        self.drain();
+        collect_output(&self.received, mark, category)
+    }
+
+    pub async fn output_containing(
+        &mut self,
+        mark: Mark,
+        category: &str,
+        expected: &str,
+    ) -> String {
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        loop {
+            let text = self.output_text(mark, category);
+            if text.contains(expected) {
+                return text;
+            }
+            self.receive(
+                deadline,
+                &format!("{category} output containing {expected:?}"),
+            )
+            .await;
+        }
+    }
+
+    pub fn process_id(&self) -> Option<u32> {
+        self.process.map(|(pid, _)| pid)
+    }
+
+    pub async fn initialize(&mut self, profile: Profile) -> Value {
+        let mark = self.mark();
+        let capabilities = self
+            .request("initialize", profile.initialize_arguments())
+            .await;
+        self.event(mark, "initialized", |_| true).await;
+        capabilities
+    }
+
+    pub async fn begin(
+        &mut self,
+        profile: Profile,
+        start: (&str, Value),
+        configuration: &Configuration,
+    ) -> Started {
+        let mark = self.mark();
+        let init = self
+            .send("initialize", profile.initialize_arguments())
+            .await;
+        let (command, arguments) = start;
+        let capabilities = self.success(init).await;
+        let mut launch = if profile == Profile::DeferredLaunch {
+            None
+        } else {
+            Some(self.send(command, arguments.clone()).await)
+        };
+        self.event(mark, "initialized", |_| true).await;
+
+        let exceptions = configuration
+            .exceptions
+            .clone()
+            .unwrap_or_else(|| default_exception_filters(&capabilities));
+
+        let mut sent = Vec::new();
+        for (path, lines) in &configuration.sources {
+            let bp = self
+                .send("setBreakpoints", source_breakpoints_args(path, lines))
+                .await;
+            sent.push(bp);
+            if profile != Profile::VsCode {
+                self.success(bp).await;
+            }
+        }
+
+        let functions = if configuration.functions.is_empty() {
+            None
+        } else {
+            Some(
+                self.send(
+                    "setFunctionBreakpoints",
+                    function_breakpoints_args(&configuration.functions),
+                )
+                .await,
+            )
+        };
+
+        let exceptions = self.send("setExceptionBreakpoints", exceptions).await;
+        let done = self.send("configurationDone", Value::Null).await;
+        let threads = if profile == Profile::VsCode {
+            Some(self.send("threads", Value::Null).await)
+        } else {
+            None
+        };
+        if profile == Profile::DeferredLaunch {
+            launch = Some(self.send(command, arguments).await);
+        }
+
+        let mut source_breakpoints = Vec::with_capacity(sent.len());
+        for bp in sent {
+            source_breakpoints.push(breakpoints(&self.success(bp).await));
+        }
+        let function_breakpoints = match functions {
+            Some(bp) => breakpoints(&self.success(bp).await),
+            None => Vec::new(),
+        };
+        self.success(exceptions).await;
+        self.success(done).await;
+        if let Some(threads) = threads {
+            let body = self.success(threads).await;
+            assert!(!body["threads"].as_array().is_none_or(Vec::is_empty));
+        }
+        self.success(launch.expect("start request")).await;
+
+        Started {
+            capabilities,
+            source_breakpoints,
+            function_breakpoints,
+            mark,
+        }
+    }
+
+    pub async fn launch(
+        &mut self,
+        profile: Profile,
+        program: &Path,
+        extra: Value,
+        configuration: &Configuration,
+    ) -> Started {
+        self.begin(
+            profile,
+            ("launch", build_launch_args(program, extra)),
+            configuration,
+        )
+        .await
+    }
+
+    pub async fn close_input(&mut self) {
+        if let Some(mut writer) = self.writer.take() {
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut writer).await;
+        }
+    }
+
+    pub async fn finish(&mut self) {
+        self.close_input().await;
+        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+        while let Some(message) = tokio::time::timeout_at(deadline, self.inbox.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{}: timed out waiting for adapter shutdown", self.name))
+        {
+            self.accept(message);
+        }
+        if let Some(server) = self.server.take() {
+            tokio::time::timeout(REQUEST_TIMEOUT, server)
+                .await
+                .unwrap_or_else(|_| panic!("{}: server timed out on shutdown", self.name))
+                .expect("in-process DAP server panicked");
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.await;
+        }
+    }
+
+    pub async fn disconnect_and_finish(mut self) {
+        if self.writer.is_some() {
+            self.request("disconnect", json!({})).await;
+        }
+        self.finish().await;
+    }
+}
+
+fn update_process(process: &mut Option<(u32, bool)>, message: &Value) {
+    if message["event"] == "exited" && process.is_some_and(|(_, attached)| attached) {
+        *process = None;
+    }
+    if message["event"] == "process" {
+        let attached = message["body"]["startMethod"] == "attach";
+        *process = message["body"]["systemProcessId"]
+            .as_u64()
+            .map(|pid| (u32::try_from(pid).expect("pid fits u32"), attached));
+    }
+}
+
+fn take_response(received: &mut [Received], seq: u64) -> Option<Value> {
+    let index = received
+        .iter()
+        .position(|r| r.message["type"] == "response" && r.message["request_seq"] == seq)?;
+    received[index].consumed = true;
+    Some(received[index].message.clone())
+}
+
+fn take_event(
+    received: &mut [Received],
+    searched: &mut usize,
+    event: &str,
+    predicate: &dyn Fn(&Value) -> bool,
+) -> Option<Value> {
+    while *searched < received.len() {
+        let item = &mut received[*searched];
+        *searched += 1;
+        if !item.consumed
+            && item.message["type"] == "event"
+            && item.message["event"] == event
+            && predicate(&item.message["body"])
+        {
+            item.consumed = true;
+            return Some(item.message["body"].clone());
+        }
+    }
+    None
+}
+
+fn take_events(received: &mut [Received], mark: Mark, event: &str) -> Vec<Value> {
+    let mut bodies = Vec::new();
+    for item in &mut received[mark.0..] {
+        if item.message["type"] == "event" && item.message["event"] == event {
+            item.consumed = true;
+            bodies.push(item.message["body"].clone());
+        }
+    }
+    bodies
+}
+
+fn take_next_event(
+    received: &mut [Received],
+    searched: &mut usize,
+    kinds: &[&str],
+) -> Option<(String, Value)> {
+    while *searched < received.len() {
+        let item = &mut received[*searched];
+        *searched += 1;
+        if let Some(kind) = item.message["event"]
+            .as_str()
+            .filter(|kind| kinds.contains(kind))
+            && !item.consumed
+            && item.message["type"] == "event"
+        {
+            item.consumed = true;
+            return Some((kind.to_owned(), item.message["body"].clone()));
+        }
+    }
+    None
+}
+
+fn stopped_from(body: Value) -> Stopped {
+    Stopped {
+        thread: body["threadId"].as_i64().expect("threadId"),
+        reason: body["reason"].as_str().expect("reason").to_owned(),
+        body,
+    }
+}
+
+fn collect_messages(received: &[Received], mark: Mark) -> Vec<Value> {
+    received[mark.0..]
+        .iter()
+        .map(|item| item.message.clone())
+        .collect()
+}
+
+fn collect_output(received: &[Received], mark: Mark, category: &str) -> String {
+    received[mark.0..]
+        .iter()
+        .filter(|item| {
+            item.message["event"] == "output" && item.message["body"]["category"] == category
+        })
+        .filter_map(|item| item.message["body"]["output"].as_str())
+        .collect()
+}
+
+fn format_error(response: &Value) -> String {
+    response["body"]["error"]["format"]
+        .as_str()
+        .unwrap_or_default()
+        .replace("{{", "{")
+        .replace("}}", "}")
+}
+
+fn default_exception_filters(capabilities: &Value) -> Value {
+    let filters = capabilities["exceptionBreakpointFilters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|filter| filter["default"] == true)
+        .filter_map(|filter| filter["filter"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    json!({"filters": filters})
+}
+
+fn source_breakpoints_args(path: &Path, lines: &[u64]) -> Value {
+    json!({
+        "source": {"name": path.file_name().map(|name| name.to_string_lossy()), "path": path},
+        "breakpoints": lines.iter().map(|line| json!({"line": line})).collect::<Vec<_>>(),
+        "sourceModified": false,
+    })
+}
+
+fn function_breakpoints_args(functions: &[String]) -> Value {
+    json!({
+        "breakpoints": functions.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()
+    })
+}
+
+fn build_launch_args(program: &Path, extra: Value) -> Value {
+    let mut arguments = json!({
+        "type": "microscope",
+        "request": "launch",
+        "name": "Launch",
+        "program": program,
+        "__sessionId": "d3e5c1a0-0000-4000-8000-000000000000",
+    });
+    if let (Some(arguments), Value::Object(extra)) = (arguments.as_object_mut(), extra) {
+        arguments.extend(extra);
+    }
+    arguments
 }
 
 pub fn breakpoints(body: &Value) -> Vec<Value> {
