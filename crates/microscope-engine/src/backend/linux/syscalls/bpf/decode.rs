@@ -219,18 +219,11 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
         }
         RECORD_SIGNAL => {
             let raw: RawSignalRecord = read(bytes)?;
-            let word = |at: usize| {
-                raw.info
-                    .get(at..at + 4)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .map_or(0, i32::from_le_bytes)
+            let (code, sender) = if raw.flags & SIGNAL_INFO_LOST == 0 {
+                crate::backend::syscalls::decode_siginfo_code_and_sender(&raw.info)
+            } else {
+                (None, None)
             };
-            let code = (raw.flags & SIGNAL_INFO_LOST == 0).then(|| word(8));
-
-            let sender = code
-                .is_some_and(|code| code <= 0 && code != -2)
-                .then(|| u32::try_from(word(16)).ok().map(Pid::new))
-                .flatten();
 
             let info = code.map(|_| {
                 let mut info = [0_u8; 128];
@@ -338,9 +331,7 @@ fn call_record(header: RawRecord, bytes: &[u8]) -> Result<Record, DecodeError> {
     let unseen = raw.flags & EventFlags::ENTRY_UNSEEN.0 != 0;
     let call = SyscallId::new(abi, raw.nr);
 
-    let ends = call
-        .name()
-        .is_some_and(|name| matches!(name, "exit" | "exit_group" | "execve" | "execveat"));
+    let ends = crate::backend::syscalls::is_process_exiting_syscall(call);
     let exited_inside = raw.flags & CALL_PROCESS_EXITED != 0 && ends;
     let skipped = raw.flags & (CALL_EXIT_SKIPPED | CALL_PROCESS_EXITED) != 0 && !exited_inside;
 

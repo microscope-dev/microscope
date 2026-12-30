@@ -14,13 +14,17 @@ use nix::unistd::Pid;
 use super::super::native::{ptrace_with_signal, wait_for};
 use super::super::signals::{Signal, WaitEvent};
 use super::super::sys::tgkill;
+use super::fd::made_descriptors;
+pub use super::fd::seed_descriptors;
 use super::info::{self, OP_ENTRY, OP_EXIT, OP_SECCOMP, SyscallInfo, call_id, syscall_info};
 use super::launch::{self, Gate, GateOptions};
 use super::{Sink, seccomp};
+use crate::backend::syscalls::{
+    RateLimiter, decode_siginfo_code_and_sender, is_process_exiting_syscall,
+};
 use crate::syscalls::captures::{self, Memory};
-use crate::syscalls::specs::{self, Ret};
 use crate::syscalls::{
-    self as syscalls, Capture, Device, EventFlags, InFlight, Loss, Outcome, ProcessEnd, ReadAt,
+    self as syscalls, Capture, EventFlags, InFlight, Loss, Outcome, ProcessEnd, ReadAt,
     SyscallEvent, SyscallId, TraceEvent,
 };
 #[cfg(test)]
@@ -67,83 +71,6 @@ fn tgid_of(tid: u32) -> Option<u32> {
     super::super::proc_status::read_tgid(tid)
 }
 
-fn descriptor(process: u32, fd: i64, time: u64, made: bool) -> Option<TraceEvent> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    if fd == AT_FDCWD {
-        let link = std::fs::read_link(format!("/proc/{process}/cwd")).ok()?;
-        return Some(TraceEvent::Descriptor {
-            process: syscalls::Pid::new(process),
-            fd,
-            time,
-            text: link.to_string_lossy().into(),
-            cloexec: false,
-            device: None,
-            made,
-        });
-    }
-
-    let path = format!("/proc/{process}/fd/{fd}");
-    let link = std::fs::read_link(&path).ok()?;
-    let cloexec = super::super::proc_status::fd_is_cloexec(process, fd);
-    let device = std::fs::metadata(&path).ok().and_then(|metadata| {
-        let kind = metadata.file_type();
-        (kind.is_char_device() || kind.is_block_device()).then(|| Device {
-            block: kind.is_block_device(),
-            major: nix::sys::stat::major(metadata.rdev())
-                .try_into()
-                .unwrap_or(0),
-            minor: nix::sys::stat::minor(metadata.rdev())
-                .try_into()
-                .unwrap_or(0),
-        })
-    });
-    Some(TraceEvent::Descriptor {
-        process: syscalls::Pid::new(process),
-        fd,
-        time,
-        text: link.to_string_lossy().into(),
-        cloexec,
-        device,
-        made,
-    })
-}
-
-fn made(
-    process: u32,
-    call: SyscallId,
-    outcome: Outcome,
-    captured: &[Capture],
-    time: u64,
-) -> Vec<TraceEvent> {
-    let mut fds = Vec::new();
-    match outcome {
-        Outcome::Returned(fd) if specs::spec(call).is_some_and(|spec| spec.ret == Ret::Fd) => {
-            fds.push(fd);
-        }
-        Outcome::Returned(0) if matches!(call.name(), Some("chdir" | "fchdir")) => {
-            fds.push(AT_FDCWD);
-        }
-        Outcome::Returned(0) if matches!(call.name(), Some("pipe" | "pipe2" | "socketpair")) => {
-            if let Some(pair) = captured.iter().find(|capture| capture.when == ReadAt::Exit) {
-                for at in [0, 4] {
-                    let fd = pair
-                        .bytes
-                        .get(at..at + 4)
-                        .and_then(|bytes| bytes.try_into().ok());
-                    fds.extend(fd.map(|fd| i64::from(i32::from_le_bytes(fd))));
-                }
-            }
-        }
-        _ => {}
-    }
-
-    fds.into_iter()
-        .filter_map(|fd| descriptor(process, fd, time, true))
-        .collect()
-}
-
-const AT_FDCWD: i64 = -100;
-
 #[derive(Debug)]
 struct Entry {
     call: SyscallId,
@@ -178,15 +105,6 @@ enum Mode {
     EveryCall,
 }
 
-const CAP_WINDOW_NS: u64 = 1_000_000_000;
-
-#[derive(Debug, Clone, Copy)]
-struct CapWindow {
-    start: u64,
-    kept: u32,
-    dropped: u64,
-}
-
 struct Tracer<'a> {
     mode: Mode,
     launched: bool,
@@ -197,7 +115,7 @@ struct Tracer<'a> {
     unannounced: BTreeMap<u32, Unannounced>,
 
     reported: BTreeSet<u32>,
-    caps: BTreeMap<u32, CapWindow>,
+    caps: BTreeMap<u32, RateLimiter>,
     first: u32,
     end: Option<ProcessEnd>,
     detaching: bool,
@@ -300,10 +218,7 @@ impl Tracer<'_> {
             return;
         }
 
-        let ends = entry
-            .call
-            .name()
-            .is_some_and(|name| matches!(name, "exit" | "exit_group" | "execve" | "execveat"));
+        let ends = is_process_exiting_syscall(entry.call);
         let outcome = if ends && outcome == Outcome::Unfinished {
             Outcome::ProcessExited
         } else {
@@ -335,33 +250,19 @@ impl Tracer<'_> {
         let Some(cap) = self.options.kept_per_second else {
             return true;
         };
-        let window = self.caps.entry(process).or_insert(CapWindow {
-            start: now,
-            kept: 0,
-            dropped: 0,
-        });
-        if now.saturating_sub(window.start) >= CAP_WINDOW_NS {
-            let dropped = window.dropped;
-            window.start = now;
-            window.kept = 0;
-            window.dropped = 0;
-            if dropped > 0 {
-                self.emit(TraceEvent::Lost {
-                    time: now,
-                    count: dropped,
-                    why: Loss::Capped,
-                });
-            }
+        let (keep, flushed) = self
+            .caps
+            .entry(process)
+            .or_insert_with(|| RateLimiter::new(cap))
+            .allow(now);
+        if flushed > 0 {
+            self.emit(TraceEvent::Lost {
+                time: now,
+                count: flushed,
+                why: Loss::Capped,
+            });
         }
-        let Some(window) = self.caps.get_mut(&process) else {
-            return true;
-        };
-        if window.kept >= cap {
-            window.dropped = window.dropped.saturating_add(1);
-            return false;
-        }
-        window.kept += 1;
-        true
+        keep
     }
 
     fn flush_caps(&mut self) {
@@ -369,8 +270,8 @@ impl Tracer<'_> {
         let drained: Vec<u64> = self
             .caps
             .values_mut()
-            .filter_map(|window| {
-                let dropped = std::mem::replace(&mut window.dropped, 0);
+            .filter_map(|limiter| {
+                let dropped = limiter.flush();
                 (dropped > 0).then_some(dropped)
             })
             .collect();
@@ -469,7 +370,7 @@ impl Tracer<'_> {
                 self.options.verbose,
                 &mut ProcessMemory(tid),
             ));
-            for event in made(process, call, outcome, &captured, exited) {
+            for event in made_descriptors(process, call, outcome, &captured, exited) {
                 self.emit(event);
             }
 
@@ -653,19 +554,9 @@ impl Tracer<'_> {
         let process = self.thread(tid).process;
         if self.reports(process) && !self.detaching {
             let info = siginfo(Pid::from_raw(tid.cast_signed()));
-            let word = |at: usize| {
-                info.and_then(|info| {
-                    Some(i32::from_le_bytes(info.get(at..at + 4)?.try_into().ok()?))
-                })
-            };
-
-            let code = word(8);
-
-            let sender = code
-                .filter(|&code| code <= 0 && code != -2)
-                .and_then(|_| word(16))
-                .and_then(|pid| u32::try_from(pid).ok())
-                .map(syscalls::Pid::new);
+            let (code, sender) = info
+                .as_ref()
+                .map_or((None, None), |info| decode_siginfo_code_and_sender(info));
             self.emit(TraceEvent::Signal {
                 thread: syscalls::Tid::new(tid),
                 process: syscalls::Pid::new(process),
@@ -1172,24 +1063,6 @@ fn run(tracer: &mut Tracer<'_>, stop: &AtomicBool, launched: bool) -> Result<Fin
     }
 
     Ok(Finished { end: tracer.end })
-}
-
-pub fn seed_descriptors(process: u32, sink: &mut dyn Sink) {
-    let Ok(entries) = std::fs::read_dir(format!("/proc/{process}/fd")) else {
-        return;
-    };
-
-    let time = monotonic();
-    let mut fds: Vec<i64> = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .collect();
-    fds.sort_unstable();
-    for fd in std::iter::once(AT_FDCWD).chain(fds) {
-        if let Some(event) = descriptor(process, fd, time, false) {
-            sink.event(event);
-        }
-    }
 }
 
 #[cfg(test)]

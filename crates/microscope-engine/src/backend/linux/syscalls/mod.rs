@@ -1,4 +1,5 @@
 pub mod bpf;
+pub mod fd;
 pub mod info;
 pub mod launch;
 pub mod pairs;
