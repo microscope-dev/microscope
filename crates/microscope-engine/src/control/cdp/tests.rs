@@ -577,7 +577,7 @@ fn queued_requests_progress_after_write_backpressure() {
                 let _ = task.await;
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
         }
         panic!("both queued requests must be written once backpressure clears");
     });
