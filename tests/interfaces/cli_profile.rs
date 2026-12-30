@@ -401,8 +401,11 @@ fn record_saves_profile_on_sigterm() {
 
     let scratch = support::ScratchDir::new("cli-record-sigterm");
     let profile_path = scratch.path().join("term.usprof");
-    let spinner = fixture("build/test-programs/profile-vdso");
-    let script = format!("'{}' 15000000; echo ready; exec cat", spinner.display());
+    let spinner = fixture("build/test-programs/c-profile-o2");
+    let script = format!(
+        "'{}' vdso 15000000; echo ready; exec cat",
+        spinner.display()
+    );
 
     let mut child = microscope_command()
         .args(["record", "--syscalls", "off", "--event", "cpu-clock", "-o"])
