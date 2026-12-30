@@ -127,6 +127,10 @@ impl ExternalProcess {
         Self::handshake(&mut Command::new(path))
     }
 
+    pub fn spawn_args(path: &Path, args: &[&str]) -> Self {
+        Self::handshake(Command::new(path).args(args))
+    }
+
     pub fn exec_gate(program: &Path, arguments: &[&str]) -> Self {
         Self::handshake(
             Command::new("sh")
@@ -199,7 +203,12 @@ impl ExternalProcess {
     }
 
     pub fn spawn_running(path: &Path) -> Self {
+        Self::spawn_running_args(path, &[])
+    }
+
+    pub fn spawn_running_args(path: &Path, args: &[&str]) -> Self {
         let child = Command::new(path)
+            .args(args)
             .spawn()
             .unwrap_or_else(|error| panic!("spawn {}: {error}", path.display()));
 
@@ -426,6 +435,7 @@ pub struct Scenario {
     last_revision: u64,
     last_exit: Option<ExitStatus>,
     stop_check: Option<StopCheck>,
+    default_args: Vec<std::ffi::OsString>,
 }
 
 impl Scenario {
@@ -454,6 +464,16 @@ impl Scenario {
 
     pub fn launch(fixture: &str) -> Self {
         Self::for_fixture(fixture, Self::fixture(fixture))
+    }
+
+    pub fn launch_mode(fixture: &str, mode: &str) -> Self {
+        Self::for_fixture(format!("{fixture}:{mode}"), Self::fixture(fixture)).with_args(&[mode])
+    }
+
+    #[must_use]
+    pub fn with_args(mut self, args: &[&str]) -> Self {
+        self.default_args = args.iter().map(std::ffi::OsString::from).collect();
+        self
     }
 
     pub fn for_fixture(name: impl Into<String>, fixture: impl AsRef<Path>) -> Self {
@@ -499,6 +519,7 @@ impl Scenario {
             last_revision: 0,
             last_exit: None,
             stop_check: None,
+            default_args: Vec::new(),
         }
     }
 
@@ -658,7 +679,12 @@ impl Scenario {
         self.run_request(true).await
     }
 
-    pub async fn run_with_to_stop(&mut self, options: LaunchOptions) -> StopReason {
+    pub async fn run_with_to_stop(&mut self, mut options: LaunchOptions) -> StopReason {
+        if !self.default_args.is_empty() {
+            let mut arguments = self.default_args.clone();
+            arguments.extend(options.arguments);
+            options.arguments = arguments;
+        }
         let task = self.spawn_request(&format!("run {options:?}"), |handle| async move {
             handle.run_with(options).await
         });
@@ -891,8 +917,13 @@ impl Scenario {
 
     pub async fn start_running_with(
         &mut self,
-        options: LaunchOptions,
+        mut options: LaunchOptions,
     ) -> JoinHandle<Result<StopReason>> {
+        if !self.default_args.is_empty() {
+            let mut arguments = self.default_args.clone();
+            arguments.extend(options.arguments);
+            options.arguments = arguments;
+        }
         let task = self.spawn_request(&format!("run {options:?}"), |handle| async move {
             handle.run_with(options).await
         });
@@ -946,9 +977,23 @@ impl Scenario {
 
     fn run_task(&mut self, launch: bool) -> JoinHandle<Result<StopReason>> {
         let description = if launch { "run" } else { "continue" };
+        let default_args = if launch {
+            self.default_args.clone()
+        } else {
+            Vec::new()
+        };
         self.spawn_request(description, move |handle| async move {
             if launch {
-                handle.run().await
+                if default_args.is_empty() {
+                    handle.run().await
+                } else {
+                    handle
+                        .run_with(LaunchOptions {
+                            arguments: default_args,
+                            ..LaunchOptions::default()
+                        })
+                        .await
+                }
             } else {
                 handle.resume().await
             }
