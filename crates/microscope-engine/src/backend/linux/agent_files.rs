@@ -1,465 +1,164 @@
-//! Manages the private temporary directory (`/tmp/<prefix>...`) used to stage
-//! a runtime agent's shared library and per-generation bootstrap scripts inside
-//! the target process's mount namespace.
-//!
-//! Every file operation uses `openat`/`fstatat` with `O_NOFOLLOW` and checks
-//! `(st_dev, st_ino)` ownership and sticky-bit/UID invariants to resist TOCTOU
-//! races and avoid removing files the target may still execute.
+//! Linux `/proc/<pid>/root/tmp` mount-namespace hooks for [`UnixAgentFiles`].
 
-use std::collections::BTreeMap;
-use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::sync::Arc;
 
-use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open, openat};
-use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat, mkdirat};
+use nix::fcntl::{OFlag, open, openat};
+use nix::sys::stat::{Mode, fstat};
 use nix::sys::statvfs::{FsFlags, fstatvfs};
-use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
+use nix::unistd::Pid;
 
 use crate::ThreadId;
+use crate::backend::agent_files::{
+    AgentFilesHooks, DIRECTORY_FLAGS, Identity, UnixAgentFiles, private_directory, problem,
+    trusted_parent,
+};
 pub(super) use crate::target::traits::AgentFiles;
 
+const LABEL: &str = "Python";
+
 #[derive(Debug)]
-struct Files {
+struct LinuxHooks {
     process: OwnedFd,
-    parent: OwnedFd,
-    directory: OwnedFd,
-    name: String,
-    library: String,
-    wake_fd: Option<std::fs::File>,
-    owned: BTreeMap<String, Option<Identity>>,
-    scripts: BTreeMap<u64, String>,
-    state: State,
 }
 
-#[derive(Debug)]
-enum State {
-    Open,
-    Closing,
-    Closed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-}
-
-impl Identity {
-    const fn of(stat: &FileStat) -> Self {
-        Self {
-            device: stat.st_dev,
-            inode: stat.st_ino,
-        }
-    }
-}
-
-fn problem(error: impl std::fmt::Display) -> Arc<str> {
-    format!("Python agent file operation failed: {error}").into()
-}
-
-pub(super) fn create(pid: Pid, library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
-    Ok(Box::new(Files::new(pid, library)?))
-}
-
-const DIRECTORY: OFlag = OFlag::O_DIRECTORY.union(OFlag::O_CLOEXEC);
-
-impl Files {
-    fn new(pid: Pid, library: &[u8]) -> Result<Self, Arc<str>> {
-        crate::backend::cleanup_stale_microscope_dirs(std::path::Path::new("/tmp"));
-        let mut files = Self::new_directory(pid)?;
-        let owner_pid = std::process::id().to_string();
-        if let Err(reason) = files
-            .write(crate::backend::OWNER_PID_FILE, owner_pid.as_bytes())
-            .and_then(|()| files.write("hook.so", library))
-            .and_then(|()| files.create_wake_fifo())
-        {
-            return Err(match files.close() {
-                Ok(()) => reason,
-                Err(cleanup) => {
-                    format!("{reason}; cleaning up the failed installation also failed: {cleanup}")
-                        .into()
-                }
-            });
-        }
-
-        Ok(files)
-    }
-
-    fn new_directory(pid: Pid) -> Result<Self, Arc<str>> {
-        let process =
-            open(format!("/proc/{pid}").as_str(), DIRECTORY, Mode::empty()).map_err(problem)?;
-        credentials(&process)?;
-        let root = openat(&process, "root", DIRECTORY, Mode::empty()).map_err(problem)?;
-        let parent =
-            openat(&root, "tmp", DIRECTORY | OFlag::O_NOFOLLOW, Mode::empty()).map_err(problem)?;
-        trusted_parent(
-            &fstat(&parent).map_err(problem)?,
-            rustix::process::geteuid().as_raw(),
-        )?;
-        executable_mount(fstatvfs(&parent).map_err(problem)?.flags())?;
-
-        let mut random = [0; 16];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(&mut random))
-            .map_err(problem)?;
-
-        let name = format!(
-            "{}{:032x}",
-            microscope_lang_python::SCRIPT_DIRECTORY_PREFIX,
-            u128::from_le_bytes(random)
-        );
-        mkdirat(&parent, name.as_str(), Mode::S_IRWXU).map_err(problem)?;
-
-        let directory = match openat(
-            &parent,
-            name.as_str(),
-            DIRECTORY | OFlag::O_NOFOLLOW,
-            Mode::empty(),
-        ) {
-            Ok(directory) => directory,
-            Err(error) => {
-                let cleanup = unlinkat(&parent, name.as_str(), UnlinkatFlags::RemoveDir);
-                return Err(match cleanup {
-                    Ok(()) => problem(error),
-                    Err(cleanup) => problem(format!(
-                        "{error}; removing the new directory also failed: {cleanup}"
-                    )),
-                });
-            }
-        };
-
-        let files = Self {
-            process,
-            parent,
-            directory,
-            library: format!("/tmp/{name}/hook.so"),
-            name,
-            wake_fd: None,
-            owned: BTreeMap::new(),
-            scripts: BTreeMap::new(),
-            state: State::Open,
-        };
-        files.validate()?;
-
-        Ok(files)
-    }
-
-    fn validate(&self) -> Result<(), Arc<str>> {
-        if !matches!(self.state, State::Open) {
-            return Err("the Python agent file owner is closing or closed".into());
-        }
-        credentials(&self.process)?;
-        let root = openat(&self.process, "root", DIRECTORY, Mode::empty()).map_err(problem)?;
-        let parent =
-            openat(&root, "tmp", DIRECTORY | OFlag::O_NOFOLLOW, Mode::empty()).map_err(problem)?;
-        let directory = openat(
-            &parent,
-            self.name.as_str(),
-            DIRECTORY | OFlag::O_NOFOLLOW,
+impl LinuxHooks {
+    fn new(pid: Pid) -> Result<Self, Arc<str>> {
+        let process = open(
+            format!("/proc/{pid}").as_str(),
+            DIRECTORY_FLAGS,
             Mode::empty(),
         )
-        .map_err(problem)?;
+        .map_err(|e| problem(LABEL, e))?;
+        Ok(Self { process })
+    }
+}
 
-        for (held, current) in [(&self.parent, &parent), (&self.directory, &directory)] {
-            let held = fstat(held).map_err(problem)?;
-            let current = fstat(current).map_err(problem)?;
-            if (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino) {
+impl AgentFilesHooks for LinuxHooks {
+    fn label(&self) -> &'static str {
+        LABEL
+    }
+
+    fn library_name(&self) -> &'static str {
+        "hook.so"
+    }
+
+    fn library_mode(&self) -> u32 {
+        0o600
+    }
+
+    fn cleanup_root(&self) -> &Path {
+        Path::new("/tmp")
+    }
+
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "trait returns &str so macOS can borrow its canonicalized parent path"
+    )]
+    fn target_parent_prefix(&self) -> &str {
+        "/tmp"
+    }
+
+    fn open_parent(&self) -> Result<OwnedFd, Arc<str>> {
+        credentials(&self.process)?;
+        let root = openat(&self.process, "root", DIRECTORY_FLAGS, Mode::empty())
+            .map_err(|e| problem(LABEL, e))?;
+        let parent = openat(
+            &root,
+            "tmp",
+            DIRECTORY_FLAGS | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|e| problem(LABEL, e))?;
+        trusted_parent(
+            &fstat(&parent).map_err(|e| problem(LABEL, e))?,
+            rustix::process::geteuid().as_raw(),
+        )?;
+        executable_mount(fstatvfs(&parent).map_err(|e| problem(LABEL, e))?.flags())?;
+        Ok(parent)
+    }
+
+    fn validate(&self, parent: &OwnedFd, directory: &OwnedFd, name: &str) -> Result<(), Arc<str>> {
+        credentials(&self.process)?;
+        let root = openat(&self.process, "root", DIRECTORY_FLAGS, Mode::empty())
+            .map_err(|e| problem(LABEL, e))?;
+        let current_parent = openat(
+            &root,
+            "tmp",
+            DIRECTORY_FLAGS | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|e| problem(LABEL, e))?;
+        let current_directory = openat(
+            &current_parent,
+            name,
+            DIRECTORY_FLAGS | OFlag::O_NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|e| problem(LABEL, e))?;
+
+        for (held, current) in [(parent, &current_parent), (directory, &current_directory)] {
+            let held = fstat(held).map_err(|e| problem(LABEL, e))?;
+            let current = fstat(current).map_err(|e| problem(LABEL, e))?;
+            if Identity::of(&held) != Identity::of(&current) {
                 return Err("the target's root or agent directory changed; its agent paths are no longer valid".into());
             }
         }
 
         let own = rustix::process::geteuid().as_raw();
-        trusted_parent(&fstat(&parent).map_err(problem)?, own)?;
-        private_directory(&fstat(&directory).map_err(problem)?, own)?;
-        executable_mount(fstatvfs(&directory).map_err(problem)?.flags())
-    }
-
-    fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), Arc<str>> {
-        self.write_owned(name, |file| file.write_all(bytes))
-    }
-
-    fn create_wake_fifo(&mut self) -> Result<(), Arc<str>> {
-        nix::unistd::mkfifoat(&self.directory, "wake", Mode::S_IRUSR | Mode::S_IWUSR)
-            .map_err(problem)?;
-        self.owned.insert("wake".to_owned(), None);
-        let stat =
-            fstatat(&self.directory, "wake", AtFlags::AT_SYMLINK_NOFOLLOW).map_err(problem)?;
-        self.owned
-            .insert("wake".to_owned(), Some(Identity::of(&stat)));
-        let fd = openat(
-            &self.directory,
-            "wake",
-            OFlag::O_RDWR | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-            Mode::empty(),
+        trusted_parent(&fstat(&current_parent).map_err(|e| problem(LABEL, e))?, own)?;
+        private_directory(
+            &fstat(&current_directory).map_err(|e| problem(LABEL, e))?,
+            own,
+        )?;
+        executable_mount(
+            fstatvfs(&current_directory)
+                .map_err(|e| problem(LABEL, e))?
+                .flags(),
         )
-        .map_err(problem)?;
-        self.wake_fd = Some(std::fs::File::from(fd));
-        Ok(())
     }
 
-    fn write_owned(
+    fn create_wake_fifo(&self, directory: &OwnedFd, _name: &str) -> Result<(), Arc<str>> {
+        nix::unistd::mkfifoat(directory, "wake", Mode::S_IRUSR | Mode::S_IWUSR)
+            .map_err(|e| problem(LABEL, e))
+    }
+
+    fn anchor(
         &mut self,
+        thread: ThreadId,
+        parent: &OwnedFd,
+        directory: &OwnedFd,
         name: &str,
-        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     ) -> Result<(), Arc<str>> {
-        let fd = openat(
-            &self.directory,
-            name,
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::S_IRUSR | Mode::S_IWUSR,
-        )
-        .map_err(problem)?;
-
-        self.owned.insert(name.to_owned(), None);
-        let identity = Identity::of(&fstat(&fd).map_err(problem)?);
-        self.owned.insert(name.to_owned(), Some(identity));
-
-        let mut file = std::fs::File::from(fd);
-        let written = file
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .and_then(|()| write(&mut file))
-            .and_then(|()| file.sync_all());
-
-        let closed = nix::unistd::close(file).map_err(std::io::Error::from);
-        if let Err(error) = written.and(closed) {
-            let reason = problem(error);
-            if let Err(cleanup) = self.remove_owned(name) {
-                return Err(format!(
-                    "{reason}; removing its incomplete file also failed: {cleanup}"
-                )
-                .into());
-            }
-            return Err(reason);
-        }
-        Ok(())
-    }
-
-    fn remove_directory(&mut self) -> Result<(), Arc<str>> {
-        let held = fstat(&self.directory).map_err(problem)?;
-        match fstatat(
-            &self.parent,
-            self.name.as_str(),
-            AtFlags::AT_SYMLINK_NOFOLLOW,
-        ) {
-            Ok(named) if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) => {
-                return Err(
-                    "the agent directory was replaced; refusing to remove another directory".into(),
-                );
-            }
-            Ok(_) => {}
-            Err(Errno::ENOENT) => return self.directory_already_absent(),
-            Err(error) => return Err(problem(error)),
-        }
-
-        match unlinkat(&self.parent, self.name.as_str(), UnlinkatFlags::RemoveDir) {
-            Ok(()) => {
-                self.state = State::Closed;
-                Ok(())
-            }
-            Err(Errno::ENOENT) => self.directory_already_absent(),
-            Err(Errno::ENOTEMPTY) => Err(problem(format!(
-                "agent directory {} contains entries this owner did not create; they were retained",
-                self.name
-            ))),
-            Err(error) => Err(problem(error)),
-        }
-    }
-
-    fn directory_already_absent(&mut self) -> Result<(), Arc<str>> {
-        if fstat(&self.directory).map_err(problem)?.st_nlink != 0 {
-            return Err(
-                "the agent directory was renamed; its new path is unknown and cannot be cleaned up"
-                    .into(),
-            );
-        }
-        self.state = State::Closed;
-        Ok(())
-    }
-
-    fn remove_owned(&mut self, name: &str) -> Result<(), Arc<str>> {
-        let Some(expected) = self.owned.get(name).copied() else {
-            return Ok(());
-        };
-        match fstatat(&self.directory, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Err(Errno::ENOENT) => {
-                self.owned.remove(name);
-                return Ok(());
-            }
-            Err(error) => return Err(problem(error)),
-            Ok(stat) if expected != Some(Identity::of(&stat)) => {
-                return Err(format!("the identity of owned agent file {name} is unknown or changed; refusing to remove it").into());
-            }
-            Ok(_) => {}
-        }
-
-        match unlinkat(&self.directory, name, UnlinkatFlags::NoRemoveDir) {
-            Ok(()) | Err(Errno::ENOENT) => {
-                self.owned.remove(name);
-                Ok(())
-            }
-            Err(error) => Err(problem(error)),
-        }
-    }
-}
-
-impl AgentFiles for Files {
-    fn library(&self) -> Result<&str, Arc<str>> {
-        self.validate()?;
-        Ok(&self.library)
-    }
-
-    fn script(&mut self, generation: u64, source: &str) -> Result<String, Arc<str>> {
-        self.validate()?;
-        if !self.scripts.is_empty() {
-            return Err("the previous Python agent script has not been acknowledged".into());
-        }
-
-        for name in self.owned.clone().into_keys().filter(|name| {
-            name != "hook.so" && name != "wake" && name != crate::backend::OWNER_PID_FILE
-        }) {
-            self.remove_owned(&name)?;
-        }
-
-        let name = microscope_lang_python::script_name(generation);
-        self.write(&name, source.as_bytes())?;
-        let path = format!("/tmp/{}/{name}", self.name);
-        debug_assert!(microscope_lang_python::is_script_filename(&path));
-        self.scripts.insert(generation, name);
-        Ok(path)
-    }
-
-    fn anchor(&mut self, thread: ThreadId) -> Result<(), Arc<str>> {
         let process = open(
             format!("/proc/{}", thread.get()).as_str(),
-            DIRECTORY,
+            DIRECTORY_FLAGS,
             Mode::empty(),
         )
-        .map_err(problem)?;
+        .map_err(|e| problem(LABEL, e))?;
         let previous = std::mem::replace(&mut self.process, process);
-        let validated = self.validate();
+        let validated = self.validate(parent, directory, name);
         if validated.is_err() {
             self.process = previous;
         }
         validated
     }
-
-    fn acknowledge(&mut self, generation: u64) -> Result<(), Arc<str>> {
-        if let Some(name) = self.scripts.remove(&generation) {
-            self.remove_owned(&name)?;
-        }
-        Ok(())
-    }
-
-    fn wake_byte(&self, byte: u8) {
-        if let Some(mut fd) = self.wake_fd.as_ref() {
-            let _ = fd.write(&[byte]);
-        }
-    }
-
-    fn wake_pause(&self) -> bool {
-        let Some(mut fd) = self.wake_fd.as_ref() else {
-            return false;
-        };
-        fd.write(b"p").is_ok()
-    }
-
-    fn init_error(&self) -> Option<Arc<str>> {
-        let fd = openat(
-            &self.directory,
-            "init-error.txt",
-            OFlag::O_RDONLY | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-            Mode::empty(),
-        )
-        .ok()?;
-        let mut file = std::fs::File::from(fd);
-        let mut buf = [0_u8; 4096];
-        let n = file.read(&mut buf).ok()?;
-        let text = std::str::from_utf8(buf.get(..n)?).ok()?.trim();
-        (!text.is_empty()).then(|| Arc::from(text))
-    }
-
-    fn close(&mut self) -> Result<(), Arc<str>> {
-        if matches!(self.state, State::Closed) {
-            return Ok(());
-        }
-        if !self.scripts.is_empty() {
-            return Err("preserving Python agent files: a request is still unacknowledged".into());
-        }
-
-        self.state = State::Closing;
-        // Close our O_RDWR wake FIFO handle first so any live agent observes
-        // immediate EOF on its reader fd and disarms cleanly.
-        self.wake_fd = None;
-        if let Ok(stat) = fstatat(
-            &self.directory,
-            "init-error.txt",
-            AtFlags::AT_SYMLINK_NOFOLLOW,
-        ) && SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT == SFlag::S_IFREG
-        {
-            let _ = unlinkat(
-                &self.directory,
-                "init-error.txt",
-                UnlinkatFlags::NoRemoveDir,
-            );
-        }
-        let mut problems = Vec::new();
-        for name in self.owned.clone().into_keys() {
-            if let Err(reason) = self.remove_owned(&name) {
-                problems.push(reason.to_string());
-            }
-        }
-        if problems.is_empty()
-            && let Err(reason) = self.remove_directory()
-        {
-            problems.push(reason.to_string());
-        }
-
-        if problems.is_empty() {
-            Ok(())
-        } else {
-            Err(problems.join("; ").into())
-        }
-    }
-
-    fn close_after_target_exit(&mut self) -> Result<(), Arc<str>> {
-        self.scripts.clear();
-        self.close()
-    }
 }
 
-impl Drop for Files {
-    fn drop(&mut self) {
-        let result = self.close();
-        if result.is_err() {
-            record!("agent file owner {}: {result:?}", self.library);
-        }
-    }
+pub(super) fn create(pid: Pid, library: &[u8]) -> Result<Box<dyn AgentFiles>, Arc<str>> {
+    Ok(Box::new(UnixAgentFiles::new(
+        LinuxHooks::new(pid)?,
+        library,
+    )?))
 }
 
 fn credentials(process: &OwnedFd) -> Result<(), Arc<str>> {
-    let (effective, filesystem) = super::proc_status::effective_uids(process).map_err(problem)?;
+    let (effective, filesystem) =
+        super::proc_status::effective_uids(process).map_err(|e| problem(LABEL, e))?;
     let own = rustix::process::geteuid().as_raw();
     if effective != own || filesystem != own {
         return Err("the target's effective or filesystem user differs from the debugger's; private agent files would be unreadable".into());
-    }
-    Ok(())
-}
-
-fn trusted_parent(stat: &FileStat, own: u32) -> Result<(), Arc<str>> {
-    if (stat.st_uid != 0 && stat.st_uid != own)
-        || (stat.st_mode & 0o022 != 0 && stat.st_mode & 0o1000 == 0)
-    {
-        return Err("the target's agent parent directory has an untrusted owner or is writable by other users without the sticky bit".into());
-    }
-    Ok(())
-}
-
-fn private_directory(stat: &FileStat, own: u32) -> Result<(), Arc<str>> {
-    if stat.st_uid != own || stat.st_mode & 0o777 != 0o700 {
-        return Err("the target's agent directory must be owned by the debugger with private 0700 permissions".into());
     }
     Ok(())
 }
@@ -477,7 +176,10 @@ fn executable_mount(flags: FsFlags) -> Result<(), Arc<str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::MetadataExt as _;
+    use std::io::Write as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    type Files = UnixAgentFiles<LinuxHooks>;
 
     #[test]
     fn artifacts_are_private_acknowledged_and_removed_with_their_owner() {
@@ -510,7 +212,8 @@ mod tests {
     }
 
     fn files() -> Files {
-        Files::new(Pid::this(), b"library").expect("private target files")
+        UnixAgentFiles::new(LinuxHooks::new(Pid::this()).expect("hooks"), b"library")
+            .expect("private target files")
     }
 
     #[test]
@@ -527,7 +230,7 @@ mod tests {
             std::fs::read_to_string(&occupied).unwrap(),
             "someone else's file"
         );
-        assert!(files.scripts.is_empty());
+        assert!(files.scripts_is_empty());
         files.acknowledge(1).unwrap();
         assert!(occupied.exists(), "an unowned file has no acknowledgement");
         std::fs::remove_file(&occupied).unwrap();
@@ -547,14 +250,14 @@ mod tests {
             .unwrap()
             .to_owned();
         let reason = files
-            .write_owned("agent-1.py", |file| {
+            .write_owned_with_mode("agent-1.py", 0o600, |file| {
                 file.write_all(b"partial source")?;
                 Err(std::io::Error::other("injected disk-full failure"))
             })
             .expect_err("a partial write fails");
         assert!(reason.contains("injected disk-full failure"));
         assert!(!directory.join("agent-1.py").exists());
-        assert!(files.scripts.is_empty());
+        assert!(files.scripts_is_empty());
         let path = files
             .script(1, "complete source")
             .expect("retry after failure");
@@ -583,7 +286,7 @@ mod tests {
             .unwrap()
             .join("incomplete");
         let reason = files
-            .write_owned("incomplete", |_file| {
+            .write_owned_with_mode("incomplete", 0o600, |_file| {
                 std::fs::remove_file(&path)?;
                 std::fs::create_dir(&path)?;
                 Err(std::io::Error::other("injected write failure"))
@@ -608,8 +311,8 @@ mod tests {
         let path = files.script(1, "source").unwrap();
         std::fs::remove_file(&path).unwrap();
         let result = files.acknowledge(1);
-        let still_pending = !files.scripts.is_empty();
-        files.scripts.clear();
+        let still_pending = !files.scripts_is_empty();
+        files.clear_scripts();
         drop(files);
         assert!(result.is_ok(), "already absent: {result:?}");
         assert!(
@@ -691,11 +394,16 @@ mod tests {
 
     #[test]
     fn a_library_name_never_created_by_the_owner_is_preserved() {
-        let mut files = Files::new_directory(Pid::this()).unwrap();
+        let mut files =
+            UnixAgentFiles::new_directory(LinuxHooks::new(Pid::this()).unwrap()).unwrap();
         let library = std::path::PathBuf::from(files.library().unwrap());
         let directory = library.parent().unwrap().to_owned();
         std::fs::write(&library, "foreign library").unwrap();
-        assert!(files.write("hook.so", b"new library").is_err());
+        assert!(
+            files
+                .write_with_mode("hook.so", b"new library", 0o600)
+                .is_err()
+        );
         drop(files);
         let kept = std::fs::read_to_string(&library);
         let _ = std::fs::remove_file(&library);
@@ -753,7 +461,7 @@ mod tests {
         std::fs::write(&replacement, "foreign source").unwrap();
         std::fs::rename(replacement, &script).unwrap();
         let acknowledged = files.acknowledge(1);
-        let pending = !files.scripts.is_empty();
+        let pending = !files.scripts_is_empty();
         let prepared = files.script(2, "must not publish");
         if prepared.is_ok() {
             files.acknowledge(2).unwrap();
@@ -784,7 +492,8 @@ mod tests {
             let _ = wait.recv();
         });
         let thread = Pid::from_raw(receiver.recv().unwrap().get());
-        let mut files = Files::new(thread, b"library").expect("private files");
+        let mut files = UnixAgentFiles::new(LinuxHooks::new(thread).unwrap(), b"library")
+            .expect("private files");
         drop(release);
         worker.join().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -810,7 +519,7 @@ mod tests {
     #[test]
     fn directory_trust_requires_a_known_owner_and_safe_parent_permissions() {
         let files = files();
-        let mut stat = fstat(&files.parent).unwrap();
+        let mut stat = fstat(files.parent_fd()).unwrap();
         for (owner, mode, allowed) in [
             (0, 0o1777, true),
             (1000, 0o1777, true),
@@ -856,7 +565,7 @@ mod tests {
             .to_owned();
         let unknown = directory.join("unidentified.py");
         std::fs::write(&unknown, "source").unwrap();
-        files.owned.insert("unidentified.py".into(), None);
+        files.insert_owned_unknown("unidentified.py".into());
         assert!(files.script(1, "more source").is_err());
         assert!(files.close().is_err());
         assert!(unknown.exists());

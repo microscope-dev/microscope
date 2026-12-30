@@ -22,6 +22,8 @@ pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::X86_
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub const HOST_TARGET: crate::TargetDescription = crate::TargetDescription::AARCH64_MACOS;
 
+#[cfg(unix)]
+pub(crate) mod agent_files;
 pub mod bpf;
 mod executable;
 mod jit;
