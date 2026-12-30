@@ -2,6 +2,7 @@
 //! for local capture files, upload posts, and WAL batches.
 
 pub mod codec;
+pub(crate) mod columnar;
 pub mod tables;
 pub mod telemetry;
 #[cfg(test)]

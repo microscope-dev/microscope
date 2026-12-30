@@ -292,11 +292,16 @@ pub fn relative_decode_u64(encoded: &[u64], base: &[u64]) -> Result<Vec<u64>, Ob
 
 #[must_use]
 pub fn encode_dict_u64(values: &[u64]) -> Vec<u8> {
+    encode_dict_u64_iter(values.iter().copied())
+}
+
+#[must_use]
+pub fn encode_dict_u64_iter(values: impl ExactSizeIterator<Item = u64>) -> Vec<u8> {
     let mut dict: Vec<u64> = Vec::new();
     let mut lookup: HashMap<u64, u64> = HashMap::default();
     let mut indices = Vec::with_capacity(values.len());
 
-    for &value in values {
+    for value in values {
         let index = *lookup.entry(value).or_insert_with(|| {
             let idx = dict.len() as u64;
             dict.push(value);

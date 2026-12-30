@@ -32,8 +32,8 @@ use crate::syscalls::specs;
 use crate::syscalls::{Abi, SyscallId};
 
 use super::codec::{
-    Coding, NO_KEY_COLUMN, PageReader, SectionWriter, WHOLE_SECTION_GROUP, delta_encode_i64,
-    encode_dict_u64, encode_varints, relative_encode_i64, relative_encode_u64, zigzag_encode,
+    Coding, NO_KEY_COLUMN, PageReader, SectionWriter, WHOLE_SECTION_GROUP, encode_dict_u64_iter,
+    encode_varints, encode_varints_delta_i64_iter, encode_varints_iter, zigzag_encode,
 };
 use super::{EncodedSection, MAX_TOTAL_ROWS, ObjectError, SectionKind, TimeUnit};
 
@@ -118,12 +118,7 @@ pub fn verify_chunk_decode_budget(
     upper = upper
         .saturating_add(capture.strings.len().saturating_mul(3))
         .saturating_add(capture.syscall_blobs.len().saturating_mul(3));
-    for (rows, row_bytes, extra_cols) in [
-        (capture.settings.len(), SettingsTable::ROW_BYTES, 10),
-        (capture.modules.len(), ModulesTable::ROW_BYTES, 10),
-        (capture.processes.len(), ProcessesTable::ROW_BYTES, 10),
-        (capture.threads.len(), ThreadsTable::ROW_BYTES, 10),
-        (capture.mappings.len(), MappingsTable::ROW_BYTES, 12),
+    for (rows, row_bytes, extra_cols) in soa_codec_budget_entries(capture).into_iter().chain([
         (capture.frames.len(), FramesTable::ROW_BYTES, 10),
         (capture.stacks.len(), StacksTable::ROW_BYTES, 10),
         (
@@ -133,8 +128,6 @@ pub fn verify_chunk_decode_budget(
         ),
         (capture.samples.len(), SamplesTable::ROW_BYTES, 10),
         (capture.frame_symbols.len(), RangesTable::ROW_BYTES, 10),
-        (capture.lines.len(), LinesTable::ROW_BYTES, 10),
-        (capture.functions.len(), FunctionsTable::ROW_BYTES, 10),
         (capture.accounting.len(), AccountingTable::ROW_BYTES, 10),
         (
             capture.off_cpu_ranges.len(),
@@ -142,20 +135,7 @@ pub fn verify_chunk_decode_budget(
             10,
         ),
         (capture.off_cpu.len(), OffCpuTable::ROW_BYTES, 10),
-        (capture.sites.len(), SitesTable::ROW_BYTES, 10),
-        (capture.zones.len(), ZonesTable::ROW_BYTES, 10),
-        (capture.zone_ranges.len(), ZoneRangesTable::ROW_BYTES, 10),
-        (capture.plots.len(), PlotsTable::ROW_BYTES, 10),
-        (capture.markers.len(), MarkersTable::ROW_BYTES, 10),
-        (capture.tasks.len(), TasksTable::ROW_BYTES, 12),
-        (capture.task_waits.len(), TaskWaitsTable::ROW_BYTES, 10),
-        (capture.gaps.len(), GapsTable::ROW_BYTES, 10),
         (capture.syscalls.len(), SyscallsTable::ROW_BYTES, 28),
-        (
-            capture.syscall_notes.len(),
-            SyscallNotesTable::ROW_BYTES,
-            16,
-        ),
         (
             capture.syscall_stats.len(),
             SyscallStatsTable::ROW_BYTES,
@@ -173,7 +153,7 @@ pub fn verify_chunk_decode_budget(
             size_of::<SanitizerCountRow>(),
             6,
         ),
-    ] {
+    ]) {
         upper = add_table(upper, rows, row_bytes, extra_cols);
     }
     for row in &data.chunks {
@@ -563,29 +543,40 @@ impl TableWriter {
     }
 
     pub(super) fn u32_delta(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
-        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
-        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+        self.writer.add_u64_iter_smart(
+            WHOLE_SECTION_GROUP,
+            col,
+            vals.iter().map(|&v| u64::from(v)),
+            true,
+        )
     }
 
     pub(super) fn u32_plain(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
-        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
-        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+        self.writer.add_u64_iter_smart(
+            WHOLE_SECTION_GROUP,
+            col,
+            vals.iter().map(|&v| u64::from(v)),
+            false,
+        )
     }
 
     pub(super) fn u32_dict(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
-        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
         self.writer.add_column_owned(
             WHOLE_SECTION_GROUP,
             col,
             Coding::DictVarint,
             NO_KEY_COLUMN,
-            encode_dict_u64(&widened),
+            encode_dict_u64_iter(vals.iter().map(|&v| u64::from(v))),
         )
     }
 
     pub(super) fn u8_plain(&mut self, col: u8, vals: &[u8]) -> Result<(), ObjectError> {
-        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
-        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+        self.writer.add_u64_iter_smart(
+            WHOLE_SECTION_GROUP,
+            col,
+            vals.iter().map(|&v| u64::from(v)),
+            false,
+        )
     }
 
     pub(super) fn u64_delta(&mut self, col: u8, vals: &[u64]) -> Result<(), ObjectError> {
@@ -603,19 +594,28 @@ impl TableWriter {
         vals: &[u64],
         anchors: &[u64],
     ) -> Result<(), ObjectError> {
-        add_u64_col(
-            &mut self.writer,
+        debug_assert_eq!(vals.len(), anchors.len());
+        let encoded = encode_varints_iter(
+            vals.iter()
+                .zip(anchors)
+                .map(|(&v, &a)| zigzag_encode(v.wrapping_sub(a).cast_signed())),
+        );
+        self.writer.add_column_owned(
             WHOLE_SECTION_GROUP,
             col,
             Coding::VarintRelative,
             key_col,
-            &relative_encode_u64(vals, anchors),
+            encoded,
         )
     }
 
     pub(super) fn i64_zigzag_plain(&mut self, col: u8, vals: &[i64]) -> Result<(), ObjectError> {
-        let encoded: Vec<u64> = vals.iter().map(|&v| zigzag_encode(v)).collect();
-        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &encoded)
+        self.writer.add_u64_iter_smart(
+            WHOLE_SECTION_GROUP,
+            col,
+            vals.iter().map(|&v| zigzag_encode(v)),
+            false,
+        )
     }
 
     pub(super) fn stack_delta(
@@ -624,11 +624,14 @@ impl TableWriter {
         stacks: &[u32],
         old_to_dfs: Option<&[u32]>,
     ) -> Result<(), ObjectError> {
-        let remapped: Vec<u64> = stacks
-            .iter()
-            .map(|&s| u64::from(remap_stack(s, old_to_dfs)))
-            .collect();
-        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &remapped)
+        self.writer.add_u64_iter_smart(
+            WHOLE_SECTION_GROUP,
+            col,
+            stacks
+                .iter()
+                .map(|&s| u64::from(remap_stack(s, old_to_dfs))),
+            true,
+        )
     }
 
     pub(super) fn time_delta<'a>(
@@ -641,13 +644,13 @@ impl TableWriter {
         } else {
             Cow::Owned(times.iter().map(|&t| self.time_unit.to_units(t)).collect())
         };
-        add_u64_col(
-            &mut self.writer,
+        let encoded = encode_varints_delta_i64_iter(units.iter().copied(), self.base);
+        self.writer.add_column_owned(
             WHOLE_SECTION_GROUP,
             col,
             Coding::VarintDelta,
             NO_KEY_COLUMN,
-            &delta_encode_i64(&units, self.base),
+            encoded,
         )?;
         Ok(units)
     }
@@ -659,18 +662,17 @@ impl TableWriter {
         ends: &[i64],
         anchor_units: &[i64],
     ) -> Result<(), ObjectError> {
-        let end_units: Cow<'_, [i64]> = if self.time_unit == TimeUnit::Ns {
-            Cow::Borrowed(ends)
-        } else {
-            Cow::Owned(ends.iter().map(|&t| self.time_unit.to_units(t)).collect())
-        };
-        add_u64_col(
-            &mut self.writer,
+        debug_assert_eq!(ends.len(), anchor_units.len());
+        let encoded = encode_varints_iter(ends.iter().zip(anchor_units).map(|(&e, &a)| {
+            let eu = self.time_unit.to_units(e);
+            zigzag_encode(eu.wrapping_sub(a))
+        }));
+        self.writer.add_column_owned(
             WHOLE_SECTION_GROUP,
             col,
             Coding::VarintRelative,
             key_col,
-            &relative_encode_i64(&end_units, anchor_units),
+            encoded,
         )
     }
 
@@ -784,39 +786,8 @@ fn read_time_col(
     col: u8,
     count: usize,
 ) -> Result<Vec<i64>, ObjectError> {
-    if let Some(budget) = page.budget() {
-        budget.take(count.saturating_mul(size_of::<i64>()))?;
-    }
-    let mut cursor = page.column(group, col)?.cursor(count, false)?;
-    let mut out = Vec::with_capacity(count);
-    let mut prev = base_time;
-    match time_unit {
-        TimeUnit::Ns => {
-            for _ in 0..count {
-                let raw = cursor.next_u64()?;
-                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
-                out.push(value);
-                prev = value;
-            }
-        }
-        TimeUnit::Us => {
-            for _ in 0..count {
-                let raw = cursor.next_u64()?;
-                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
-                out.push(value.saturating_mul(1_000));
-                prev = value;
-            }
-        }
-        TimeUnit::Ms => {
-            for _ in 0..count {
-                let raw = cursor.next_u64()?;
-                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
-                out.push(value.saturating_mul(1_000_000));
-                prev = value;
-            }
-        }
-    }
-    cursor.finish()?;
+    let mut out = read_time_units_col(page, base_time, group, col, count)?;
+    units_to_nanos_in_place(&mut out, time_unit);
     Ok(out)
 }
 
@@ -856,33 +827,10 @@ fn read_relative_time_col(
     }
     let mut cursor = page.column(group, col)?.cursor(count, false)?;
     let mut out = Vec::with_capacity(count);
-    match time_unit {
-        TimeUnit::Ns => {
-            for &anchor in anchors_units {
-                let raw = cursor.next_u64()?;
-                out.push(anchor.wrapping_add(super::codec::zigzag_decode(raw)));
-            }
-        }
-        TimeUnit::Us => {
-            for &anchor in anchors_units {
-                let raw = cursor.next_u64()?;
-                out.push(
-                    anchor
-                        .wrapping_add(super::codec::zigzag_decode(raw))
-                        .saturating_mul(1_000),
-                );
-            }
-        }
-        TimeUnit::Ms => {
-            for &anchor in anchors_units {
-                let raw = cursor.next_u64()?;
-                out.push(
-                    anchor
-                        .wrapping_add(super::codec::zigzag_decode(raw))
-                        .saturating_mul(1_000_000),
-                );
-            }
-        }
+    for &anchor in anchors_units {
+        let raw = cursor.next_u64()?;
+        let val = anchor.wrapping_add(super::codec::zigzag_decode(raw));
+        out.push(time_unit.to_nanos(val));
     }
     cursor.finish()?;
     Ok(out)
@@ -980,5 +928,231 @@ pub(super) fn remap_stack(old_id: u32, old_to_dfs: Option<&[u32]>) -> u32 {
         map.get(old_id as usize).copied().unwrap_or(NONE)
     } else {
         old_id
+    }
+}
+
+super::columnar::define_columnar_codec! {
+    soa
+    settings_codec {
+        section: SectionKind::Settings,
+        table: SettingsTable,
+        field: settings,
+        budget_extra: 10,
+        columns: [
+            0 => key: str_delta,
+            1 => value: str_delta,
+        ]
+    }
+    modules_codec {
+        section: SectionKind::Modules,
+        table: ModulesTable,
+        field: modules,
+        budget_extra: 10,
+        columns: [
+            0 => path: str_delta,
+            1 => build_id: str_delta,
+            2 => digest: fixed_bytes_16,
+            3 => size: u64_plain,
+        ]
+    }
+    processes_codec {
+        section: SectionKind::Processes,
+        table: ProcessesTable,
+        field: processes,
+        timed: start,
+        budget_extra: 10,
+        columns: [
+            0 => pid: u32_delta,
+            1 => name: str_delta,
+            2 => start: time_anchor,
+            3 => end: time_rel(2, start),
+        ]
+    }
+    threads_codec {
+        section: SectionKind::Threads,
+        table: ThreadsTable,
+        field: threads,
+        timed: start,
+        budget_extra: 10,
+        columns: [
+            0 => process: u32_delta,
+            1 => tid: u32_delta,
+            2 => name: str_delta,
+            3 => start: time_anchor,
+            4 => end: time_rel(3, start),
+        ]
+    }
+    mappings_codec {
+        section: SectionKind::Mappings,
+        table: MappingsTable,
+        field: mappings,
+        timed: time,
+        budget_extra: 12,
+        columns: [
+            0 => process: u32_delta,
+            1 => module: u32_delta,
+            2 => start: u64_delta,
+            3 => end: u64_rel(2, start),
+            4 => file_offset: u64_plain,
+            5 => bias: u64_delta,
+            6 => time: time_delta,
+        ]
+    }
+    lines_codec {
+        section: SectionKind::Lines,
+        table: LinesTable,
+        field: lines,
+        budget_extra: 10,
+        columns: [
+            0 => function: u32_delta,
+            1 => file: str_delta,
+            2 => number: u32_delta,
+            3 => column: u32_plain,
+        ]
+    }
+    functions_codec {
+        section: SectionKind::Functions,
+        table: FunctionsTable,
+        field: functions,
+        budget_extra: 10,
+        columns: [
+            0 => name: str_delta,
+            1 => module: u32_delta,
+            2 => file: str_delta,
+            3 => line: u32_plain,
+            4 => role: u8_plain,
+        ]
+    }
+    sites_codec {
+        section: SectionKind::Sites,
+        table: SitesTable,
+        field: sites,
+        budget_extra: 10,
+        columns: [
+            0 => name: str_delta,
+            1 => file: str_delta,
+            2 => line: u32_plain,
+            3 => module: u32_delta,
+            4 => kind: u8_plain,
+        ]
+    }
+    zones_codec {
+        section: SectionKind::Zones,
+        table: ZonesTable,
+        field: zones,
+        timed: start,
+        budget_extra: 10,
+        columns: [
+            0 => start: time_anchor,
+            1 => end: time_rel(0, start),
+            2 => site: u32_dict,
+            3 => flags: u32_plain,
+            4 => value: str_delta,
+        ]
+    }
+    zone_ranges_codec {
+        section: SectionKind::ZoneRanges,
+        table: ZoneRangesTable,
+        field: zone_ranges,
+        budget_extra: 10,
+        columns: [
+            0 => thread: u32_delta,
+            1 => depth: u32_plain,
+            2 => count: u32_plain,
+        ],
+        derived: [
+            start: prefix_sum(count),
+        ]
+    }
+    plots_codec {
+        section: SectionKind::Plots,
+        table: PlotsTable,
+        field: plots,
+        timed: time,
+        budget_extra: 10,
+        columns: [
+            0 => time: time_delta,
+            1 => value: u64_delta,
+            2 => site: u32_dict,
+            3 => thread: u32_delta,
+        ]
+    }
+    markers_codec {
+        section: SectionKind::Markers,
+        table: MarkersTable,
+        field: markers,
+        timed: time,
+        budget_extra: 10,
+        columns: [
+            0 => time: time_delta,
+            1 => thread: u32_delta,
+            2 => site: u32_dict,
+            3 => text: str_delta,
+            4 => kind: u8_plain,
+        ]
+    }
+    tasks_codec {
+        section: SectionKind::Tasks,
+        table: TasksTable,
+        field: tasks,
+        timed: first_seen,
+        budget_extra: 12,
+        columns: [
+            0 => runtime: str_delta,
+            1 => number: u64_delta,
+            2 => root: u32_delta,
+            3 => labels: str_delta,
+            4 => first_seen: time_anchor,
+            5 => last_seen: time_rel(4, first_seen),
+        ]
+    }
+    task_waits_codec {
+        section: SectionKind::TaskWaits,
+        table: TaskWaitsTable,
+        field: task_waits,
+        timed: time,
+        budget_extra: 10,
+        columns: [
+            0 => time: time_delta,
+            1 => weight: u64_plain,
+            2 => task: u32_delta,
+            3 => stack: stack_delta,
+            4 => state: str_delta,
+        ]
+    }
+    gaps_codec {
+        section: SectionKind::Gaps,
+        table: GapsTable,
+        field: gaps,
+        timed: start,
+        budget_extra: 10,
+        columns: [
+            0 => start: time_anchor,
+            1 => end: time_rel(0, start),
+            2 => reason: u8_plain,
+        ]
+    }
+    syscall_notes_codec {
+        section: SectionKind::SyscallNotes,
+        table: SyscallNotesTable,
+        field: syscall_notes,
+        timed: time,
+        budget_extra: 16,
+        columns: [
+            0 => time: time_delta,
+            1 => value: i64_zigzag_plain,
+            2 => extra: u64_plain,
+            3 => thread: u32_delta,
+            4 => process: u32_delta,
+            5 => text: str_delta,
+            6 => stack: stack_delta,
+            7 => blob_len: u32_plain,
+            8 => calls: u32_delta,
+            9 => kind: u8_plain,
+            10 => flags: u8_plain,
+        ],
+        derived: [
+            blob: fill_none,
+        ]
     }
 }

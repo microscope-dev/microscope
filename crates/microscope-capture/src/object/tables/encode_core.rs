@@ -1,8 +1,6 @@
 //! Columnar `USCOPEOB v2` table encoders operating directly on native `SoA`
 //! [`Capture`] columns.
 
-use zerocopy::IntoBytes as _;
-
 use super::super::codec::{
     Coding, NO_KEY_COLUMN, SectionWriter, WHOLE_SECTION_GROUP, delta_encode_i64, encode_bp_tree,
     forest_to_dfs, relative_encode_i64, zigzag_encode,
@@ -44,12 +42,12 @@ impl<'a> SharedStringIndex<'a> {
     }
 }
 
-struct EncodeCtx<'a> {
-    str_map: &'a StringEncodeMap,
-    old_to_dfs: Option<&'a [u32]>,
-    time_unit: TimeUnit,
-    zstd_level: i32,
-    key: u64,
+pub(super) struct EncodeCtx<'a> {
+    pub(super) str_map: &'a StringEncodeMap,
+    pub(super) old_to_dfs: Option<&'a [u32]>,
+    pub(super) time_unit: TimeUnit,
+    pub(super) zstd_level: i32,
+    pub(super) key: u64,
 }
 
 impl EncodeCtx<'_> {
@@ -57,11 +55,15 @@ impl EncodeCtx<'_> {
         times.first().map_or(0, |&t| self.time_unit.to_units(t))
     }
 
-    fn writer(&self, kind: SectionKind, rows: usize) -> Result<TableWriter, ObjectError> {
+    pub(super) fn writer(
+        &self,
+        kind: SectionKind,
+        rows: usize,
+    ) -> Result<TableWriter, ObjectError> {
         TableWriter::new(kind, rows, TimeUnit::Ns, 0, self.zstd_level)
     }
 
-    fn timed_writer(
+    pub(super) fn timed_writer(
         &self,
         kind: SectionKind,
         rows: usize,
@@ -220,11 +222,11 @@ pub fn encode_tables(
         sections.push(w.finish(key)?);
     }
 
-    encode_settings(capture, &ctx, &mut sections)?;
-    encode_modules(capture, &ctx, &mut sections)?;
-    encode_processes(capture, &ctx, &mut sections)?;
-    encode_threads(capture, &ctx, &mut sections)?;
-    encode_mappings(capture, &ctx, &mut sections)?;
+    super::settings_codec::encode(capture, &ctx, &mut sections)?;
+    super::modules_codec::encode(capture, &ctx, &mut sections)?;
+    super::processes_codec::encode(capture, &ctx, &mut sections)?;
+    super::threads_codec::encode(capture, &ctx, &mut sections)?;
+    super::mappings_codec::encode(capture, &ctx, &mut sections)?;
     encode_frames(capture, &ctx, &mut sections)?;
     encode_stacks(capture, &dfs_parents, &dfs_to_old, &ctx, &mut sections)?;
 
@@ -247,8 +249,8 @@ pub fn encode_tables(
     }
 
     encode_frame_symbols(capture, &ctx, &mut sections)?;
-    encode_lines(capture, &ctx, &mut sections)?;
-    encode_functions(capture, &ctx, &mut sections)?;
+    super::lines_codec::encode(capture, &ctx, &mut sections)?;
+    super::functions_codec::encode(capture, &ctx, &mut sections)?;
     encode_accounting(capture, &ctx, false, &mut sections)?;
 
     if !capture.off_cpu.is_empty() {
@@ -287,9 +289,9 @@ fn encode_per_chunk_core_tables(
     accounting_delta_kinds: bool,
     sections: &mut Vec<EncodedSection>,
 ) -> Result<(), ObjectError> {
-    encode_settings(capture, ctx, sections)?;
-    encode_threads(capture, ctx, sections)?;
-    encode_mappings(capture, ctx, sections)?;
+    super::settings_codec::encode(capture, ctx, sections)?;
+    super::threads_codec::encode(capture, ctx, sections)?;
+    super::mappings_codec::encode(capture, ctx, sections)?;
     if !capture.samples.is_empty() {
         sections.push(encode_samples(
             capture,
@@ -324,105 +326,6 @@ fn encode_per_chunk_core_tables(
             ctx.key,
         )?);
     }
-    Ok(())
-}
-
-fn encode_settings(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.settings.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.writer(SectionKind::Settings, capture.settings.len())?;
-    w.str_delta(0, &capture.settings.key, ctx.str_map)?;
-    w.str_delta(1, &capture.settings.value, ctx.str_map)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
-fn encode_modules(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.modules.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.writer(SectionKind::Modules, capture.modules.len())?;
-    w.str_delta(0, &capture.modules.path, ctx.str_map)?;
-    w.str_delta(1, &capture.modules.build_id, ctx.str_map)?;
-    w.bytes_col(2, capture.modules.digest.as_slice().as_bytes())?;
-    w.u64_plain(3, &capture.modules.size)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
-fn encode_processes(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.processes.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.timed_writer(
-        SectionKind::Processes,
-        capture.processes.len(),
-        &capture.processes.start,
-    )?;
-    w.u32_delta(0, &capture.processes.pid)?;
-    w.str_delta(1, &capture.processes.name, ctx.str_map)?;
-    let starts = w.time_delta(2, &capture.processes.start)?;
-    w.time_rel(3, 2, &capture.processes.end, &starts)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
-fn encode_threads(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.threads.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.timed_writer(
-        SectionKind::Threads,
-        capture.threads.len(),
-        &capture.threads.start,
-    )?;
-    w.u32_delta(0, &capture.threads.process)?;
-    w.u32_delta(1, &capture.threads.tid)?;
-    w.str_delta(2, &capture.threads.name, ctx.str_map)?;
-    let starts = w.time_delta(3, &capture.threads.start)?;
-    w.time_rel(4, 3, &capture.threads.end, &starts)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
-fn encode_mappings(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.mappings.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.timed_writer(
-        SectionKind::Mappings,
-        capture.mappings.len(),
-        &capture.mappings.time,
-    )?;
-    w.u32_delta(0, &capture.mappings.process)?;
-    w.u32_delta(1, &capture.mappings.module)?;
-    w.u64_delta(2, &capture.mappings.start)?;
-    w.u64_rel(3, 2, &capture.mappings.end, &capture.mappings.start)?;
-    w.u64_plain(4, &capture.mappings.file_offset)?;
-    w.u64_delta(5, &capture.mappings.bias)?;
-    let _ = w.time_delta(6, &capture.mappings.time)?;
-    sections.push(w.finish(ctx.key)?);
     Ok(())
 }
 
@@ -510,41 +413,6 @@ fn encode_frame_symbols(
     Ok(())
 }
 
-fn encode_lines(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.lines.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.writer(SectionKind::Lines, capture.lines.len())?;
-    w.u32_delta(0, &capture.lines.function)?;
-    w.str_delta(1, &capture.lines.file, ctx.str_map)?;
-    w.u32_delta(2, &capture.lines.number)?;
-    w.u32_plain(3, &capture.lines.column)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
-fn encode_functions(
-    capture: &Capture,
-    ctx: &EncodeCtx<'_>,
-    sections: &mut Vec<EncodedSection>,
-) -> Result<(), ObjectError> {
-    if capture.functions.is_empty() {
-        return Ok(());
-    }
-    let mut w = ctx.writer(SectionKind::Functions, capture.functions.len())?;
-    w.str_delta(0, &capture.functions.name, ctx.str_map)?;
-    w.u32_delta(1, &capture.functions.module)?;
-    w.str_delta(2, &capture.functions.file, ctx.str_map)?;
-    w.u32_plain(3, &capture.functions.line)?;
-    w.u8_plain(4, &capture.functions.role)?;
-    sections.push(w.finish(ctx.key)?);
-    Ok(())
-}
-
 fn encode_accounting(
     capture: &Capture,
     ctx: &EncodeCtx<'_>,
@@ -571,99 +439,16 @@ fn encode_event_tables(
     include_sites: bool,
     sections: &mut Vec<EncodedSection>,
 ) -> Result<(), ObjectError> {
-    if include_sites && !capture.sites.is_empty() {
-        let mut w = ctx.writer(SectionKind::Sites, capture.sites.len())?;
-        w.str_delta(0, &capture.sites.name, ctx.str_map)?;
-        w.str_delta(1, &capture.sites.file, ctx.str_map)?;
-        w.u32_plain(2, &capture.sites.line)?;
-        w.u32_delta(3, &capture.sites.module)?;
-        w.u8_plain(4, &capture.sites.kind)?;
-        sections.push(w.finish(ctx.key)?);
+    if include_sites {
+        super::sites_codec::encode(capture, ctx, sections)?;
     }
-
-    if !capture.zones.is_empty() {
-        let mut w = ctx.timed_writer(
-            SectionKind::Zones,
-            capture.zones.len(),
-            &capture.zones.start,
-        )?;
-        let starts = w.time_delta(0, &capture.zones.start)?;
-        w.time_rel(1, 0, &capture.zones.end, &starts)?;
-        w.u32_dict(2, &capture.zones.site)?;
-        w.u32_plain(3, &capture.zones.flags)?;
-        w.str_delta(4, &capture.zones.value, ctx.str_map)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.zone_ranges.is_empty() {
-        let mut w = ctx.writer(SectionKind::ZoneRanges, capture.zone_ranges.len())?;
-        w.u32_delta(0, &capture.zone_ranges.thread)?;
-        w.u32_plain(1, &capture.zone_ranges.depth)?;
-        w.u32_plain(2, &capture.zone_ranges.count)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.plots.is_empty() {
-        let mut w =
-            ctx.timed_writer(SectionKind::Plots, capture.plots.len(), &capture.plots.time)?;
-        let _ = w.time_delta(0, &capture.plots.time)?;
-        w.u64_delta(1, &capture.plots.value)?;
-        w.u32_dict(2, &capture.plots.site)?;
-        w.u32_delta(3, &capture.plots.thread)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.markers.is_empty() {
-        let mut w = ctx.timed_writer(
-            SectionKind::Markers,
-            capture.markers.len(),
-            &capture.markers.time,
-        )?;
-        let _ = w.time_delta(0, &capture.markers.time)?;
-        w.u32_delta(1, &capture.markers.thread)?;
-        w.u32_dict(2, &capture.markers.site)?;
-        w.str_delta(3, &capture.markers.text, ctx.str_map)?;
-        w.u8_plain(4, &capture.markers.kind)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.tasks.is_empty() {
-        let mut w = ctx.timed_writer(
-            SectionKind::Tasks,
-            capture.tasks.len(),
-            &capture.tasks.first_seen,
-        )?;
-        w.str_delta(0, &capture.tasks.runtime, ctx.str_map)?;
-        w.u64_delta(1, &capture.tasks.number)?;
-        w.u32_delta(2, &capture.tasks.root)?;
-        w.str_delta(3, &capture.tasks.labels, ctx.str_map)?;
-        let first = w.time_delta(4, &capture.tasks.first_seen)?;
-        w.time_rel(5, 4, &capture.tasks.last_seen, &first)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.task_waits.is_empty() {
-        let mut w = ctx.timed_writer(
-            SectionKind::TaskWaits,
-            capture.task_waits.len(),
-            &capture.task_waits.time,
-        )?;
-        let _ = w.time_delta(0, &capture.task_waits.time)?;
-        w.u64_plain(1, &capture.task_waits.weight)?;
-        w.u32_delta(2, &capture.task_waits.task)?;
-        w.stack_delta(3, &capture.task_waits.stack, ctx.old_to_dfs)?;
-        w.str_delta(4, &capture.task_waits.state, ctx.str_map)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
-    if !capture.gaps.is_empty() {
-        let mut w = ctx.timed_writer(SectionKind::Gaps, capture.gaps.len(), &capture.gaps.start)?;
-        let starts = w.time_delta(0, &capture.gaps.start)?;
-        w.time_rel(1, 0, &capture.gaps.end, &starts)?;
-        w.u8_plain(2, &capture.gaps.reason)?;
-        sections.push(w.finish(ctx.key)?);
-    }
-
+    super::zones_codec::encode(capture, ctx, sections)?;
+    super::zone_ranges_codec::encode(capture, ctx, sections)?;
+    super::plots_codec::encode(capture, ctx, sections)?;
+    super::markers_codec::encode(capture, ctx, sections)?;
+    super::tasks_codec::encode(capture, ctx, sections)?;
+    super::task_waits_codec::encode(capture, ctx, sections)?;
+    super::gaps_codec::encode(capture, ctx, sections)?;
     encode_syscall_event_tables(capture, ctx, sections)
 }
 
@@ -686,25 +471,7 @@ fn encode_syscall_event_tables(
         sections.push(encode_syscall_blobs(capture, ctx.zstd_level, ctx.key)?);
     }
 
-    if !capture.syscall_notes.is_empty() {
-        let mut w = ctx.timed_writer(
-            SectionKind::SyscallNotes,
-            capture.syscall_notes.len(),
-            &capture.syscall_notes.time,
-        )?;
-        let _ = w.time_delta(0, &capture.syscall_notes.time)?;
-        w.i64_zigzag_plain(1, &capture.syscall_notes.value)?;
-        w.u64_plain(2, &capture.syscall_notes.extra)?;
-        w.u32_delta(3, &capture.syscall_notes.thread)?;
-        w.u32_delta(4, &capture.syscall_notes.process)?;
-        w.str_delta(5, &capture.syscall_notes.text, ctx.str_map)?;
-        w.stack_delta(6, &capture.syscall_notes.stack, ctx.old_to_dfs)?;
-        w.u32_plain(7, &capture.syscall_notes.blob_len)?;
-        w.u32_delta(8, &capture.syscall_notes.calls)?;
-        w.u8_plain(9, &capture.syscall_notes.kind)?;
-        w.u8_plain(10, &capture.syscall_notes.flags)?;
-        sections.push(w.finish(ctx.key)?);
-    }
+    super::syscall_notes_codec::encode(capture, ctx, sections)?;
 
     if !capture.syscall_stats.is_empty() || !capture.syscall_errnos.is_empty() {
         let (stats_sec, errnos_sec) =

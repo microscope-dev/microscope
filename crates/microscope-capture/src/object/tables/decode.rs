@@ -5,23 +5,21 @@ use std::collections::BTreeMap;
 
 use super::super::codec::{
     Coding, DecodeBudget, SectionReader, WHOLE_SECTION_GROUP, decode_bp_tree_budgeted,
-    relative_decode_u64, zigzag_decode,
+    zigzag_decode,
 };
 use super::super::{MAX_DECOMPRESSED_OBJECT_BYTES, ObjectError, RawSection, SectionKind, TimeUnit};
 use super::decode_syscalls::{decode_syscall_blobs, decode_syscall_stats, decode_syscalls};
 use super::{
     ChunkData, ChunkRow, DimensionRow, SanitizerCountRow, StringDecodeMap, TABLE_VERSION,
-    prefix_sum_u32, read_delta_u64_col, read_relative_time_col, read_string_col, read_time_col,
-    read_time_units_col, read_u8_col, read_u32_col, read_u64_col, units_to_nanos_in_place,
+    prefix_sum_u32, read_delta_u64_col, read_relative_time_col, read_string_col,
+    read_time_units_col, read_u8_col, read_u32_col,
 };
 use crate::capture::Capture;
 use crate::capture::records::{
-    AccountingTable, FrameKind, FramesTable, FramesView, FunctionsTable, FunctionsView, GapsTable,
-    LinesTable, LinesView, MappingsTable, MarkersTable, ModulesTable, ModulesView, NONE,
-    OffCpuTable, PlotsTable, ProcessesTable, ProcessesView, RangesTable, RangesView, SamplesTable,
-    SettingsTable, SitesTable, SitesView, StacksTable, StacksView, SyscallErrnosTable,
-    SyscallNotesTable, TaskWaitsTable, TasksTable, ThreadRangesTable, ThreadsTable,
-    ZoneRangesTable, ZonesTable,
+    AccountingTable, FrameKind, FramesTable, FramesView, FunctionsTable, FunctionsView, LinesTable,
+    LinesView, ModulesTable, ModulesView, NONE, OffCpuTable, ProcessesTable, ProcessesView,
+    RangesTable, RangesView, SamplesTable, SitesTable, SitesView, StacksTable, StacksView,
+    SyscallErrnosTable, ThreadRangesTable,
 };
 use crate::image::{StrId, Strings};
 
@@ -632,107 +630,13 @@ fn decode_process_and_module_tables(
     budget: &DecodeBudget,
     capture: &mut Capture,
 ) -> Result<(), ObjectError> {
-    if let Some(sec) = by_kind.get(&SectionKind::Settings) {
-        let r = open_table_section(sec.bytes, SectionKind::Settings, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.settings = SettingsTable {
-            key: read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?,
-            value: read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?,
-        };
+    super::settings_codec::decode(by_kind, str_map, budget, capture)?;
+    super::modules_codec::decode(by_kind, str_map, budget, capture)?;
+    if !has_shared {
+        super::processes_codec::decode(by_kind, str_map, budget, capture)?;
     }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Modules) {
-        let r = open_table_section(sec.bytes, SectionKind::Modules, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let path = read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?;
-        let build_id = read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?;
-        let digest_bytes = p.column(WHOLE_SECTION_GROUP, 2)?.data;
-        if digest_bytes.len() != n.saturating_mul(16) {
-            return Err(ObjectError::Layout(
-                "module digest column length mismatch".into(),
-            ));
-        }
-        charge_rows::<[u8; 16]>(&r, n)?;
-        let digest: Vec<[u8; 16]> = digest_bytes
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(|c| {
-                let mut arr = [0_u8; 16];
-                arr.copy_from_slice(c);
-                arr
-            })
-            .collect();
-        let size = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 3, n)?;
-        capture.modules = ModulesTable {
-            path,
-            build_id,
-            digest,
-            size,
-        };
-    }
-
-    if !has_shared && let Some(sec) = by_kind.get(&SectionKind::Processes) {
-        let r = open_table_section(sec.bytes, SectionKind::Processes, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let pid = read_u32_col(&p, WHOLE_SECTION_GROUP, 0, n)?;
-        let name = read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?;
-        let mut start = read_time_units_col(&p, r.base_time, WHOLE_SECTION_GROUP, 2, n)?;
-        let end = read_relative_time_col(&p, r.time_unit, WHOLE_SECTION_GROUP, 3, &start)?;
-        units_to_nanos_in_place(&mut start, r.time_unit);
-        capture.processes = ProcessesTable {
-            pid,
-            name,
-            start,
-            end,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Threads) {
-        let r = open_table_section(sec.bytes, SectionKind::Threads, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let process = read_u32_col(&p, WHOLE_SECTION_GROUP, 0, n)?;
-        let tid = read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
-        let name = read_string_col(&p, WHOLE_SECTION_GROUP, 2, n, str_map)?;
-        let mut start = read_time_units_col(&p, r.base_time, WHOLE_SECTION_GROUP, 3, n)?;
-        let end = read_relative_time_col(&p, r.time_unit, WHOLE_SECTION_GROUP, 4, &start)?;
-        units_to_nanos_in_place(&mut start, r.time_unit);
-        capture.threads = ThreadsTable {
-            process,
-            tid,
-            name,
-            start,
-            end,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Mappings) {
-        let r = open_table_section(sec.bytes, SectionKind::Mappings, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let process = read_u32_col(&p, WHOLE_SECTION_GROUP, 0, n)?;
-        let module = read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
-        let start = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 2, n)?;
-        let ends_raw = read_u64_col(&p, WHOLE_SECTION_GROUP, 3, n)?;
-        charge_rows::<u64>(&r, n)?;
-        let end = relative_decode_u64(&ends_raw, &start)?;
-        let file_offset = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 4, n)?;
-        let bias = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 5, n)?;
-        let time = read_time_col(&p, r.time_unit, r.base_time, WHOLE_SECTION_GROUP, 6, n)?;
-        capture.mappings = MappingsTable {
-            process,
-            module,
-            start,
-            end,
-            file_offset,
-            bias,
-            time,
-        };
-    }
+    super::threads_codec::decode(by_kind, str_map, budget, capture)?;
+    super::mappings_codec::decode(by_kind, str_map, budget, capture)?;
     Ok(())
 }
 
@@ -792,43 +696,9 @@ fn decode_symbol_tables(
         capture.frame_symbols = RangesTable { start, count };
     }
 
-    if let Some(sec) = by_kind.get(&SectionKind::Lines) {
-        let r = open_table_section(sec.bytes, SectionKind::Lines, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.lines = LinesTable {
-            function: read_u32_col(&p, WHOLE_SECTION_GROUP, 0, n)?,
-            file: read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?,
-            number: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            column: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Functions) {
-        let r = open_table_section(sec.bytes, SectionKind::Functions, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.functions = FunctionsTable {
-            name: read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?,
-            module: read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?,
-            file: read_string_col(&p, WHOLE_SECTION_GROUP, 2, n, str_map)?,
-            line: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-            role: read_u8_col(&p, WHOLE_SECTION_GROUP, 4, n)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Sites) {
-        let r = open_table_section(sec.bytes, SectionKind::Sites, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.sites = SitesTable {
-            name: read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?,
-            file: read_string_col(&p, WHOLE_SECTION_GROUP, 1, n, str_map)?,
-            line: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            module: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-            kind: read_u8_col(&p, WHOLE_SECTION_GROUP, 4, n)?,
-        };
-    }
+    super::lines_codec::decode(by_kind, str_map, budget, capture)?;
+    super::functions_codec::decode(by_kind, str_map, budget, capture)?;
+    super::sites_codec::decode(by_kind, str_map, budget, capture)?;
     Ok(())
 }
 
@@ -869,38 +739,8 @@ fn decode_sampling_and_zone_tables(
         capture.off_cpu = decode_off_cpu_section(sec.bytes, &capture.off_cpu_ranges, budget)?;
     }
 
-    if let Some(sec) = by_kind.get(&SectionKind::Zones) {
-        let r = open_table_section(sec.bytes, SectionKind::Zones, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let mut start = read_time_units_col(&p, r.base_time, WHOLE_SECTION_GROUP, 0, n)?;
-        let end = read_relative_time_col(&p, r.time_unit, WHOLE_SECTION_GROUP, 1, &start)?;
-        units_to_nanos_in_place(&mut start, r.time_unit);
-        capture.zones = ZonesTable {
-            start,
-            end,
-            site: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            flags: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-            value: read_string_col(&p, WHOLE_SECTION_GROUP, 4, n, str_map)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::ZoneRanges) {
-        let r = open_table_section(sec.bytes, SectionKind::ZoneRanges, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let thread = read_u32_col(&p, WHOLE_SECTION_GROUP, 0, n)?;
-        let depth = read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
-        let count = read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?;
-        charge_rows::<u32>(&r, n)?;
-        let start = prefix_sum_u32(&count);
-        capture.zone_ranges = ZoneRangesTable {
-            thread,
-            depth,
-            start,
-            count,
-        };
-    }
+    super::zones_codec::decode(by_kind, str_map, budget, capture)?;
+    super::zone_ranges_codec::decode(by_kind, str_map, budget, capture)?;
     Ok(())
 }
 
@@ -910,79 +750,11 @@ fn decode_telemetry_and_task_tables(
     budget: &DecodeBudget,
     capture: &mut Capture,
 ) -> Result<(), ObjectError> {
-    if let Some(sec) = by_kind.get(&SectionKind::Plots) {
-        let r = open_table_section(sec.bytes, SectionKind::Plots, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.plots = PlotsTable {
-            time: read_time_col(&p, r.time_unit, r.base_time, WHOLE_SECTION_GROUP, 0, n)?,
-            value: read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 1, n)?,
-            site: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            thread: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Markers) {
-        let r = open_table_section(sec.bytes, SectionKind::Markers, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.markers = MarkersTable {
-            time: read_time_col(&p, r.time_unit, r.base_time, WHOLE_SECTION_GROUP, 0, n)?,
-            thread: read_u32_col(&p, WHOLE_SECTION_GROUP, 1, n)?,
-            site: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            text: read_string_col(&p, WHOLE_SECTION_GROUP, 3, n, str_map)?,
-            kind: read_u8_col(&p, WHOLE_SECTION_GROUP, 4, n)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Tasks) {
-        let r = open_table_section(sec.bytes, SectionKind::Tasks, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let runtime = read_string_col(&p, WHOLE_SECTION_GROUP, 0, n, str_map)?;
-        let number = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
-        let root = read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?;
-        let labels = read_string_col(&p, WHOLE_SECTION_GROUP, 3, n, str_map)?;
-        let mut first_seen = read_time_units_col(&p, r.base_time, WHOLE_SECTION_GROUP, 4, n)?;
-        let last_seen =
-            read_relative_time_col(&p, r.time_unit, WHOLE_SECTION_GROUP, 5, &first_seen)?;
-        units_to_nanos_in_place(&mut first_seen, r.time_unit);
-        capture.tasks = TasksTable {
-            runtime,
-            number,
-            root,
-            labels,
-            first_seen,
-            last_seen,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::TaskWaits) {
-        let r = open_table_section(sec.bytes, SectionKind::TaskWaits, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        capture.task_waits = TaskWaitsTable {
-            time: read_time_col(&p, r.time_unit, r.base_time, WHOLE_SECTION_GROUP, 0, n)?,
-            weight: read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 1, n)?,
-            task: read_u32_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-            stack: read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?,
-            state: read_string_col(&p, WHOLE_SECTION_GROUP, 4, n, str_map)?,
-        };
-    }
-
-    if let Some(sec) = by_kind.get(&SectionKind::Gaps) {
-        let r = open_table_section(sec.bytes, SectionKind::Gaps, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let mut start = read_time_units_col(&p, r.base_time, WHOLE_SECTION_GROUP, 0, n)?;
-        let end = read_relative_time_col(&p, r.time_unit, WHOLE_SECTION_GROUP, 1, &start)?;
-        units_to_nanos_in_place(&mut start, r.time_unit);
-        capture.gaps = GapsTable {
-            start,
-            end,
-            reason: read_u8_col(&p, WHOLE_SECTION_GROUP, 2, n)?,
-        };
-    }
+    super::plots_codec::decode(by_kind, str_map, budget, capture)?;
+    super::markers_codec::decode(by_kind, str_map, budget, capture)?;
+    super::tasks_codec::decode(by_kind, str_map, budget, capture)?;
+    super::task_waits_codec::decode(by_kind, str_map, budget, capture)?;
+    super::gaps_codec::decode(by_kind, str_map, budget, capture)?;
     Ok(())
 }
 
@@ -996,38 +768,7 @@ fn decode_syscall_tables(
         capture.syscalls = decode_syscalls(sec.bytes, budget)?;
     }
 
-    if let Some(sec) = by_kind.get(&SectionKind::SyscallNotes) {
-        let r = open_table_section(sec.bytes, SectionKind::SyscallNotes, budget)?;
-        let n = r.rows as usize;
-        let p = r.read_single_page()?;
-        let time = read_time_col(&p, r.time_unit, r.base_time, WHOLE_SECTION_GROUP, 0, n)?;
-        let values = read_u64_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
-        let value: Vec<i64> = values.into_iter().map(zigzag_decode).collect();
-        let extra = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 2, n)?;
-        let thread = read_u32_col(&p, WHOLE_SECTION_GROUP, 3, n)?;
-        let process = read_u32_col(&p, WHOLE_SECTION_GROUP, 4, n)?;
-        let text = read_string_col(&p, WHOLE_SECTION_GROUP, 5, n, str_map)?;
-        let stack = read_u32_col(&p, WHOLE_SECTION_GROUP, 6, n)?;
-        let blob_len = read_u32_col(&p, WHOLE_SECTION_GROUP, 7, n)?;
-        let calls = read_u32_col(&p, WHOLE_SECTION_GROUP, 8, n)?;
-        let kind = read_u8_col(&p, WHOLE_SECTION_GROUP, 9, n)?;
-        let flags = read_u8_col(&p, WHOLE_SECTION_GROUP, 10, n)?;
-        charge_rows::<u32>(&r, n)?;
-        capture.syscall_notes = SyscallNotesTable {
-            time,
-            value,
-            extra,
-            thread,
-            process,
-            text,
-            stack,
-            blob: vec![NONE; n],
-            blob_len,
-            calls,
-            kind,
-            flags,
-        };
-    }
+    super::syscall_notes_codec::decode(by_kind, str_map, budget, capture)?;
 
     if let Some(sec) = by_kind.get(&SectionKind::SyscallBlobs) {
         decode_syscall_blobs(sec.bytes, capture, budget)?;
