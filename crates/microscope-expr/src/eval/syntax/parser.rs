@@ -51,104 +51,84 @@ pub const PREFIX: u8 = 13;
 
 pub const POSTFIX: u8 = 14;
 
-pub const fn binary_precedence(op: BinaryOp) -> u8 {
-    match op {
-        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => MULTIPLICATIVE,
-        BinaryOp::Add | BinaryOp::Sub => ADDITIVE,
-        BinaryOp::Shl | BinaryOp::Shr => SHIFT,
-        BinaryOp::BitAnd => BIT_AND,
-        BinaryOp::BitXor => BIT_XOR,
-        BinaryOp::BitOr => BIT_OR,
-        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            COMPARISON
+macro_rules! define_binary_ops {
+    ($( $op:ident => ($punct:ident, $prec:ident), )+) => {
+        pub const fn binary_precedence(op: BinaryOp) -> u8 {
+            match op {
+                $( BinaryOp::$op => $prec, )+
+            }
         }
-        BinaryOp::And => AND,
-        BinaryOp::Or => OR,
-    }
+
+        const fn binary_punct(op: BinaryOp) -> Punct {
+            match op {
+                $( BinaryOp::$op => Punct::$punct, )+
+            }
+        }
+
+        const fn binary_op(punct: Punct) -> Option<BinaryOp> {
+            Some(match punct {
+                $( Punct::$punct => BinaryOp::$op, )+
+                _ => return None,
+            })
+        }
+    };
+}
+
+define_binary_ops! {
+    Mul => (Star, MULTIPLICATIVE),
+    Div => (Slash, MULTIPLICATIVE),
+    Rem => (Percent, MULTIPLICATIVE),
+    Add => (Plus, ADDITIVE),
+    Sub => (Minus, ADDITIVE),
+    Shl => (Shl, SHIFT),
+    Shr => (Shr, SHIFT),
+    BitAnd => (Amp, BIT_AND),
+    BitXor => (Caret, BIT_XOR),
+    BitOr => (Pipe, BIT_OR),
+    Eq => (EqEq, COMPARISON),
+    Ne => (Ne, COMPARISON),
+    Lt => (Lt, COMPARISON),
+    Le => (Le, COMPARISON),
+    Gt => (Gt, COMPARISON),
+    Ge => (Ge, COMPARISON),
+    And => (AndAnd, AND),
+    Or => (OrOr, OR),
 }
 
 pub const fn binary_text(op: BinaryOp) -> &'static str {
     binary_punct(op).text()
 }
 
-const fn binary_punct(op: BinaryOp) -> Punct {
-    match op {
-        BinaryOp::Mul => Punct::Star,
-        BinaryOp::Div => Punct::Slash,
-        BinaryOp::Rem => Punct::Percent,
-        BinaryOp::Add => Punct::Plus,
-        BinaryOp::Sub => Punct::Minus,
-        BinaryOp::Shl => Punct::Shl,
-        BinaryOp::Shr => Punct::Shr,
-        BinaryOp::BitAnd => Punct::Amp,
-        BinaryOp::BitXor => Punct::Caret,
-        BinaryOp::BitOr => Punct::Pipe,
-        BinaryOp::Eq => Punct::EqEq,
-        BinaryOp::Ne => Punct::Ne,
-        BinaryOp::Lt => Punct::Lt,
-        BinaryOp::Le => Punct::Le,
-        BinaryOp::Gt => Punct::Gt,
-        BinaryOp::Ge => Punct::Ge,
-        BinaryOp::And => Punct::AndAnd,
-        BinaryOp::Or => Punct::OrOr,
-    }
+macro_rules! define_compound_ops {
+    ($( $punct:ident => $op:ident, )+) => {
+        const fn compound(punct: Punct) -> Option<BinaryOp> {
+            Some(match punct {
+                $( Punct::$punct => BinaryOp::$op, )+
+                _ => return None,
+            })
+        }
+
+        pub const fn assignment_text(op: Option<BinaryOp>) -> Option<&'static str> {
+            Some(match op {
+                None => Punct::Assign.text(),
+                $( Some(BinaryOp::$op) => Punct::$punct.text(), )+
+                Some(_) => return None,
+            })
+        }
+    };
 }
 
-const fn binary_op(punct: Punct) -> Option<BinaryOp> {
-    Some(match punct {
-        Punct::Star => BinaryOp::Mul,
-        Punct::Slash => BinaryOp::Div,
-        Punct::Percent => BinaryOp::Rem,
-        Punct::Plus => BinaryOp::Add,
-        Punct::Minus => BinaryOp::Sub,
-        Punct::Shl => BinaryOp::Shl,
-        Punct::Shr => BinaryOp::Shr,
-        Punct::Amp => BinaryOp::BitAnd,
-        Punct::Caret => BinaryOp::BitXor,
-        Punct::Pipe => BinaryOp::BitOr,
-        Punct::EqEq => BinaryOp::Eq,
-        Punct::Ne => BinaryOp::Ne,
-        Punct::Lt => BinaryOp::Lt,
-        Punct::Le => BinaryOp::Le,
-        Punct::Gt => BinaryOp::Gt,
-        Punct::Ge => BinaryOp::Ge,
-        Punct::AndAnd => BinaryOp::And,
-        Punct::OrOr => BinaryOp::Or,
-        _ => return None,
-    })
-}
-
-const fn compound(punct: Punct) -> Option<BinaryOp> {
-    Some(match punct {
-        Punct::PlusEq => BinaryOp::Add,
-        Punct::MinusEq => BinaryOp::Sub,
-        Punct::StarEq => BinaryOp::Mul,
-        Punct::SlashEq => BinaryOp::Div,
-        Punct::PercentEq => BinaryOp::Rem,
-        Punct::AmpEq => BinaryOp::BitAnd,
-        Punct::PipeEq => BinaryOp::BitOr,
-        Punct::CaretEq => BinaryOp::BitXor,
-        Punct::ShlEq => BinaryOp::Shl,
-        Punct::ShrEq => BinaryOp::Shr,
-        _ => return None,
-    })
-}
-
-pub const fn assignment_text(op: Option<BinaryOp>) -> Option<&'static str> {
-    Some(match op {
-        None => "=",
-        Some(BinaryOp::Add) => "+=",
-        Some(BinaryOp::Sub) => "-=",
-        Some(BinaryOp::Mul) => "*=",
-        Some(BinaryOp::Div) => "/=",
-        Some(BinaryOp::Rem) => "%=",
-        Some(BinaryOp::BitAnd) => "&=",
-        Some(BinaryOp::BitOr) => "|=",
-        Some(BinaryOp::BitXor) => "^=",
-        Some(BinaryOp::Shl) => "<<=",
-        Some(BinaryOp::Shr) => ">>=",
-        Some(_) => return None,
-    })
+define_compound_ops! {
+    PlusEq => Add,
+    MinusEq => Sub,
+    StarEq => Mul,
+    SlashEq => Div,
+    PercentEq => Rem,
+    AmpEq => BitAnd,
+    PipeEq => BitOr,
+    CaretEq => BitXor,
+    ShlEq => Shl,
+    ShrEq => Shr,
 }
 
 pub fn parse(text: &str, dialect: Dialect) -> Result<Tree, ExpressionError> {

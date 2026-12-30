@@ -28,145 +28,68 @@ pub enum TokenKind {
     End,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Punct {
-    ShlEq,
-    ShrEq,
-    Shl,
-    Shr,
-    Le,
-    Ge,
-    EqEq,
-    Ne,
-    AndAnd,
-    OrOr,
-    PlusEq,
-    MinusEq,
-    StarEq,
-    SlashEq,
-    PercentEq,
-    AmpEq,
-    PipeEq,
-    CaretEq,
-    Arrow,
-    ColonColon,
-    DotDot,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Percent,
-    Amp,
-    Pipe,
-    Caret,
-    Tilde,
-    Bang,
-    Lt,
-    Gt,
-    Assign,
-    Question,
-    Colon,
-    Dot,
-    OpenParen,
-    CloseParen,
-    OpenBracket,
-    CloseBracket,
+macro_rules! define_punct {
+    ($( $variant:ident => $text:literal, )+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Punct {
+            $( $variant, )+
+        }
 
-    Comma,
+        impl Punct {
+            const ALL: &[Self] = &[ $( Self::$variant, )+ ];
+
+            pub const fn text(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $text, )+
+                }
+            }
+        }
+    };
 }
 
-impl Punct {
-    const ALL: [Self; 42] = [
-        Self::ShlEq,
-        Self::ShrEq,
-        Self::Shl,
-        Self::Shr,
-        Self::Le,
-        Self::Ge,
-        Self::EqEq,
-        Self::Ne,
-        Self::AndAnd,
-        Self::OrOr,
-        Self::PlusEq,
-        Self::MinusEq,
-        Self::StarEq,
-        Self::SlashEq,
-        Self::PercentEq,
-        Self::AmpEq,
-        Self::PipeEq,
-        Self::CaretEq,
-        Self::Arrow,
-        Self::ColonColon,
-        Self::DotDot,
-        Self::Plus,
-        Self::Minus,
-        Self::Star,
-        Self::Slash,
-        Self::Percent,
-        Self::Amp,
-        Self::Pipe,
-        Self::Caret,
-        Self::Tilde,
-        Self::Bang,
-        Self::Lt,
-        Self::Gt,
-        Self::Assign,
-        Self::Question,
-        Self::Colon,
-        Self::Dot,
-        Self::OpenParen,
-        Self::CloseParen,
-        Self::OpenBracket,
-        Self::CloseBracket,
-        Self::Comma,
-    ];
-
-    pub const fn text(self) -> &'static str {
-        match self {
-            Self::ShlEq => "<<=",
-            Self::ShrEq => ">>=",
-            Self::Shl => "<<",
-            Self::Shr => ">>",
-            Self::Le => "<=",
-            Self::Ge => ">=",
-            Self::EqEq => "==",
-            Self::Ne => "!=",
-            Self::AndAnd => "&&",
-            Self::OrOr => "||",
-            Self::PlusEq => "+=",
-            Self::MinusEq => "-=",
-            Self::StarEq => "*=",
-            Self::SlashEq => "/=",
-            Self::PercentEq => "%=",
-            Self::AmpEq => "&=",
-            Self::PipeEq => "|=",
-            Self::CaretEq => "^=",
-            Self::Arrow => "->",
-            Self::ColonColon => "::",
-            Self::DotDot => "..",
-            Self::Plus => "+",
-            Self::Minus => "-",
-            Self::Star => "*",
-            Self::Slash => "/",
-            Self::Percent => "%",
-            Self::Amp => "&",
-            Self::Pipe => "|",
-            Self::Caret => "^",
-            Self::Tilde => "~",
-            Self::Bang => "!",
-            Self::Lt => "<",
-            Self::Gt => ">",
-            Self::Assign => "=",
-            Self::Question => "?",
-            Self::Colon => ":",
-            Self::Dot => ".",
-            Self::OpenParen => "(",
-            Self::CloseParen => ")",
-            Self::OpenBracket => "[",
-            Self::CloseBracket => "]",
-            Self::Comma => ",",
-        }
-    }
+define_punct! {
+    ShlEq => "<<=",
+    ShrEq => ">>=",
+    Shl => "<<",
+    Shr => ">>",
+    Le => "<=",
+    Ge => ">=",
+    EqEq => "==",
+    Ne => "!=",
+    AndAnd => "&&",
+    OrOr => "||",
+    PlusEq => "+=",
+    MinusEq => "-=",
+    StarEq => "*=",
+    SlashEq => "/=",
+    PercentEq => "%=",
+    AmpEq => "&=",
+    PipeEq => "|=",
+    CaretEq => "^=",
+    Arrow => "->",
+    ColonColon => "::",
+    DotDot => "..",
+    Plus => "+",
+    Minus => "-",
+    Star => "*",
+    Slash => "/",
+    Percent => "%",
+    Amp => "&",
+    Pipe => "|",
+    Caret => "^",
+    Tilde => "~",
+    Bang => "!",
+    Lt => "<",
+    Gt => ">",
+    Assign => "=",
+    Question => "?",
+    Colon => ":",
+    Dot => ".",
+    OpenParen => "(",
+    CloseParen => ")",
+    OpenBracket => "[",
+    CloseBracket => "]",
+    Comma => ",",
 }
 
 pub const MAX_TEXT_BYTES: usize = 4096;
@@ -297,7 +220,8 @@ impl Lexer<'_> {
             _ => {
                 let rest = self.rest();
                 let Some(punct) = Punct::ALL
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .find(|punct| rest.starts_with(punct.text()))
                 else {
                     let character = rest.chars().next().unwrap_or_default();
