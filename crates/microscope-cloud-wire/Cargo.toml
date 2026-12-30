@@ -12,7 +12,6 @@ publish = false
 default = ["tls", "cli"]
 tls = ["dep:ureq", "dep:rustls"]
 cli = ["dep:clap"]
-test-alg = []
 
 [dependencies]
 anyhow.workspace = true

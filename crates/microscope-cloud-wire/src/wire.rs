@@ -44,8 +44,6 @@ const HYBRID_SEED_LEN: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyAlg {
     Ed25519MlDsa65,
-    #[cfg(feature = "test-alg")]
-    TestEd25519,
 }
 
 impl KeyAlg {
@@ -53,8 +51,6 @@ impl KeyAlg {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ed25519MlDsa65 => ED25519_ML_DSA_65,
-            #[cfg(feature = "test-alg")]
-            Self::TestEd25519 => "test-ed25519",
         }
     }
 
@@ -62,8 +58,6 @@ impl KeyAlg {
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             ED25519_ML_DSA_65 => Some(Self::Ed25519MlDsa65),
-            #[cfg(feature = "test-alg")]
-            "test-ed25519" => Some(Self::TestEd25519),
             _ => None,
         }
     }
@@ -72,8 +66,6 @@ impl KeyAlg {
     pub const fn public_key_len(self) -> usize {
         match self {
             Self::Ed25519MlDsa65 => 32 + 1952,
-            #[cfg(feature = "test-alg")]
-            Self::TestEd25519 => 32,
         }
     }
 
@@ -81,8 +73,6 @@ impl KeyAlg {
     pub const fn signature_len(self) -> usize {
         match self {
             Self::Ed25519MlDsa65 => 64 + 3309,
-            #[cfg(feature = "test-alg")]
-            Self::TestEd25519 => 64,
         }
     }
 }
@@ -168,10 +158,6 @@ impl KeyPair {
                 Self::from_seed(seed).ok_or_else(|| {
                     anyhow::anyhow!("aws-lc-rs refused a random Ed25519+ML-DSA-65 seed")
                 })
-            }
-            #[cfg(feature = "test-alg")]
-            KeyAlg::TestEd25519 => {
-                anyhow::bail!("KeyPair::generate_alg does not support test-ed25519")
             }
         }
     }
@@ -308,10 +294,6 @@ impl PublicKey {
                         .verify(&message, ml_sig)
                         .is_ok()
             }
-            #[cfg(feature = "test-alg")]
-            KeyAlg::TestEd25519 => UnparsedPublicKey::new(&ED25519, &self.bytes)
-                .verify(&message, &signature.bytes)
-                .is_ok(),
         }
     }
 
