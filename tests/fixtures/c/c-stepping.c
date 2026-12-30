@@ -1,9 +1,23 @@
 #define _GNU_SOURCE
+#include <stddef.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+// --- null-call ---
+typedef void (*callback_fn)(void);
+volatile callback_fn null_callback = NULL;
+
+// --- step-over-libc ---
+volatile long step_sink;
+
+__attribute__((noinline)) static void call_libc(void) {
+    step_sink = (long)getpid();
+    step_sink += 1;
+}
+
+// --- orphan-frames ---
 static volatile long fiber_total;
 static volatile long canary[2] = {7, 7};
 
@@ -40,8 +54,23 @@ __attribute__((noinline, noreturn)) static void smash(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "smash") == 0) {
+    if (argc < 2) {
+        return 99;
+    }
+    const char *mode = argv[1];
+    if (strcmp(mode, "null-call") == 0) {
+        null_callback();
+        return 0;
+    }
+    if (strcmp(mode, "step-over-libc") == 0) {
+        call_libc();
+        return step_sink > 0 ? 0 : 1;
+    }
+    if (strcmp(mode, "orphan-fiber") == 0) {
+        start_fiber();
+    }
+    if (strcmp(mode, "orphan-smash") == 0) {
         smash();
     }
-    start_fiber();
+    return 99;
 }

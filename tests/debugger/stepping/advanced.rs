@@ -282,12 +282,18 @@ async fn source_steps_skip_non_statement_line_rows() {
 
 #[tokio::test]
 async fn step_into_crosses_library_calls_without_line_info() {
-    let mut scenario = Scenario::launch("step-over-libc");
+    let mut scenario = Scenario::launch_mode("c-stepping", "step-over-libc");
     scenario.run_to("call_libc").await;
     scenario.step(StepKind::IntoSource).await;
     let loc = location(&scenario).await;
     assert_eq!(location_function(&loc), Some("call_libc"));
-    assert_eq!(location_line(&loc), Some(7));
+    assert_eq!(
+        location_line(&loc),
+        Some(source_line(
+            "tests/fixtures/c/c-stepping.c",
+            "step_sink += 1;"
+        ))
+    );
     assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
@@ -356,7 +362,7 @@ async fn stop_at_getpid_system_call(scenario: &mut Scenario) -> VirtualAddress {
 
 #[tokio::test]
 async fn instruction_steps_and_breakpoint_repairs_cross_system_calls() {
-    let mut scenario = Scenario::launch("step-over-libc");
+    let mut scenario = Scenario::launch_mode("c-stepping", "step-over-libc");
     let syscall = stop_at_getpid_system_call(&mut scenario).await;
     scenario.step(StepKind::Instruction).await;
 
@@ -386,7 +392,7 @@ async fn instruction_steps_and_breakpoint_repairs_cross_system_calls() {
     assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 
-    let mut scenario = Scenario::launch("step-over-libc");
+    let mut scenario = Scenario::launch_mode("c-stepping", "step-over-libc");
     stop_at_getpid_system_call(&mut scenario).await;
     assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
@@ -445,7 +451,7 @@ async fn next_instruction_runs_a_recursive_call_until_this_activation_returns() 
 }
 
 fn orphan_line(marker: &str) -> u64 {
-    source_line("tests/fixtures/c/orphan-frames.c", marker)
+    source_line("tests/fixtures/c/c-stepping.c", marker)
 }
 
 async fn step_to_orphan_line(scenario: &mut Scenario, kind: StepKind, marker: &str) {
@@ -473,7 +479,7 @@ async fn assert_finish_refused(scenario: &Scenario, marker: &str) {
 
 #[tokio::test]
 async fn frames_without_a_trustworthy_caller_step_and_leave_their_program_intact() {
-    let mut scenario = Scenario::launch("orphan-frames");
+    let mut scenario = Scenario::launch_mode("c-stepping", "orphan-fiber");
     scenario.run_to("fiber_main").await;
     assert_eq!(
         location_line(&location(&scenario).await),
@@ -486,17 +492,8 @@ async fn frames_without_a_trustworthy_caller_step_and_leave_their_program_intact
     assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 
-    let mut scenario = Scenario::launch("orphan-frames");
-    scenario.bp("smash").await;
-    assert!(matches!(
-        scenario
-            .run_with_to_stop(LaunchOptions {
-                arguments: vec!["smash".into()],
-                ..LaunchOptions::default()
-            })
-            .await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch_mode("c-stepping", "orphan-smash");
+    scenario.run_to("smash").await;
     assert_eq!(
         location_line(&location(&scenario).await),
         Some(orphan_line("FRAME_ADDRESS"))
