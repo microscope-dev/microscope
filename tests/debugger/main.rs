@@ -107,6 +107,58 @@ fn assert_signed(state: &VariableState, expected: i128, context: &str) {
     );
 }
 
+fn assert_unsigned(state: &VariableState, expected: u128, context: &str) {
+    assert!(
+        matches!(
+            available_value(state),
+            microscope::VariableValue::Scalar(ScalarValue::Unsigned(value)) if *value == expected
+        ),
+        "{context}: {state:?}"
+    );
+}
+
+async fn var(scenario: &Scenario, name: &str) -> microscope::Variable {
+    scenario
+        .operation(
+            &format!("variable {name}"),
+            scenario.handle().variable(name),
+        )
+        .await
+}
+
+async fn inspect_path(scenario: &Scenario, components: &[&str]) -> microscope::InspectedValue {
+    scenario
+        .operation(
+            &format!("inspect {}", components.join(".")),
+            scenario.handle().inspect(&value_expression(components)),
+        )
+        .await
+}
+
+async fn inspect_expr(scenario: &Scenario, expression: &str) -> microscope::InspectedValue {
+    scenario
+        .operation(
+            &format!("inspect {expression}"),
+            scenario
+                .handle()
+                .inspect(&parsed_value_expression(expression)),
+        )
+        .await
+}
+
+async fn location(scenario: &Scenario) -> microscope::ExecutionLocation {
+    scenario
+        .operation("location", scenario.handle().current_location())
+        .await
+}
+
+async fn assert_exits_zero(scenario: &mut Scenario) {
+    assert_eq!(
+        scenario.resume_to_stop().await,
+        StopReason::Exited(ExitStatus::Code(0))
+    );
+}
+
 async fn record_page(
     scenario: &Scenario,
     state: &VariableState,

@@ -1,5 +1,43 @@
 use super::*;
-use crate::support::evaluate_value;
+
+async fn deref_variable(
+    scenario: &Scenario,
+    variable: microscope::Variable,
+    context: &str,
+) -> microscope::DereferencedValue {
+    let VariableState::Available {
+        dereference: microscope::DereferenceState::Available(reference),
+        ..
+    } = variable.state
+    else {
+        panic!("{context}: pointer was unavailable: {:?}", variable.state);
+    };
+    scenario
+        .operation(
+            "dereference pointer",
+            scenario.handle().dereference(reference),
+        )
+        .await
+}
+
+async fn loaded_global_entry(
+    scenario: &Scenario,
+    entry: &microscope::LoadedGlobalVariableInfo,
+) -> (microscope::GlobalVariableReference, microscope::Variable) {
+    let module = entry.module.expect("DSO is loaded");
+    let reference = microscope::GlobalVariableReference {
+        module: module.id,
+        image: entry.image,
+        variable: entry.variable.id,
+    };
+    let value = scenario
+        .operation(
+            &format!("loaded global {}", entry.variable.name),
+            scenario.handle().loaded_global(reference),
+        )
+        .await;
+    (reference, value)
+}
 
 #[tokio::test]
 async fn structural_inspection_preserves_dots_in_global_roots_before_selecting_members() {
@@ -8,29 +46,9 @@ async fn structural_inspection_preserves_dots_in_global_roots_before_selecting_m
     scenario.add_source_breakpoint("main.go", 22).await;
     run_go_to_breakpoint(&mut scenario, fixture).await;
 
-    let root = scenario
-        .operation(
-            "inspect dotted global root",
-            scenario
-                .handle()
-                .inspect(&value_expression(&["main", "globalRecord"])),
-        )
-        .await;
-
+    let root = inspect_path(&scenario, &["main", "globalRecord"]).await;
     record_page(&scenario, &root.state, 2, fixture).await;
-
-    let member = scenario
-        .operation(
-            "inspect member below dotted global root",
-            scenario.handle().inspect(&value_expression(&[
-                "main",
-                "globalRecord",
-                "inner",
-                "signedValue",
-            ])),
-        )
-        .await;
-
+    let member = inspect_path(&scenario, &["main", "globalRecord", "inner", "signedValue"]).await;
     assert_signed(&member.state, -7, fixture);
 
     resume_go_to_exit(&mut scenario, fixture).await;
@@ -76,7 +94,6 @@ async fn global_catalogs_normalize_qualification_and_optimized_storage_and_list_
         for qualified in expected {
             catalog_global(&image, qualified);
         }
-
         for global in image.globals() {
             if let microscope::GlobalVariableType::Resolved(type_info) = &global.type_info {
                 assert_eq!(
@@ -96,21 +113,18 @@ async fn global_catalogs_normalize_qualification_and_optimized_storage_and_list_
                     limit,
                 })
             };
-
             let first = page(0, 1).await.expect("first global page");
             let second = page(1, 1).await.expect("second global page");
             assert_eq!(
                 (first.offset, first.total, first.variables.len()),
                 (0, 7, 1)
             );
-
             assert_eq!((second.total, second.variables.len()), (7, 1));
             assert!(first.variables[0].module.is_none());
             assert!(
                 first.variables[0].variable.qualified_name
                     < second.variables[0].variable.qualified_name
             );
-
             assert!(matches!(
                 page(0, 0).await,
                 Err(Error::InvalidGlobalPageLimit(0))
@@ -131,12 +145,10 @@ async fn global_catalogs_normalize_qualification_and_optimized_storage_and_list_
             .globals()
             .find(|global| matches!(global.name.as_ref(), "OPTIMIZED_AWAY" | "root_constant"))
             .unwrap_or_else(|| panic!("{fixture} missing optimized global"));
-
         assert!(matches!(
             global.type_info,
             microscope::GlobalVariableType::Resolved(_)
         ));
-
         debugger
             .shutdown()
             .await
@@ -154,19 +166,9 @@ async fn c_globals_cover_local_shadowing_collisions_relocation_and_optimization(
         "globals-c-gcc-nopie",
     ] {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_source_breakpoint("main.c", 9).await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to_line("main.c", 9).await;
 
-        let shadow = scenario
-            .operation(
-                "inspect local shadow",
-                scenario.handle().variable("external_value"),
-            )
-            .await;
-
+        let shadow = var(&scenario, "external_value").await;
         assert_eq!(shadow.kind, VariableKind::Local);
         assert_variable_value(&shadow, ScalarValue::Signed(999));
 
@@ -177,61 +179,23 @@ async fn c_globals_cover_local_shadowing_collisions_relocation_and_optimization(
                 scenario.handle().main_global(external.id),
             )
             .await;
-
         assert_eq!(external.kind, VariableKind::Global);
         assert!(external.global.is_some());
         assert_variable_value(&external, ScalarValue::Signed(101));
 
-        let pointer = scenario
-            .operation(
-                "inspect global pointer",
-                scenario.handle().variable("external_pointer"),
-            )
-            .await;
-
-        let reference = match pointer.state {
-            VariableState::Available {
-                dereference: microscope::DereferenceState::Available(reference),
-                ..
-            } => reference,
-            state => panic!("{fixture} global pointer was unavailable: {state:?}"),
-        };
-
-        let dereferenced = scenario
-            .operation(
-                "dereference global pointer",
-                scenario.handle().dereference(reference),
-            )
-            .await;
-
+        let dereferenced =
+            deref_variable(&scenario, var(&scenario, "external_pointer").await, fixture).await;
         assert_signed(&dereferenced.state, 101, fixture);
 
-        let one = scenario
-            .operation(
-                "inspect first file static",
-                scenario.handle().variable("one.c::duplicate"),
-            )
-            .await;
-
-        let two = scenario
-            .operation(
-                "inspect second file static",
-                scenario.handle().variable("two.c::duplicate"),
-            )
-            .await;
-
-        assert_variable_value(&one, ScalarValue::Signed(201));
-        assert_variable_value(&two, ScalarValue::Signed(202));
+        for (name, expected) in [("one.c::duplicate", 201), ("two.c::duplicate", 202)] {
+            assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
+        }
         assert!(matches!(
             scenario.handle().variable("duplicate").await,
             Err(Error::AmbiguousGlobalVariable { .. })
         ));
 
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -245,11 +209,7 @@ async fn cpp_globals_resolve_namespaces_static_members_specifications_and_consta
         "globals-cpp-clang-o2",
     ] {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("inspect_globals").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to("inspect_globals").await;
 
         for (name, expected) in [
             ("fixture::alpha::duplicate", 121),
@@ -260,38 +220,22 @@ async fn cpp_globals_resolve_namespaces_static_members_specifications_and_consta
             ("fixture::Holder::negative_constexpr_member", -123),
             ("fixture::{anonymous}::anonymous_value", 123),
         ] {
-            let variable = scenario
-                .operation(
-                    "inspect qualified C++ global",
-                    scenario.handle().variable(name),
-                )
-                .await;
-
-            assert_variable_value(&variable, ScalarValue::Signed(expected));
+            assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
         }
-
         assert!(matches!(
             scenario.handle().variable("duplicate").await,
             Err(Error::AmbiguousGlobalVariable { .. })
         ));
 
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
 
 #[tokio::test]
 async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavailability() {
-    let mut scenario = Scenario::new("Rust globals O0", Scenario::fixture("globals-rust-o0"));
-    scenario.add_breakpoint("inspect_globals").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch("globals-rust-o0");
+    scenario.run_to("inspect_globals").await;
 
     for (name, expected) in [
         ("globals::ROOT_IMMUTABLE", 141),
@@ -299,18 +243,12 @@ async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavail
         ("globals::alpha::DUPLICATE", 151),
         ("globals::beta::DUPLICATE", 152),
     ] {
-        let variable = scenario
-            .operation("inspect Rust global", scenario.handle().variable(name))
-            .await;
-
-        assert_variable_value(&variable, ScalarValue::Signed(expected));
+        assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
     }
-
     assert!(matches!(
         scenario.handle().variable("DUPLICATE").await,
         Err(Error::AmbiguousGlobalVariable { .. })
     ));
-
     assert_signed(
         &dereference_named(&scenario, "globals::ROOT_POINTER", 1)
             .await
@@ -318,28 +256,12 @@ async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavail
         157,
         "globals-rust-o0",
     );
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 
-    let mut optimized = Scenario::new("Rust globals O2", Scenario::fixture("globals-rust-o2"));
-    optimized.add_breakpoint("inspect_globals").await;
-    assert!(matches!(
-        optimized.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let root = optimized
-        .operation(
-            "inspect optimized Rust global",
-            optimized.handle().variable("globals::ROOT_IMMUTABLE"),
-        )
-        .await;
-
+    let mut optimized = Scenario::launch("globals-rust-o2");
+    optimized.run_to("inspect_globals").await;
+    let root = var(&optimized, "globals::ROOT_IMMUTABLE").await;
     assert!(matches!(
         root.state,
         VariableState::Unavailable(
@@ -347,7 +269,6 @@ async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavail
                 | microscope::VariableUnavailableReason::UnavailableAtInstruction,
         )
     ));
-
     assert_signed(
         &dereference_named(&optimized, "globals::ROOT_POINTER", 1)
             .await
@@ -355,43 +276,29 @@ async fn rust_globals_preserve_module_qualification_and_honest_optimized_unavail
         157,
         "globals-rust-o2",
     );
-
-    assert_eq!(
-        optimized.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut optimized).await;
     optimized.shutdown().await;
 }
 
 #[tokio::test]
 async fn go_code_names_what_its_package_has_without_the_package() {
     let mut scenario = Scenario::launch("globals-go-o0");
-    scenario.add_breakpoint("shop.Check").await;
+    scenario.bp("shop.Check").await;
     run_go_to_breakpoint(&mut scenario, "globals-go-o0").await;
 
     // A parameter comes before the package's variable of the same name.
     for (name, expected) in [("Stock", 1), ("packageValue", 6), ("Limit as i64", 10)] {
-        assert_eq!(
-            evaluate_value(&scenario, name).await.signed(),
-            expected,
-            "{name}"
-        );
+        assert_eq!(scenario.eval_i128(name).await, expected, "{name}");
     }
 
-    let trace = scenario
-        .operation("backtrace", scenario.handle().backtrace())
-        .await;
+    let trace = scenario.bt().await;
     scenario
         .operation(
             "select main",
             scenario.handle().select_frame(trace.frames[1].id),
         )
         .await;
-    assert_eq!(
-        evaluate_value(&scenario, "packageValue").await.signed(),
-        161
-    );
+    assert_eq!(scenario.eval_i128("packageValue").await, 161);
     let missing = microscope::Expression::parse("Limit").expect("an expression");
     assert!(scenario.handle().evaluate(&missing).await.is_err());
     scenario.shutdown().await;
@@ -400,7 +307,7 @@ async fn go_code_names_what_its_package_has_without_the_package() {
 #[tokio::test]
 async fn go_untyped_and_builtin_constants_are_readable() {
     let mut scenario = Scenario::launch("globals-go-o0");
-    scenario.add_breakpoint("shop.Check").await;
+    scenario.bp("shop.Check").await;
     run_go_to_breakpoint(&mut scenario, "globals-go-o0").await;
 
     for (expr, expected) in [
@@ -410,16 +317,10 @@ async fn go_untyped_and_builtin_constants_are_readable() {
         ("main.NegativeLimit", -5),
         ("ShopLimit + main.MainLimit", 30),
     ] {
-        assert_eq!(
-            evaluate_value(&scenario, expr).await.integer(),
-            expected,
-            "{expr}"
-        );
+        assert_eq!(scenario.eval_val(expr).await.integer(), expected, "{expr}");
     }
 
-    let trace = scenario
-        .operation("backtrace", scenario.handle().backtrace())
-        .await;
+    let trace = scenario.bt().await;
     scenario
         .operation(
             "select main",
@@ -432,11 +333,7 @@ async fn go_untyped_and_builtin_constants_are_readable() {
         ("main.MainLimit", 10),
         ("MainLimit + 5", 15),
     ] {
-        assert_eq!(
-            evaluate_value(&scenario, expr).await.integer(),
-            expected,
-            "{expr}"
-        );
+        assert_eq!(scenario.eval_val(expr).await.integer(), expected, "{expr}");
     }
     let missing = microscope::Expression::parse("ShopLimit").expect("an expression");
     assert!(scenario.handle().evaluate(&missing).await.is_err());
@@ -447,22 +344,12 @@ async fn go_untyped_and_builtin_constants_are_readable() {
 async fn go_package_globals_are_printable_without_source_stepping() {
     let fixture = "globals-go-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("main.inspectGlobals").await;
+    scenario.bp("main.inspectGlobals").await;
     run_go_to_breakpoint(&mut scenario, fixture).await;
-    for (name, expected) in [
-        ("main.packageValue", ScalarValue::Signed(161)),
-        ("main.packageMutable", ScalarValue::Signed(162)),
-    ] {
-        let variable = scenario
-            .operation(
-                "inspect Go package global",
-                scenario.handle().variable(name),
-            )
-            .await;
 
-        assert_variable_value(&variable, expected);
+    for (name, expected) in [("main.packageValue", 161), ("main.packageMutable", 162)] {
+        assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
     }
-
     assert_signed(
         &dereference_named(&scenario, "main.packagePointer", 1)
             .await
@@ -470,7 +357,6 @@ async fn go_package_globals_are_printable_without_source_stepping() {
         162,
         fixture,
     );
-
     assert_signed(
         &dereference_named(&scenario, "main.packagePointerPointer", 2)
             .await
@@ -478,14 +364,7 @@ async fn go_package_globals_are_printable_without_source_stepping() {
         162,
         fixture,
     );
-
-    let nil = scenario
-        .operation(
-            "inspect Go package nil pointer",
-            scenario.handle().variable("main.packageNil"),
-        )
-        .await;
-
+    let nil = var(&scenario, "main.packageNil").await;
     assert!(matches!(
         nil.state,
         VariableState::Available {
@@ -504,7 +383,6 @@ async fn go_package_globals_are_printable_without_source_stepping() {
 
     let debugger =
         Debugger::new(Scenario::fixture("globals-go-o2")).expect("load optimized Go globals");
-
     let handle = debugger.handle();
     catalog_global(&handle.module_image(), "main.packageValue");
     let pointer = catalog_global(&handle.module_image(), "main.packagePointer");
@@ -515,7 +393,6 @@ async fn go_package_globals_are_printable_without_source_stepping() {
             ..
         })
     ));
-
     debugger
         .shutdown()
         .await
@@ -526,11 +403,7 @@ async fn go_package_globals_are_printable_without_source_stepping() {
 async fn zig_globals_cover_containers_constants_pie_and_optimized_storage() {
     for fixture in ["globals-zig-o0", "globals-zig-nopie"] {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("inspectGlobals").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to("inspectGlobals").await;
 
         for (name, expected) in [
             ("globals.root_value", 171),
@@ -539,17 +412,12 @@ async fn zig_globals_cover_containers_constants_pie_and_optimized_storage() {
             ("globals.Alpha.constant", 182),
             ("globals.Beta.duplicate", 183),
         ] {
-            let variable = scenario
-                .operation("inspect Zig global", scenario.handle().variable(name))
-                .await;
-            assert_variable_value(&variable, ScalarValue::Signed(expected));
+            assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
         }
-
         assert!(matches!(
             scenario.handle().variable("duplicate").await,
             Err(Error::AmbiguousGlobalVariable { .. })
         ));
-
         assert_signed(
             &dereference_named(&scenario, "globals.root_pointer", 1)
                 .await
@@ -557,57 +425,23 @@ async fn zig_globals_cover_containers_constants_pie_and_optimized_storage() {
             184,
             fixture,
         );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 
-    let mut optimized = Scenario::new("Zig globals O2", Scenario::fixture("globals-zig-o2"));
-    optimized.add_breakpoint("inspectGlobals").await;
-    assert!(matches!(
-        optimized.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let constant = optimized
-        .operation(
-            "inspect optimized Zig global",
-            optimized.handle().variable("globals.root_constant"),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            constant.state,
-            VariableState::Unavailable(microscope::VariableUnavailableReason::OptimizedOut(_))
-        ),
-        "{constant:?}"
-    );
-
-    let pointer = optimized
-        .operation(
-            "inspect optimized Zig pointer global",
-            optimized.handle().variable("globals.root_pointer"),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            pointer.state,
-            VariableState::Unavailable(microscope::VariableUnavailableReason::OptimizedOut(_))
-        ),
-        "{pointer:?}"
-    );
-
-    assert_eq!(
-        optimized.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    let mut optimized = Scenario::launch("globals-zig-o2");
+    optimized.run_to("inspectGlobals").await;
+    for name in ["globals.root_constant", "globals.root_pointer"] {
+        let variable = var(&optimized, name).await;
+        assert!(
+            matches!(
+                variable.state,
+                VariableState::Unavailable(microscope::VariableUnavailableReason::OptimizedOut(_))
+            ),
+            "{name}: {variable:?}"
+        );
+    }
+    assert_exits_zero(&mut optimized).await;
     optimized.shutdown().await;
 }
 
@@ -617,14 +451,14 @@ async fn zig_globals_cover_containers_constants_pie_and_optimized_storage() {
     reason = "one lifecycle scenario must retain identities across load, unload, and reload"
 )]
 async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
-    let mut scenario = Scenario::new("shared globals", Scenario::fixture("globals-shared"));
+    let mut scenario = Scenario::launch("globals-shared");
     assert!(matches!(
         scenario.handle().loaded_modules().await,
         Err(Error::NotRunning)
     ));
-    scenario.add_breakpoint("after_load").await;
-    scenario.add_breakpoint("after_unload").await;
-    scenario.add_breakpoint("after_reload").await;
+    for name in ["after_load", "after_unload", "after_reload"] {
+        scenario.bp(name).await;
+    }
     let mut events = scenario.handle().subscribe();
 
     assert!(matches!(
@@ -639,9 +473,9 @@ async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
     else {
         panic!("same-name globals across modules must be ambiguous");
     };
-
     assert_eq!(selector, "module_collision");
     assert_eq!(candidates.len(), 2);
+
     let loaded = scenario
         .operation(
             "list loaded DSO globals",
@@ -651,151 +485,75 @@ async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
             }),
         )
         .await;
-
-    let external = loaded
-        .variables
-        .iter()
-        .find(|entry| entry.variable.name.as_ref() == "dso_external")
-        .expect("DSO external global");
-
-    let first_module = external.module.expect("DSO is loaded");
-    let first_reference = microscope::GlobalVariableReference {
-        module: first_module.id,
-        image: external.image,
-        variable: external.variable.id,
+    let find_dso = |name: &str| {
+        loaded
+            .variables
+            .iter()
+            .find(|entry| entry.variable.name.as_ref() == name)
+            .unwrap_or_else(|| panic!("missing DSO global {name}"))
     };
 
-    let value = scenario
-        .operation(
-            "inspect DSO external global",
-            scenario.handle().loaded_global(first_reference),
-        )
-        .await;
-
+    let (first_reference, value) = loaded_global_entry(&scenario, find_dso("dso_external")).await;
+    let first_module = first_reference.module;
     assert_variable_value(&value, ScalarValue::Signed(211));
-    let cross_module_pointer =
-        catalog_global(&scenario.handle().module_image(), "cross_module_pointer");
 
+    let cross_module_id =
+        catalog_global(&scenario.handle().module_image(), "cross_module_pointer").id;
     let cross_module_pointer = scenario
         .operation(
             "inspect main-image pointer into DSO",
-            scenario.handle().main_global(cross_module_pointer.id),
+            scenario.handle().main_global(cross_module_id),
         )
         .await;
+    assert_signed(
+        &deref_variable(&scenario, cross_module_pointer, "cross-module pointer")
+            .await
+            .state,
+        211,
+        "globals-shared",
+    );
 
-    let cross_module_reference = match cross_module_pointer.state {
-        VariableState::Available {
-            dereference: microscope::DereferenceState::Available(reference),
-            ..
-        } => reference,
-        state => panic!("cross-module pointer was unavailable: {state:?}"),
-    };
+    let (_, dso_pointer) = loaded_global_entry(&scenario, find_dso("dso_pointer")).await;
+    assert_signed(
+        &deref_variable(&scenario, dso_pointer, "DSO pointer global")
+            .await
+            .state,
+        211,
+        "globals-shared",
+    );
 
-    let cross_module_referent = scenario
-        .operation(
-            "dereference main-image pointer into DSO",
-            scenario.handle().dereference(cross_module_reference),
-        )
-        .await;
-
-    assert_signed(&cross_module_referent.state, 211, "globals-shared");
-    let dso_pointer = loaded
-        .variables
-        .iter()
-        .find(|entry| entry.variable.name.as_ref() == "dso_pointer")
-        .expect("DSO pointer global");
-
-    let dso_pointer_module = dso_pointer.module.expect("pointer DSO is loaded");
-    let dso_pointer = scenario
-        .operation(
-            "inspect DSO pointer global",
-            scenario
-                .handle()
-                .loaded_global(microscope::GlobalVariableReference {
-                    module: dso_pointer_module.id,
-                    image: dso_pointer.image,
-                    variable: dso_pointer.variable.id,
-                }),
-        )
-        .await;
-
-    let reference = match dso_pointer.state {
-        VariableState::Available {
-            dereference: microscope::DereferenceState::Available(reference),
-            ..
-        } => reference,
-        state => panic!("DSO pointer global was unavailable: {state:?}"),
-    };
-
-    let dso_referent = scenario
-        .operation(
-            "dereference DSO pointer global",
-            scenario.handle().dereference(reference),
-        )
-        .await;
-
-    assert_signed(&dso_referent.state, 211, "globals-shared");
-    let dso_tls = loaded
-        .variables
-        .iter()
-        .find(|entry| entry.variable.name.as_ref() == "dso_tls")
-        .expect("DSO TLS global");
-
-    let dso_tls_module = dso_tls.module.expect("TLS DSO is loaded");
-    let tls_value = scenario
-        .operation(
-            "inspect dynamically loaded TLS global",
-            scenario
-                .handle()
-                .loaded_global(microscope::GlobalVariableReference {
-                    module: dso_tls_module.id,
-                    image: dso_tls.image,
-                    variable: dso_tls.variable.id,
-                }),
-        )
-        .await;
-
+    let (_, tls_value) = loaded_global_entry(&scenario, find_dso("dso_tls")).await;
     assert_variable_value(&tls_value, ScalarValue::Signed(213));
-
     assert_eq!(tls_location_by_name(&scenario, "dso_tls").await.1, 213);
-    let mut saw_load = false;
 
-    while let Ok(event) = events.try_recv() {
-        saw_load |= matches!(
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
             event,
             microscope::DebuggerEvent::ModuleLoaded { module, .. }
                 if module.path.ends_with("libglobals.so")
-        );
-    }
-
-    assert!(saw_load);
+        ))
+    );
 
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
-
     assert!(matches!(
         scenario.handle().loaded_global(first_reference).await,
-        Err(Error::ModuleNotLoaded(id)) if id == first_module.id
+        Err(Error::ModuleNotLoaded(id)) if id == first_module
     ));
-
-    let mut saw_unload = false;
-    while let Ok(event) = events.try_recv() {
-        saw_unload |= matches!(
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
             event,
             microscope::DebuggerEvent::ModuleUnloaded { module, .. }
-                if module.module.id == first_module.id
-        );
-    }
-
-    assert!(saw_unload);
+                if module.module.id == first_module
+        ))
+    );
 
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
-
     let reloaded = scenario
         .operation(
             "list reloaded DSO globals",
@@ -805,52 +563,27 @@ async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
             }),
         )
         .await;
-
     let reloaded = reloaded.variables.first().expect("reloaded DSO global");
-    let reloaded_module = reloaded.module.expect("DSO was reloaded");
-    assert_ne!(reloaded_module.id, first_module.id);
-    assert_ne!(reloaded.image, first_reference.image);
-    let reloaded_value = scenario
-        .operation(
-            "inspect reloaded DSO global",
-            scenario
-                .handle()
-                .loaded_global(microscope::GlobalVariableReference {
-                    module: reloaded_module.id,
-                    image: reloaded.image,
-                    variable: reloaded.variable.id,
-                }),
-        )
-        .await;
-
+    let (reloaded_ref, reloaded_value) = loaded_global_entry(&scenario, reloaded).await;
+    assert_ne!(reloaded_ref.module, first_module);
+    assert_ne!(reloaded_ref.image, first_reference.image);
     assert_variable_value(&reloaded_value, ScalarValue::Signed(211));
-
     assert_eq!(tls_location_by_name(&scenario, "dso_tls").await.1, 213);
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert!(matches!(
         scenario.handle().loaded_modules().await,
         Err(Error::NotRunning)
     ));
 
     scenario.remove_all_breakpoints().await;
-    scenario.add_breakpoint("after_load").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
+    scenario.run_to("after_load").await;
     let second_run = scenario
         .operation(
             "list second-run modules",
             scenario.handle().loaded_modules(),
         )
         .await;
-
     let second_run_dso = second_run
         .modules
         .iter()
@@ -861,15 +594,11 @@ async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
                 .is_some_and(|name| name == "libglobals.so")
         })
         .collect::<Vec<_>>();
-
     assert_eq!(second_run_dso.len(), 1, "{second_run:?}");
-    assert_ne!(second_run_dso[0].module.id, reloaded_module.id);
-    scenario.remove_all_breakpoints().await;
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
+    assert_ne!(second_run_dso[0].module.id, reloaded_ref.module);
 
+    scenario.remove_all_breakpoints().await;
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
@@ -877,8 +606,8 @@ async fn shared_library_globals_track_load_unload_reload_and_stale_identity() {
 async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
     for fixture in ["globals-tls-gcc", "globals-tls-clang"] {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("tls_stop").await;
-        scenario.add_breakpoint("tls_after_join").await;
+        scenario.bp("tls_stop").await;
+        scenario.bp("tls_after_join").await;
         assert!(matches!(
             scenario.run_to_stop().await,
             StopReason::Breakpoint { .. }
@@ -890,6 +619,7 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
         assert_eq!(snapshot.threads.len(), 3, "{fixture}: {snapshot:?}");
         let mut values = Vec::new();
         let mut thread_references = Vec::new();
+
         for thread in snapshot.threads.iter() {
             scenario
                 .operation(
@@ -897,44 +627,39 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
                     scenario.handle().select_context(thread.id),
                 )
                 .await;
-
             let variable = scenario
                 .operation(
                     "inspect selected thread TLS",
                     scenario.handle().main_global(global),
                 )
                 .await;
-
             let microscope::VariableValue::Scalar(ScalarValue::Signed(value)) =
                 available_value(&variable.state)
             else {
                 panic!("{fixture}: unavailable TLS variable {variable:?}");
             };
-
             values.push(*value);
 
             let (address, by_name) = tls_location_by_name(&scenario, "tls_value").await;
             assert_eq!(by_name, *value, "{fixture}");
+
             let pointer = scenario
                 .operation(
                     "inspect selected thread TLS pointer",
                     scenario.handle().main_global(pointer),
                 )
                 .await;
-
             let microscope::VariableValue::Address(stored) = available_value(&pointer.state) else {
                 panic!("{fixture}: TLS pointer is not an address: {pointer:?}");
             };
-
             assert_eq!(stored.address.get(), address, "{fixture}");
-            let reference = match pointer.state {
-                VariableState::Available {
-                    dereference: microscope::DereferenceState::Available(reference),
-                    ..
-                } => reference,
-                state => panic!("{fixture}: unavailable TLS pointer {state:?}"),
+            let VariableState::Available {
+                dereference: microscope::DereferenceState::Available(reference),
+                ..
+            } = pointer.state
+            else {
+                panic!("{fixture}: unavailable TLS pointer {:?}", pointer.state);
             };
-
             thread_references.push((thread.id, *value, reference.clone()));
             let tls_referent = scenario
                 .operation(
@@ -942,7 +667,6 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
                     scenario.handle().dereference(reference),
                 )
                 .await;
-
             assert_signed(&tls_referent.state, *value, fixture);
         }
 
@@ -953,7 +677,6 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
                 scenario.handle().select_context(selected),
             )
             .await;
-
         for (origin, value, reference) in thread_references {
             assert_eq!(reference.context(), origin.into());
             let tls_referent = scenario
@@ -962,7 +685,6 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
                     scenario.handle().dereference(reference),
                 )
                 .await;
-
             assert_signed(&tls_referent.state, value, fixture);
         }
 
@@ -981,13 +703,8 @@ async fn tls_globals_resolve_per_selected_thread_for_gcc_and_clang() {
                 scenario.handle().main_global(global),
             )
             .await;
-
         assert_variable_value(&surviving, ScalarValue::Signed(300));
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
 }
@@ -1015,15 +732,11 @@ async fn tls_of_every_module_resolves_per_thread_on_glibc_and_musl() {
                 ..LaunchOptions::default()
             })
             .await;
-
         assert_eq!(entry, StopReason::Entry, "{fixture}");
 
         let dynamic_glibc = fixture == "tls-modules-gcc" || fixture.contains("-glibc");
         if !dynamic_glibc {
-            let early = scenario
-                .operation("TLS at entry", scenario.handle().variable("main_tls"))
-                .await;
-
+            let early = var(&scenario, "main_tls").await;
             assert_eq!(
                 early.state,
                 VariableState::Unavailable(VariableUnavailableReason::TlsUnavailable(
@@ -1035,7 +748,7 @@ async fn tls_of_every_module_resolves_per_thread_on_glibc_and_musl() {
             );
         }
 
-        scenario.add_breakpoint("tls_stop").await;
+        scenario.bp("tls_stop").await;
         assert!(
             matches!(
                 scenario.resume_to_stop().await,
@@ -1045,30 +758,19 @@ async fn tls_of_every_module_resolves_per_thread_on_glibc_and_musl() {
         );
 
         support::assert_tls_modules(&mut scenario, fixture, plugin, threads).await;
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
+        assert_exits_zero(&mut scenario).await;
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
 }
 
 #[tokio::test]
 async fn a_library_with_no_code_is_a_module_with_its_globals_and_tls() {
-    let fixture = "data-library";
-    let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("data_stop").await;
-    assert!(
-        matches!(scenario.run_to_stop().await, StopReason::Breakpoint { .. }),
-        "{fixture}"
-    );
+    let mut scenario = Scenario::launch("data-library");
+    scenario.run_to("data_stop").await;
 
     let modules = scenario
         .operation("modules", scenario.handle().loaded_modules())
         .await;
-
     assert!(
         modules
             .modules
@@ -1076,38 +778,21 @@ async fn a_library_with_no_code_is_a_module_with_its_globals_and_tls() {
             .any(|module| module.path.ends_with("libdata.so")),
         "{modules:#?}"
     );
-
     for (name, expected) in [("data_global", 7), ("data_tls", 42)] {
-        let variable = scenario
-            .operation(name, scenario.handle().variable(name))
-            .await;
-
-        assert_variable_value(&variable, ScalarValue::Signed(expected));
+        assert_variable_value(&var(&scenario, name).await, ScalarValue::Signed(expected));
     }
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn tls_on_glibc_before_2_34_without_libpthread_is_unavailable_with_its_reason() {
-    let fixture = "tls-modules-single-thread-glibc2.31";
-    let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("tls_stop").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch("tls-modules-single-thread-glibc2.31");
+    scenario.run_to("tls_stop").await;
 
     for name in ["main_tls", "library_tls"] {
-        let variable = scenario
-            .operation("unlocatable TLS", scenario.handle().variable(name))
-            .await;
-
+        let variable = var(&scenario, name).await;
         assert_eq!(
             variable.state,
             VariableState::Unavailable(VariableUnavailableReason::TlsUnavailable(
@@ -1121,11 +806,7 @@ async fn tls_on_glibc_before_2_34_without_libpthread_is_unavailable_with_its_rea
         );
     }
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
@@ -1141,11 +822,7 @@ fn tls_location(variable: &microscope::Variable) -> (u64, i128) {
 }
 
 pub async fn tls_location_by_name(scenario: &Scenario, name: &str) -> (u64, i128) {
-    tls_location(
-        &scenario
-            .operation("TLS by name", scenario.handle().variable(name))
-            .await,
-    )
+    tls_location(&var(scenario, name).await)
 }
 
 fn catalog_global(image: &ModuleImage, qualified_name: &str) -> microscope::GlobalVariableInfo {
