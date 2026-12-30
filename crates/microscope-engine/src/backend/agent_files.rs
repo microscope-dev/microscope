@@ -355,22 +355,22 @@ impl<H: AgentFilesHooks> UnixAgentFiles<H> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn scripts_is_empty(&self) -> bool {
         self.scripts.is_empty()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn clear_scripts(&mut self) {
         self.scripts.clear();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn insert_owned_unknown(&mut self, name: String) {
         self.owned.insert(name, None);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub const fn parent_fd(&self) -> &OwnedFd {
         &self.parent
     }

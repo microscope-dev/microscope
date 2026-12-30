@@ -483,6 +483,19 @@ mod tests {
                 .collect();
             assert_eq!(references, expected_refs, "word={word:#010x}");
         }
+
+        let adrp_nonzero = 0xd000_0000_u32.to_le_bytes();
+        let RawDecode::Instruction {
+            references: adrp_refs,
+            ..
+        } = decoder.decode(0x1004, &adrp_nonzero, None)
+        else {
+            panic!("expected ADRP instruction");
+        };
+        assert_eq!(
+            adrp_refs,
+            vec![(InstructionReferenceKind::MemoryOperand, 0x3000)]
+        );
     }
 
     #[test]

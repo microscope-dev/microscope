@@ -1,9 +1,12 @@
 //! Shared OS-neutral syscall tracing helpers used by Linux (`bpf`, `ptrace`)
 //! and macOS (`breakpoints`) backends.
 
+#[cfg(any(target_os = "linux", test))]
 use microscope_primitives::encoding::read_i32_le;
 
+#[cfg(any(target_os = "linux", test))]
 use crate::model::Pid;
+#[cfg(any(target_os = "linux", test))]
 use crate::syscalls::SyscallId;
 
 const RATE_LIMIT_WINDOW_NS: u64 = 1_000_000_000;
@@ -51,6 +54,7 @@ impl RateLimiter {
     }
 
     /// Drains any remaining dropped count in the current window (e.g. on detach/exit).
+    #[cfg(any(target_os = "linux", test))]
     pub const fn flush(&mut self) -> u64 {
         std::mem::replace(&mut self.dropped_in_window, 0)
     }
@@ -58,6 +62,7 @@ impl RateLimiter {
 
 /// Returns `true` for syscalls whose normal termination exits or replaces the
 /// calling process image (`exit`, `exit_group`, `execve`, `execveat`).
+#[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub fn is_process_exiting_syscall(call: SyscallId) -> bool {
     call.name()
@@ -67,6 +72,7 @@ pub fn is_process_exiting_syscall(call: SyscallId) -> bool {
 /// Extracts `(si_code, sender_pid)` from a raw Linux `siginfo_t` prefix (at
 /// least 20 bytes: `si_code` at byte offset 8, `si_pid` at byte offset 16 when
 /// `si_code <= 0 && si_code != SI_TKILL_UNSPEC` / `-2`).
+#[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub fn decode_siginfo_code_and_sender(info: &[u8]) -> (Option<i32>, Option<Pid>) {
     let code = read_i32_le(info, 8);
