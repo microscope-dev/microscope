@@ -22,39 +22,99 @@ pub(super) struct GroupCtx<'a> {
     pub(super) bucket_ts: Option<i64>,
 }
 
-pub(super) fn eval_aggregate(
-    expr: &Expr,
-    g: &GroupCtx<'_>,
-    aliases: &BTreeMap<String, Expr>,
-) -> Result<Value, EvalError> {
+enum EvalScope<'a> {
+    Row {
+        row: RowRef<'a>,
+        now_ns: i64,
+        aliases: Option<&'a BTreeMap<String, Expr>>,
+    },
+    Group {
+        group: &'a GroupCtx<'a>,
+        aliases: Option<&'a BTreeMap<String, Expr>>,
+    },
+}
+
+impl<'a> EvalScope<'a> {
+    const fn now_ns(&self) -> i64 {
+        match self {
+            Self::Row { now_ns, .. } => *now_ns,
+            Self::Group { group, .. } => group.now_ns,
+        }
+    }
+
+    const fn first_row(&self) -> Option<RowRef<'a>> {
+        match self {
+            Self::Row { row, .. } => Some(*row),
+            Self::Group { group, .. } => group.rows.first().copied(),
+        }
+    }
+
+    const fn aliases(&self) -> Option<&'a BTreeMap<String, Expr>> {
+        match self {
+            Self::Row { aliases, .. } | Self::Group { aliases, .. } => *aliases,
+        }
+    }
+
+    const fn without_aliases(&self) -> Self {
+        match *self {
+            Self::Row { row, now_ns, .. } => Self::Row {
+                row,
+                now_ns,
+                aliases: None,
+            },
+            Self::Group { group, .. } => Self::Group {
+                group,
+                aliases: None,
+            },
+        }
+    }
+}
+
+fn eval_expr(expr: &Expr, scope: &EvalScope<'_>) -> Result<Value, EvalError> {
     match &expr.kind {
+        ExprKind::Literal(lit) => Ok(eval_literal(lit)),
         ExprKind::Column(name) => {
-            if let Some(aliased) = aliases.get(&name.to_ascii_lowercase())
+            if let Some(aliases) = scope.aliases()
+                && let Some(aliased) = aliases.get(&name.to_ascii_lowercase())
                 && !matches!(&aliased.kind, ExprKind::Column(c) if c.eq_ignore_ascii_case(name))
             {
-                return eval_aggregate(aliased, g, aliases);
+                return eval_expr(aliased, &scope.without_aliases());
             }
-            match g.rows.first() {
-                Some(&row) => row.column(name),
-                None => Ok(Value::Null),
-            }
+            scope
+                .first_row()
+                .map_or(Ok(Value::Null), |row| row.column(name))
         }
-        ExprKind::MapIndex { map, key } => match g.rows.first() {
-            Some(&row) => row.map_index(map, key),
-            None => Ok(Value::Null),
-        },
-        ExprKind::Literal(lit) => Ok(eval_literal(lit)),
-        ExprKind::Unary { op, expr } => {
-            let v = eval_aggregate(expr, g, aliases)?;
-            apply_unary(*op, v)
-        }
+        ExprKind::MapIndex { map, key } => scope
+            .first_row()
+            .map_or(Ok(Value::Null), |row| row.map_index(map, key)),
+        ExprKind::Unary { op, expr } => apply_unary(*op, eval_expr(expr, scope)?),
         ExprKind::Binary { left, op, right } => {
-            let l = eval_aggregate(left, g, aliases)?;
-            let r = eval_aggregate(right, g, aliases)?;
+            // Short-circuit boolean AND/OR with SQL 3-valued NULL logic.
+            match op {
+                BinaryOp::And => {
+                    let l = eval_expr(left, scope)?;
+                    if matches!(l, Value::Bool(false)) {
+                        return Ok(Value::Bool(false));
+                    }
+                    let r = eval_expr(right, scope)?;
+                    return apply_binary(BinaryOp::And, l, r);
+                }
+                BinaryOp::Or => {
+                    let l = eval_expr(left, scope)?;
+                    if matches!(l, Value::Bool(true)) {
+                        return Ok(Value::Bool(true));
+                    }
+                    let r = eval_expr(right, scope)?;
+                    return apply_binary(BinaryOp::Or, l, r);
+                }
+                _ => {}
+            }
+            let l = eval_expr(left, scope)?;
+            let r = eval_expr(right, scope)?;
             apply_binary(*op, l, r)
         }
         ExprKind::IsNull { expr, negated } => {
-            let v = eval_aggregate(expr, g, aliases)?;
+            let v = eval_expr(expr, scope)?;
             Ok(Value::Bool(v.is_null() ^ *negated))
         }
         ExprKind::Between {
@@ -63,9 +123,9 @@ pub(super) fn eval_aggregate(
             high,
             negated,
         } => {
-            let v = eval_aggregate(expr, g, aliases)?;
-            let lo = eval_aggregate(low, g, aliases)?;
-            let hi = eval_aggregate(high, g, aliases)?;
+            let v = eval_expr(expr, scope)?;
+            let lo = eval_expr(low, scope)?;
+            let hi = eval_expr(high, scope)?;
             apply_between(v, lo, hi, *negated)
         }
         ExprKind::InList {
@@ -73,10 +133,10 @@ pub(super) fn eval_aggregate(
             list,
             negated,
         } => {
-            let v = eval_aggregate(expr, g, aliases)?;
+            let v = eval_expr(expr, scope)?;
             let mut vals = Vec::with_capacity(list.len());
             for item in list {
-                vals.push(eval_aggregate(item, g, aliases)?);
+                vals.push(eval_expr(item, scope)?);
             }
             apply_in_list(&v, &vals, *negated)
         }
@@ -84,17 +144,8 @@ pub(super) fn eval_aggregate(
             operand,
             branches,
             else_expr,
-        } => eval_aggregate_case(
-            operand.as_deref(),
-            branches,
-            else_expr.as_deref(),
-            g,
-            aliases,
-        ),
-        ExprKind::Cast { expr, target } => {
-            let v = eval_aggregate(expr, g, aliases)?;
-            apply_cast(v, *target)
-        }
+        } => eval_case(operand.as_deref(), branches, else_expr.as_deref(), scope),
+        ExprKind::Cast { expr, target } => apply_cast(eval_expr(expr, scope)?, *target),
         ExprKind::Function {
             name,
             distinct,
@@ -103,32 +154,29 @@ pub(super) fn eval_aggregate(
             filter,
         } => {
             let lower = name.to_ascii_lowercase();
-            if crate::catalog::function_spec(&lower).is_some_and(|f| f.is_aggregate) {
-                eval_agg_func(&lower, *distinct, *star, args, filter.as_deref(), g)
-            } else {
-                let mut evaluated = Vec::with_capacity(args.len());
-                for arg in args {
-                    evaluated.push(eval_aggregate(arg, g, aliases)?);
-                }
-                eval_scalar_func(&lower, &evaluated, g.now_ns)
+            if let EvalScope::Group { group, .. } = scope
+                && crate::catalog::function_spec(&lower).is_some_and(|f| f.is_aggregate)
+            {
+                return eval_agg_func(&lower, *distinct, *star, args, filter.as_deref(), group);
             }
+            let mut evaluated = Vec::with_capacity(args.len());
+            for arg in args {
+                evaluated.push(eval_expr(arg, scope)?);
+            }
+            eval_scalar_func(&lower, &evaluated, scope.now_ns())
         }
     }
 }
 
-fn eval_aggregate_case(
+fn eval_case(
     operand: Option<&Expr>,
     branches: &[crate::ast::CaseBranch],
     else_expr: Option<&Expr>,
-    g: &GroupCtx<'_>,
-    aliases: &BTreeMap<String, Expr>,
+    scope: &EvalScope<'_>,
 ) -> Result<Value, EvalError> {
-    let op_val = match operand {
-        Some(op) => Some(eval_aggregate(op, g, aliases)?),
-        None => None,
-    };
+    let op_val = operand.map(|op| eval_expr(op, scope)).transpose()?;
     for branch in branches {
-        let cond = eval_aggregate(&branch.when, g, aliases)?;
+        let cond = eval_expr(&branch.when, scope)?;
         let matched = match op_val {
             Some(ref ov) => matches!(
                 apply_binary(BinaryOp::Eq, ov.clone(), cond)?,
@@ -137,12 +185,35 @@ fn eval_aggregate_case(
             None => matches!(cond, Value::Bool(true)),
         };
         if matched {
-            return eval_aggregate(&branch.then, g, aliases);
+            return eval_expr(&branch.then, scope);
         }
     }
-    else_expr
-        .as_ref()
-        .map_or(Ok(Value::Null), |e| eval_aggregate(e, g, aliases))
+    else_expr.map_or(Ok(Value::Null), |e| eval_expr(e, scope))
+}
+
+pub(super) fn eval_scalar(expr: &Expr, row: RowRef<'_>, now_ns: i64) -> Result<Value, EvalError> {
+    eval_expr(
+        expr,
+        &EvalScope::Row {
+            row,
+            now_ns,
+            aliases: None,
+        },
+    )
+}
+
+pub(super) fn eval_aggregate(
+    expr: &Expr,
+    g: &GroupCtx<'_>,
+    aliases: &BTreeMap<String, Expr>,
+) -> Result<Value, EvalError> {
+    eval_expr(
+        expr,
+        &EvalScope::Group {
+            group: g,
+            aliases: Some(aliases),
+        },
+    )
 }
 
 fn filter_group_rows<'a>(
@@ -503,30 +574,20 @@ fn eval_histogram_quantile(rows: &[RowRef<'_>], q: f64) -> Result<Value, EvalErr
             ));
         }
         zero_count = zero_count.saturating_add(h.zero_count_increase);
-        let mut pos = BTreeMap::new();
-        for (i, &c) in h.counts_increase.iter().enumerate() {
-            if c > 0 {
-                let idx = h
-                    .positive_offset
-                    .saturating_add(i32::try_from(i).unwrap_or(0));
-                *pos.entry(idx).or_insert(0) += c;
-            }
-        }
-        for (idx, c) in downscale_exp_buckets(&pos, h.scale, target_scale) {
-            *pos_merged.entry(idx).or_insert(0) += c;
-        }
-        let mut neg = BTreeMap::new();
-        for (i, &c) in h.negative_counts_increase.iter().enumerate() {
-            if c > 0 {
-                let idx = h
-                    .negative_offset
-                    .saturating_add(i32::try_from(i).unwrap_or(0));
-                *neg.entry(idx).or_insert(0) += c;
-            }
-        }
-        for (idx, c) in downscale_exp_buckets(&neg, h.scale, target_scale) {
-            *neg_merged.entry(idx).or_insert(0) += c;
-        }
+        merge_exp_side(
+            &h.counts_increase,
+            h.positive_offset,
+            h.scale,
+            target_scale,
+            &mut pos_merged,
+        );
+        merge_exp_side(
+            &h.negative_counts_increase,
+            h.negative_offset,
+            h.scale,
+            target_scale,
+            &mut neg_merged,
+        );
     }
 
     Ok(
@@ -535,105 +596,22 @@ fn eval_histogram_quantile(rows: &[RowRef<'_>], q: f64) -> Result<Value, EvalErr
     )
 }
 
-pub(super) fn eval_scalar(expr: &Expr, row: RowRef<'_>, now_ns: i64) -> Result<Value, EvalError> {
-    match &expr.kind {
-        ExprKind::Literal(lit) => Ok(eval_literal(lit)),
-        ExprKind::Column(name) => row.column(name),
-        ExprKind::MapIndex { map, key } => row.map_index(map, key),
-        ExprKind::Unary { op, expr } => {
-            let v = eval_scalar(expr, row, now_ns)?;
-            apply_unary(*op, v)
+fn merge_exp_side(
+    counts: &[u64],
+    offset: i32,
+    scale: i8,
+    target_scale: i8,
+    merged: &mut BTreeMap<i32, u64>,
+) {
+    let mut local = BTreeMap::new();
+    for (i, &c) in counts.iter().enumerate() {
+        if c > 0 {
+            let idx = offset.saturating_add(i32::try_from(i).unwrap_or(0));
+            *local.entry(idx).or_insert(0) += c;
         }
-        ExprKind::Binary { left, op, right } => {
-            // Short-circuit boolean AND/OR with SQL 3-valued NULL logic.
-            match op {
-                BinaryOp::And => {
-                    let l = eval_scalar(left, row, now_ns)?;
-                    if matches!(l, Value::Bool(false)) {
-                        return Ok(Value::Bool(false));
-                    }
-                    let r = eval_scalar(right, row, now_ns)?;
-                    return apply_binary(BinaryOp::And, l, r);
-                }
-                BinaryOp::Or => {
-                    let l = eval_scalar(left, row, now_ns)?;
-                    if matches!(l, Value::Bool(true)) {
-                        return Ok(Value::Bool(true));
-                    }
-                    let r = eval_scalar(right, row, now_ns)?;
-                    return apply_binary(BinaryOp::Or, l, r);
-                }
-                _ => {}
-            }
-            let l = eval_scalar(left, row, now_ns)?;
-            let r = eval_scalar(right, row, now_ns)?;
-            apply_binary(*op, l, r)
-        }
-        ExprKind::IsNull { expr, negated } => {
-            let v = eval_scalar(expr, row, now_ns)?;
-            Ok(Value::Bool(v.is_null() ^ *negated))
-        }
-        ExprKind::Between {
-            expr,
-            low,
-            high,
-            negated,
-        } => {
-            let v = eval_scalar(expr, row, now_ns)?;
-            let lo = eval_scalar(low, row, now_ns)?;
-            let hi = eval_scalar(high, row, now_ns)?;
-            apply_between(v, lo, hi, *negated)
-        }
-        ExprKind::InList {
-            expr,
-            list,
-            negated,
-        } => {
-            let v = eval_scalar(expr, row, now_ns)?;
-            let mut vals = Vec::with_capacity(list.len());
-            for item in list {
-                vals.push(eval_scalar(item, row, now_ns)?);
-            }
-            apply_in_list(&v, &vals, *negated)
-        }
-        ExprKind::Case {
-            operand,
-            branches,
-            else_expr,
-        } => {
-            let op_val = match operand {
-                Some(op) => Some(eval_scalar(op, row, now_ns)?),
-                None => None,
-            };
-            for branch in branches {
-                let cond = eval_scalar(&branch.when, row, now_ns)?;
-                let matched = match op_val {
-                    Some(ref ov) => matches!(
-                        apply_binary(BinaryOp::Eq, ov.clone(), cond)?,
-                        Value::Bool(true)
-                    ),
-                    None => matches!(cond, Value::Bool(true)),
-                };
-                if matched {
-                    return eval_scalar(&branch.then, row, now_ns);
-                }
-            }
-            else_expr
-                .as_ref()
-                .map_or(Ok(Value::Null), |e| eval_scalar(e, row, now_ns))
-        }
-        ExprKind::Cast { expr, target } => {
-            let v = eval_scalar(expr, row, now_ns)?;
-            apply_cast(v, *target)
-        }
-        ExprKind::Function { name, args, .. } => {
-            let lower = name.to_ascii_lowercase();
-            let mut vals = Vec::with_capacity(args.len());
-            for arg in args {
-                vals.push(eval_scalar(arg, row, now_ns)?);
-            }
-            eval_scalar_func(&lower, &vals, now_ns)
-        }
+    }
+    for (idx, c) in downscale_exp_buckets(&local, scale, target_scale) {
+        *merged.entry(idx).or_insert(0) += c;
     }
 }
 
@@ -1211,12 +1189,10 @@ pub fn sql_like(text: &str, pattern: &str, case_insensitive: bool) -> bool {
     pat_idx == p.len()
 }
 
-pub(super) fn eval_order_values_scalar(
+fn eval_order_values(
     order_by: &[crate::ast::OrderItem],
     projected: &[Value],
-    row: RowRef<'_>,
-    now_ns: i64,
-    aliases: &BTreeMap<String, Expr>,
+    scope: &EvalScope<'_>,
 ) -> Result<Vec<Value>, EvalError> {
     let mut out = Vec::with_capacity(order_by.len());
     for item in order_by {
@@ -1231,19 +1207,29 @@ pub(super) fn eval_order_values_scalar(
                     .cloned()
                     .ok_or_else(|| EvalError::new(format!("ORDER BY ordinal {ord} out of range")))?
             }
-            OrderExpr::Expr(expr) => {
-                if let ExprKind::Column(c) = &expr.kind
-                    && let Some(aliased) = aliases.get(&c.to_ascii_lowercase())
-                {
-                    eval_scalar(aliased, row, now_ns)?
-                } else {
-                    eval_scalar(expr, row, now_ns)?
-                }
-            }
+            OrderExpr::Expr(expr) => eval_expr(expr, scope)?,
         };
         out.push(v);
     }
     Ok(out)
+}
+
+pub(super) fn eval_order_values_scalar(
+    order_by: &[crate::ast::OrderItem],
+    projected: &[Value],
+    row: RowRef<'_>,
+    now_ns: i64,
+    aliases: &BTreeMap<String, Expr>,
+) -> Result<Vec<Value>, EvalError> {
+    eval_order_values(
+        order_by,
+        projected,
+        &EvalScope::Row {
+            row,
+            now_ns,
+            aliases: Some(aliases),
+        },
+    )
 }
 
 pub(super) fn eval_order_values_agg(
@@ -1252,24 +1238,14 @@ pub(super) fn eval_order_values_agg(
     g: &GroupCtx<'_>,
     aliases: &BTreeMap<String, Expr>,
 ) -> Result<Vec<Value>, EvalError> {
-    let mut out = Vec::with_capacity(order_by.len());
-    for item in order_by {
-        let v = match &item.expr {
-            OrderExpr::Ordinal(ord) => {
-                let idx = usize::try_from(*ord)
-                    .ok()
-                    .and_then(|v| v.checked_sub(1))
-                    .ok_or_else(|| EvalError::new(format!("invalid ORDER BY ordinal {ord}")))?;
-                projected
-                    .get(idx)
-                    .cloned()
-                    .ok_or_else(|| EvalError::new(format!("ORDER BY ordinal {ord} out of range")))?
-            }
-            OrderExpr::Expr(expr) => eval_aggregate(expr, g, aliases)?,
-        };
-        out.push(v);
-    }
-    Ok(out)
+    eval_order_values(
+        order_by,
+        projected,
+        &EvalScope::Group {
+            group: g,
+            aliases: Some(aliases),
+        },
+    )
 }
 
 pub(super) fn compare_sort_keys(

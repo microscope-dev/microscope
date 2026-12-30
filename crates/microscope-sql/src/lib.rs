@@ -19,6 +19,7 @@
 pub mod ast;
 pub use microscope_primitives::catalog;
 pub mod check;
+pub mod dialect;
 pub mod duckdb;
 pub mod error;
 pub mod interp;
@@ -45,6 +46,7 @@ pub use catalog::{
     Severity, SignalKind, SpanKind, SpanStatus, TableSpec,
 };
 pub use check::{CheckedQuery, check};
+pub use dialect::{SqlDialect, emit_expr, emit_query};
 pub use duckdb::{DUCKDB_SCHEMA_SQL, DuckParam, DuckQuery};
 pub use error::SqlError;
 pub use interp::{
