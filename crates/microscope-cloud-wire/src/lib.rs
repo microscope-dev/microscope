@@ -19,12 +19,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::digest::{SHA256, digest};
 
+#[cfg(feature = "cli")]
 pub mod args;
 pub mod select;
 #[cfg(feature = "tls")]
 pub mod tls;
 pub mod wire;
 
+#[cfg(feature = "cli")]
 pub use args::{AgentArgs, AgentCommand};
 #[cfg(feature = "tls")]
 pub use tls::{tls_config, tls13_crypto_provider};

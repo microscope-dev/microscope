@@ -925,16 +925,24 @@ pub struct BurstDirective {
     pub ends_at_ns: Option<i64>,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if requires a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollResponse {
     pub version: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub revoked: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchDirective>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flush: Option<FlushDirective>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<PolicyDirective>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bursts: Vec<BurstDirective>,

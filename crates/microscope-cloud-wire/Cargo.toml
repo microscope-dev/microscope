@@ -9,18 +9,19 @@ readme = "../../README.md"
 publish = false
 
 [features]
-default = ["tls"]
-tls = ["dep:ureq"]
+default = ["tls", "cli"]
+tls = ["dep:ureq", "dep:rustls"]
+cli = ["dep:clap"]
 test-alg = []
 
 [dependencies]
 anyhow.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }
 getrandom = { workspace = true, features = ["std"] }
 microscope-sanitize.workspace = true
-rustls.workspace = true
+rustls = { workspace = true, optional = true }
 serde = { workspace = true, features = ["rc"] }
 thiserror.workspace = true
 ureq = { workspace = true, optional = true }
