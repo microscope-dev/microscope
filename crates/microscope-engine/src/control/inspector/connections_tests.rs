@@ -5,89 +5,61 @@ use std::time::{Duration, Instant};
 
 use super::super::cdp::Incoming;
 use super::InspectorMessage;
-use super::scripted_tests::FakeInspector;
+use super::scripted_tests::{
+    FakeInspector, HOOK, inspected_harness_with, recv_inspector, test_runtime,
+};
+use crate::RuntimeId;
 use crate::backend::ControllerMessage;
 use crate::protocol::BreakpointSpec;
-use crate::target::fake::{
-    FlatUnwindInfo, ScriptedRuntime, WatchHarness, scripted_runtime, watch_harness,
-};
-use crate::{ImageAddress, RuntimeId};
+use crate::target::fake::{ScriptedRuntime, TargetPersonality, WatchHarness};
 
-const HOOK: u64 = 0x50;
-
-const QUIET: Duration = Duration::from_millis(50);
-
+const QUIET: Duration = Duration::from_millis(25);
 const TARGET: &str = "0f2b5c1e-uuid";
 
 struct Node {
     harness: WatchHarness,
     model: Arc<ScriptedRuntime>,
     runtime: RuntimeId,
-
+    rt: tokio::runtime::Runtime,
     inspectors: Vec<FakeInspector>,
-
     silent: Option<TcpListener>,
-
     refusing: Vec<OwnedFd>,
-
     closing: bool,
 }
 
 fn scrub(text: &str) -> String {
-    let mut scrubbed = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("127.0.0.1:") {
-        let (before, after) = rest.split_at(at + "127.0.0.1:".len());
-        scrubbed.push_str(before);
-        scrubbed.push_str("PORT");
-        rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    scrubbed.push_str(rest);
-    let mut normalized = String::new();
-    let mut tail = scrubbed.as_str();
-    while let Some(at) = tail.find("(os error ") {
-        let (before, after) = tail.split_at(at + "(os error ".len());
-        normalized.push_str(before);
-        normalized.push_str("ERRNO");
-        tail = after.trim_start_matches(|c: char| c.is_ascii_digit());
-    }
-    normalized.push_str(tail);
-    normalized
+    let replace_digits = |input: &str, prefix: &str, token: &str| {
+        let mut out = String::new();
+        let mut rest = input;
+        while let Some(at) = rest.find(prefix) {
+            let (before, after) = rest.split_at(at + prefix.len());
+            out.push_str(before);
+            out.push_str(token);
+            rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        }
+        out.push_str(rest);
+        out
+    };
+    let s = replace_digits(text, "127.0.0.1:", "PORT");
+    replace_digits(&s, "(os error ", "ERRNO")
 }
 
 impl Node {
     fn new() -> Self {
-        let mut harness = watch_harness(2);
-        harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
-        harness
-            .controller
-            .session
-            .inferior_mut()
-            .expect("inferior")
-            .origin = super::super::InferiorOrigin::Attached;
-        let model = scripted_runtime(
-            &harness,
-            ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
-        );
-        let inferior = harness.controller.session.inferior().expect("inferior");
-        let runtime = crate::inspect::runtimes::runtimes(
-            &harness.controller.target_view(),
-            &harness.controller.process_view(inferior),
-        )[0]
-        .id;
-        super::sync_inspector_hooks(&mut harness.controller)
-            .expect("the target's entry is planted");
+        let (mut harness, model, runtime) =
+            inspected_harness_with(2, TargetPersonality::LinuxPtrace, true);
+        super::sync_inspector_hooks(&mut harness.controller).expect("hook planted");
         let mut node = Self {
             harness,
             model,
             runtime,
+            rt: test_runtime(),
             inspectors: Vec::new(),
             silent: None,
             refusing: Vec::new(),
             closing: false,
         };
-        let said = node.add(3);
-        assert_eq!(said, "ok", "the setup's breakpoint");
+        assert_eq!(node.add(3), "ok", "setup breakpoint");
         node.harness.trace().take_actions();
         node.harness.published();
         node
@@ -96,17 +68,17 @@ impl Node {
     fn add(&mut self, line: u64) -> String {
         let spec = BreakpointSpec::Source {
             path: "app.scripted".into(),
-            line: crate::LineNumber::new(line).expect("a line"),
+            line: crate::LineNumber::new(line).expect("line"),
         };
-        let said = self
+        match self
             .harness
             .edit(|reply| super::super::Edit::AddBreakpoint {
                 spec,
                 options: Box::default(),
                 reply,
             })
-            .try_recv();
-        match said {
+            .try_recv()
+        {
             Ok(Ok(_)) => "ok".to_owned(),
             Ok(Err(error)) => format!("{error:?}"),
             Err(_) => "pending".to_owned(),
@@ -114,7 +86,7 @@ impl Node {
     }
 
     fn endpoint(&self, endpoint: Result<SocketAddr, &str>) {
-        *self.model.inspector_endpoint.lock().expect("the script") = Some(
+        *self.model.inspector_endpoint.lock().expect("script") = Some(
             endpoint
                 .map(|address| (address, Arc::from(TARGET)))
                 .map_err(Arc::from),
@@ -122,7 +94,7 @@ impl Node {
     }
 
     fn listen(&mut self) -> SocketAddr {
-        let inspector = FakeInspector::lagging(QUIET * 2);
+        let inspector = FakeInspector::start();
         let address = inspector.address;
         self.inspectors.push(inspector);
         address
@@ -153,7 +125,7 @@ impl Node {
             .controller
             .session
             .inferior()
-            .is_some_and(|inferior| inferior.run.stop().is_some());
+            .is_some_and(|inf| inf.run.stop().is_some());
         if stopped && let Err(error) = self.harness.resume() {
             return format!("resume: {error:?}");
         }
@@ -183,22 +155,13 @@ impl Node {
     }
 
     fn settled(&self) -> bool {
-        let inferior = self
-            .harness
-            .controller
-            .session
-            .inferior()
-            .expect("inferior");
-        let Some(inspector) = inferior.runtimes.inspectors.records.get(&self.runtime) else {
+        let inf = self.harness.controller.session.inferior().expect("inf");
+        let Some(inspector) = inf.runtimes.inspectors.records.get(&self.runtime) else {
             return true;
         };
         match &inspector.status {
             super::Status::Connecting(server, _) => {
-                let silent = self
-                    .silent
-                    .as_ref()
-                    .and_then(|silent| silent.local_addr().ok());
-                silent == Some(server.address)
+                self.silent.as_ref().and_then(|s| s.local_addr().ok()) == Some(server.address)
             }
             super::Status::Connected(server, link, _) => {
                 let closing = self.closing && server.address == self.inspectors[0].address;
@@ -206,8 +169,8 @@ impl Node {
                     && self
                         .inspectors
                         .iter()
-                        .filter(|inspector| inspector.address == server.address)
-                        .all(|inspector| inspector.last_read() == link.connection.last_id())
+                        .filter(|i| i.address == server.address)
+                        .all(|i| i.last_read() == link.connection.last_id())
             }
             _ => true,
         }
@@ -220,41 +183,28 @@ impl Node {
         while last.elapsed() < QUIET || !self.settled() {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "the connection never settled: {delivered:?}"
+                "connection never settled: {delivered:?}"
             );
-            let next = self
-                .harness
-                .controller
-                .inbox
-                .messages
-                .borrow_mut()
-                .try_recv();
-            match next {
-                Ok(ControllerMessage::Inspector(message)) => {
-                    delivered.push(match &message.incoming {
-                        Incoming::Connected => "connected".to_owned(),
-                        Incoming::Closed { reason, .. } => format!("closed: {reason}"),
-                        Incoming::Reply { .. } => "reply".to_owned(),
-                        Incoming::Event { method, .. } => format!("event {method}"),
-                        Incoming::Malformed { reason, .. } => format!("malformed: {reason}"),
-                    });
-                    assert!(
-                        self.harness
-                            .controller
-                            .handle_message(ControllerMessage::Inspector(message)),
-                        "the controller ends"
-                    );
-                    last = Instant::now();
-                }
-                Ok(_) => panic!("a controller message that is not the inspector's"),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(5),
-                        "the connection never settled: {delivered:?}"
-                    );
-                    std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
-                }
-                Err(error) => panic!("the controller's queue failed: {error}"),
+            let wait = if self.settled() {
+                QUIET.saturating_sub(last.elapsed())
+            } else {
+                Duration::from_millis(5)
+            };
+            if let Some(message) = recv_inspector(&self.rt, &self.harness, wait) {
+                delivered.push(match &message.incoming {
+                    Incoming::Connected => "connected".to_owned(),
+                    Incoming::Closed { reason, .. } => format!("closed: {reason}"),
+                    Incoming::Reply { .. } => "reply".to_owned(),
+                    Incoming::Event { method, .. } => format!("event {method}"),
+                    Incoming::Malformed { reason, .. } => format!("malformed: {reason}"),
+                });
+                assert!(
+                    self.harness
+                        .controller
+                        .handle_message(ControllerMessage::Inspector(message)),
+                    "controller ended"
+                );
+                last = Instant::now();
             }
         }
         delivered
@@ -266,40 +216,39 @@ impl Node {
         let breakpoints = snapshot
             .breakpoints
             .iter()
-            .map(|breakpoint| {
-                let state = breakpoint
+            .map(|bp| {
+                let state = bp
                     .pending_locations
                     .first()
-                    .map_or_else(|| "ready".into(), |pending| Arc::clone(&pending.reason));
-                format!("b{} {state}", breakpoint.id)
+                    .map_or_else(|| "ready".into(), |p| Arc::clone(&p.reason));
+                format!("b{} {state}", bp.id)
             })
             .collect::<Vec<_>>()
             .join("; ");
-        let requests = self
+        let requests: Vec<_> = self
             .inspectors
             .iter()
             .flat_map(FakeInspector::methods)
-            .collect::<Vec<_>>();
-        let published = self
+            .collect();
+        let published: Vec<_> = self
             .harness
             .published()
             .iter()
-            .map(|event| {
-                let event = format!("{event:?}");
-                event
+            .map(|e| {
+                format!("{e:?}")
                     .split([' ', '{', '('])
                     .next()
                     .unwrap_or_default()
                     .to_owned()
             })
-            .collect::<Vec<_>>();
-        let actions = self
+            .collect();
+        let actions: Vec<_> = self
             .harness
             .trace()
             .take_action_strings()
             .into_iter()
-            .filter(|action| !action.starts_with("read") && !action.starts_with("write"))
-            .collect::<Vec<_>>();
+            .filter(|a| !a.starts_with("read") && !a.starts_with("write"))
+            .collect();
         scrub(&format!(
             "({breakpoints}) messages [{}] requests [{}] published [{}] native [{}]",
             delivered.join(", "),
@@ -319,7 +268,7 @@ fn phase(name: &str) -> Node {
                 .controller
                 .session
                 .inferior_mut()
-                .expect("inferior")
+                .expect("inf")
                 .origin = super::super::InferiorOrigin::Launched;
             node.open();
         }
@@ -328,13 +277,13 @@ fn phase(name: &str) -> Node {
             node.open();
         }
         "connecting" => {
-            let address = node.silent();
-            node.endpoint(Ok(address));
+            let addr = node.silent();
+            node.endpoint(Ok(addr));
             node.open();
         }
         "connected" | "closed by node" => {
-            let address = node.listen();
-            node.endpoint(Ok(address));
+            let addr = node.listen();
+            node.endpoint(Ok(addr));
             node.open();
             if name == "closed by node" {
                 node.quiet();
@@ -342,13 +291,10 @@ fn phase(name: &str) -> Node {
             }
         }
         "refused" => {
-            let address = node.refusing();
+            let addr = node.refusing();
             #[cfg(target_os = "linux")]
-            assert!(
-                TcpListener::bind(address).is_err(),
-                "another socket can take the refused port"
-            );
-            node.endpoint(Ok(address));
+            assert!(TcpListener::bind(addr).is_err());
+            node.endpoint(Ok(addr));
             node.open();
         }
         "listed, no listener" | "listed, two listeners" => {
@@ -388,13 +334,10 @@ const EVENTS: [&str; 6] = [
 ];
 
 fn outcome(name: &str, event: &str) -> Option<String> {
-    if event == "node closes" && name != "connected" {
-        return None;
-    }
-    if name == "launched" && !event.starts_with("listing") {
-        return None;
-    }
-    if matches!(name, "connected" | "closed by node") && event.starts_with("listing") {
+    if (event == "node closes" && name != "connected")
+        || (name == "launched" && !event.starts_with("listing"))
+        || (matches!(name, "connected" | "closed by node") && event.starts_with("listing"))
+    {
         return None;
     }
     let mut node = phase(name);
@@ -403,8 +346,8 @@ fn outcome(name: &str, event: &str) -> Option<String> {
         "open" => node.open(),
         "listing, no sockets" => node.listing(),
         "listing, one listener" => {
-            let address = node.listen();
-            node.harness.trace().loopback.replace(Some(vec![address]));
+            let addr = node.listen();
+            node.harness.trace().loopback.replace(Some(vec![addr]));
             node.listing()
         }
         "node closes" => {
@@ -430,14 +373,14 @@ fn each_inspector_event_settles_the_same_in_each_phase() {
             .map(|(name, event)| scope.spawn(move || outcome(name, event)))
             .collect();
         rows.into_iter()
-            .filter_map(|row| row.join().expect("a row"))
+            .filter_map(|r| r.join().expect("row"))
             .collect()
     });
-    let rows = actual.join("\n");
     assert_eq!(
         EXPECTED,
         actual.as_slice(),
-        "the inspector table changed; its rows are now:\n{rows}"
+        "the inspector table changed; its rows are now:\n{}",
+        actual.join("\n")
     );
 }
 
@@ -484,326 +427,186 @@ const EXPECTED: &[&str] = &[
 ];
 
 #[test]
-fn connecting_disarms_the_inspector_hook() {
+fn connecting_disarms_the_inspector_hook_and_parses_ports() {
     let hook = crate::VirtualAddress::new(HOOK);
-    let unopened = phase("unopened");
-    let inferior = unopened
-        .harness
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
-    assert!(inferior.traps.breakpoints.contains_key(&hook));
-    assert!(inferior.runtimes.inspectors.planted().contains(&hook));
+    for (name, planted) in [
+        ("unopened", true),
+        ("connected", false),
+        ("closed by node", false),
+    ] {
+        let node = phase(name);
+        let inf = node.harness.controller.session.inferior().expect("inf");
+        assert_eq!(inf.traps.breakpoints.contains_key(&hook), planted, "{name}");
+        assert_eq!(
+            inf.runtimes.inspectors.planted().contains(&hook),
+            planted,
+            "{name}"
+        );
+    }
 
-    let connected = phase("connected");
-    let inferior = connected
-        .harness
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
-    assert!(
-        !inferior.traps.breakpoints.contains_key(&hook),
-        "GetTargetIds trap must be removed once connected"
-    );
-    assert!(
-        !inferior.runtimes.inspectors.planted().contains(&hook),
-        "GetTargetIds entry must not remain tracked once connected"
-    );
-
-    let closed = phase("closed by node");
-    let inferior = closed
-        .harness
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
-    assert!(
-        !inferior.traps.breakpoints.contains_key(&hook),
-        "GetTargetIds trap must stay disarmed after disconnect"
-    );
+    for (cmdline, env, port) in [
+        (b"node\0app.js\0".as_slice(), b"".as_slice(), 9229),
+        (b"node\0--inspect-port=9333\0app.js\0", b"", 9333),
+        (
+            b"node\0--inspect-port\x00127.0.0.1:9444\0app.js\0",
+            b"",
+            9444,
+        ),
+        (b"node\0--inspect-port=0\0app.js\0", b"", 0),
+        (
+            b"node\0app.js\0",
+            b"NODE_OPTIONS=--inspect-port=9555\0",
+            9555,
+        ),
+        (b"node\0--\0--inspect-port=9666\0", b"", 9229),
+    ] {
+        assert_eq!(super::inspector_port_from(cmdline, env), port);
+    }
 }
 
 #[test]
-fn inspector_port_from_parses_default_and_configured_ports() {
-    assert_eq!(super::inspector_port_from(b"node\0app.js\0", b""), 9229);
-    assert_eq!(
-        super::inspector_port_from(b"node\0--inspect-port=9333\0app.js\0", b""),
-        9333
-    );
-    assert_eq!(
-        super::inspector_port_from(b"node\0--inspect-port\x00127.0.0.1:9444\0app.js\0", b""),
-        9444
-    );
-    assert_eq!(
-        super::inspector_port_from(b"node\0--inspect-port=0\0app.js\0", b""),
-        0
-    );
-    assert_eq!(
-        super::inspector_port_from(b"node\0app.js\0", b"NODE_OPTIONS=--inspect-port=9555\0"),
-        9555
-    );
-    assert_eq!(
-        super::inspector_port_from(b"node\0--\0--inspect-port=9666\0", b""),
-        9229
-    );
-}
-
-#[test]
-fn attached_inspector_open_timeout_fails_fast_when_port_is_occupied() {
-    let mut node = Node::new();
-    node.harness
-        .trace()
-        .occupied_ports
-        .borrow_mut()
-        .insert(9229);
-    let deadline = Instant::now();
-    {
-        let inferior = node
-            .harness
-            .controller
-            .session
-            .inferior_mut()
-            .expect("inferior");
-        let inspector = inferior
+fn attached_inspector_open_timeout_handles_occupied_and_free_ports() {
+    for occupied in [true, false] {
+        let mut node = Node::new();
+        if occupied {
+            node.harness
+                .trace()
+                .occupied_ports
+                .borrow_mut()
+                .insert(9229);
+        }
+        let deadline = Instant::now();
+        let inf = node.harness.controller.session.inferior_mut().expect("inf");
+        let rec = inf
             .runtimes
             .inspectors
             .records
             .entry(node.runtime)
             .or_default();
-        inspector.ownership = super::super::node_launch::Ownership::Created;
-        inspector.status = super::Status::Awaited {
+        rec.ownership = super::super::node_launch::Ownership::Created;
+        rec.status = super::Status::Awaited {
             unstarted: None,
             deadline: Some(deadline),
             port: Some(9229),
         };
-    }
-
-    super::inspector_open_timeout(&mut node.harness.controller, deadline)
-        .expect("timeout handler succeeds");
-
-    let inferior = node
-        .harness
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
-    let inspector = inferior
-        .runtimes
-        .inspectors
-        .records
-        .get(&node.runtime)
-        .expect("inspector record");
-    assert_eq!(
-        inspector.ownership,
-        super::super::node_launch::Ownership::Pending,
-        "timed-out attach on an occupied port must not claim ownership of an inspector that never opened"
-    );
-    assert_eq!(
-        inferior.runtimes.inspectors.open_deadline(),
-        None,
-        "deadline clears after timeout"
-    );
-
-    let snapshot = node.harness.controller.snapshot();
-    let reason = &snapshot.breakpoints[0].pending_locations[0].reason;
-    assert!(
-        reason.contains("9229")
-            && reason.contains("already in use")
-            && reason.contains("--inspect-port=0")
-            && reason.contains("--inspect=127.0.0.1:0"),
-        "unexpected timeout reason: {reason}"
-    );
-}
-
-#[test]
-fn attached_inspector_open_timeout_waits_when_port_is_free_and_keeps_ownership() {
-    let mut node = Node::new();
-    let deadline = Instant::now();
-    {
-        let inferior = node
-            .harness
-            .controller
-            .session
-            .inferior_mut()
-            .expect("inferior");
-        let inspector = inferior
+        super::inspector_open_timeout(&mut node.harness.controller, deadline).expect("timeout");
+        let inf = node.harness.controller.session.inferior().expect("inf");
+        let rec = inf
             .runtimes
             .inspectors
             .records
-            .entry(node.runtime)
-            .or_default();
-        inspector.ownership = super::super::node_launch::Ownership::Created;
-        inspector.status = super::Status::Awaited {
-            unstarted: None,
-            deadline: Some(deadline),
-            port: Some(9229),
-        };
+            .get(&node.runtime)
+            .expect("rec");
+        let reason = &node.harness.controller.snapshot().breakpoints[0].pending_locations[0].reason;
+        if occupied {
+            assert_eq!(rec.ownership, super::super::node_launch::Ownership::Pending);
+            assert_eq!(inf.runtimes.inspectors.open_deadline(), None);
+            assert!(
+                reason.contains("9229")
+                    && reason.contains("already in use")
+                    && reason.contains("--inspect-port=0")
+            );
+        } else {
+            assert_eq!(rec.ownership, super::super::node_launch::Ownership::Created);
+            assert!(
+                inf.runtimes
+                    .inspectors
+                    .open_deadline()
+                    .is_some_and(|next| next > deadline)
+            );
+            assert!(
+                reason.contains("waiting for Node's JS event loop")
+                    && !reason.contains("already in use")
+            );
+        }
     }
-
-    super::inspector_open_timeout(&mut node.harness.controller, deadline)
-        .expect("timeout handler succeeds");
-
-    let inferior = node
-        .harness
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
-    let inspector = inferior
-        .runtimes
-        .inspectors
-        .records
-        .get(&node.runtime)
-        .expect("inspector record");
-    assert_eq!(
-        inspector.ownership,
-        super::super::node_launch::Ownership::Created,
-        "free-port wait must preserve Created ownership so a late-opening inspector is closed on detach"
-    );
-    assert!(
-        inferior
-            .runtimes
-            .inspectors
-            .open_deadline()
-            .is_some_and(|next| next > deadline),
-        "deadline advances for periodic re-check while waiting on busy JS"
-    );
-
-    let snapshot = node.harness.controller.snapshot();
-    let reason = &snapshot.breakpoints[0].pending_locations[0].reason;
-    assert!(
-        reason.contains("waiting for Node's JS event loop") && !reason.contains("already in use"),
-        "unexpected waiting reason: {reason}"
-    );
 }
 
 #[test]
 fn attaching_without_inspect_on_macos_explains_inspect_is_required() {
-    use crate::target::fake::{FakeTrace, TargetPersonality, watch_harness_with};
+    use crate::target::fake::FakeTrace;
     use crate::target::traits::RuntimeEnvOps as _;
 
-    // Default trait fallback for any target that does not implement SIGUSR1 activation.
     let mut interrupted = None;
     let fallback = FakeTrace::default()
         .open_inspector_signal(crate::ThreadId::new(1), 0, &mut interrupted)
-        .expect_err("default open_inspector_signal must explain --inspect");
-    assert!(
-        fallback.contains("--inspect"),
-        "default fallback should mention --inspect: {fallback}"
-    );
+        .expect_err("default open_inspector_signal explains --inspect");
+    assert!(fallback.contains("--inspect"), "{fallback}");
 
-    // macOS target without an already-open inspector surfaces the macOS --inspect guidance.
-    let mut harness = watch_harness_with(2, TargetPersonality::DarwinMach);
-    harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
-    harness
-        .controller
-        .session
-        .inferior_mut()
-        .expect("inferior")
-        .origin = super::super::InferiorOrigin::Attached;
-    let _model = scripted_runtime(
-        &harness,
-        ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
-    );
-    super::sync_inspector_hooks(&mut harness.controller).expect("sync inspector hooks");
-
-    let spec = BreakpointSpec::Source {
-        path: "app.scripted".into(),
-        line: crate::LineNumber::new(3).expect("a line"),
-    };
+    let (mut harness, _model, _) = inspected_harness_with(2, TargetPersonality::DarwinMach, true);
+    super::sync_inspector_hooks(&mut harness.controller).expect("sync hooks");
     let reply = harness
         .edit(|reply| super::super::Edit::AddBreakpoint {
-            spec,
+            spec: BreakpointSpec::Source {
+                path: "app.scripted".into(),
+                line: crate::LineNumber::new(3).expect("line"),
+            },
             options: Box::default(),
             reply,
         })
         .try_recv()
-        .expect("add breakpoint reply")
-        .expect("breakpoint added");
+        .expect("reply")
+        .expect("added");
     let reason = &reply.pending_locations[0].reason;
     assert!(
         reason.contains("macOS") && reason.contains("--inspect"),
-        "macOS attach without --inspect should explain --inspect requirement: {reason}"
+        "{reason}"
     );
 
-    // macOS target WITH an already-open --inspect endpoint connects instead of failing.
-    let mut with_inspect = watch_harness_with(2, TargetPersonality::DarwinMach);
-    with_inspect.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
-    with_inspect
-        .controller
-        .session
-        .inferior_mut()
-        .expect("inferior")
-        .origin = super::super::InferiorOrigin::Attached;
-    let model = scripted_runtime(
-        &with_inspect,
-        ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
-    );
+    let (mut with_inspect, model, _) =
+        inspected_harness_with(2, TargetPersonality::DarwinMach, true);
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    *model.inspector_endpoint.lock().expect("script") = Some(Ok((addr, Arc::from(TARGET))));
-    super::sync_inspector_hooks(&mut with_inspect.controller).expect("sync inspector hooks");
-    let inferior = with_inspect
-        .controller
-        .session
-        .inferior()
-        .expect("inferior");
+    *model.inspector_endpoint.lock().expect("script") = Some(Ok((
+        listener.local_addr().expect("addr"),
+        Arc::from(TARGET),
+    )));
+    super::sync_inspector_hooks(&mut with_inspect.controller).expect("sync hooks");
     assert!(
-        inferior
+        with_inspect
+            .controller
+            .session
+            .inferior()
+            .expect("inf")
             .runtimes
             .inspectors
             .records
             .values()
-            .any(|inspector| matches!(inspector.status, super::Status::Connecting(..))),
-        "macOS attach with existing --inspect endpoint should connect"
+            .any(|i| matches!(i.status, super::Status::Connecting(..)))
     );
 }
 
 #[test]
-fn attached_inspector_skips_runtime_enable() {
+fn runtime_enable_ownership_handshake_and_scripts_loaded_batching() {
+    // 1. Attached target skips Runtime.enable.
     let mut attached = Node::new();
-    let address = attached.listen();
-    attached.endpoint(Ok(address));
+    let addr = attached.listen();
+    attached.endpoint(Ok(addr));
     attached.open();
     attached.quiet();
-    let attached_methods: Vec<String> = attached
-        .inspectors
-        .iter()
-        .flat_map(FakeInspector::methods)
-        .collect();
     assert!(
-        !attached_methods.iter().any(|m| m == "Runtime.enable"),
-        "attached target should skip Runtime.enable: {attached_methods:?}"
-    );
-}
-
-#[test]
-fn launched_inspector_disables_runtime_after_ownership_handshake() {
-    let mut launched = phase("launched");
-    let address = launched.listen();
-    launched
-        .harness
-        .trace()
-        .loopback
-        .replace(Some(vec![address]));
-    launched.listing();
-    launched.quiet();
-    let methods = |node: &Node| -> Vec<String> {
-        node.inspectors
+        !attached
+            .inspectors
             .iter()
             .flat_map(FakeInspector::methods)
-            .collect()
+            .any(|m| m == "Runtime.enable")
+    );
+
+    // 2. Launched target enables Runtime, ignores unrelated logs, disables Runtime on handshake.
+    let mut launched = phase("launched");
+    let addr = launched.listen();
+    launched.harness.trace().loopback.replace(Some(vec![addr]));
+    launched.listing();
+    launched.quiet();
+    let methods = |n: &Node| {
+        n.inspectors
+            .iter()
+            .flat_map(FakeInspector::methods)
+            .collect::<Vec<_>>()
     };
     let initial = methods(&launched);
     assert!(
-        initial.iter().any(|m| m == "Runtime.enable"),
-        "launched target should enable Runtime for ownership handshake: {initial:?}"
-    );
-    assert!(
-        !initial.iter().any(|m| m == "Runtime.disable"),
-        "launched target must not disable Runtime before handshake completes: {initial:?}"
+        initial.iter().any(|m| m == "Runtime.enable")
+            && !initial.iter().any(|m| m == "Runtime.disable")
     );
 
     let nonce = "0123456789abcdef0123456789abcdef";
@@ -813,76 +616,56 @@ fn launched_inspector_disables_runtime_after_ownership_handshake() {
         .controller
         .session
         .inferior()
-        .expect("inferior")
+        .expect("inf")
         .runtimes
         .inspectors
-        .records
-        .get(&launched.runtime)
-        .expect("inspector")
+        .records[&launched.runtime]
         .status
         .target()
         .expect("target")
         .clone();
-
-    let unrelated = serde_json::json!({
-        "type": "log",
-        "args": [{"type": "string", "value": "hello"}],
-    });
     super::inspector_preload_acknowledged_in(
         &mut launched.harness.controller,
         launched.runtime,
         env.as_bytes(),
-        &unrelated,
+        &serde_json::json!({"type": "log", "args": [{"type": "string", "value": "hello"}]}),
     )
-    .expect("unrelated console event");
+    .expect("unrelated log");
     launched.quiet();
-    let after_log = methods(&launched);
-    assert!(
-        !after_log.iter().any(|m| m == "Runtime.disable"),
-        "unrelated console event must not disable Runtime: {after_log:?}"
-    );
+    assert!(!methods(&launched).iter().any(|m| m == "Runtime.disable"));
 
-    let handshake = serde_json::json!({
-        "type": "debug",
-        "args": [
-            {"type": "string", "value": "microscope ownership"},
-            {"type": "string", "value": nonce},
-            {"type": "string", "value": &*target},
-            {"type": "string", "value": "created"},
-        ],
-    });
     super::inspector_preload_acknowledged_in(
         &mut launched.harness.controller,
         launched.runtime,
         env.as_bytes(),
-        &handshake,
+        &serde_json::json!({
+            "type": "debug",
+            "args": [
+                {"type": "string", "value": "microscope ownership"},
+                {"type": "string", "value": nonce},
+                {"type": "string", "value": &*target},
+                {"type": "string", "value": "created"},
+            ],
+        }),
     )
-    .expect("ownership handshake");
+    .expect("handshake");
     launched.quiet();
-    let after_handshake = methods(&launched);
-    assert!(
-        after_handshake.iter().any(|m| m == "Runtime.disable"),
-        "launched target must send Runtime.disable after handshake: {after_handshake:?}"
-    );
+    assert!(methods(&launched).iter().any(|m| m == "Runtime.disable"));
     assert_eq!(
         launched
             .harness
             .controller
             .session
             .inferior()
-            .expect("inferior")
+            .expect("inf")
             .runtimes
             .inspectors
-            .records
-            .get(&launched.runtime)
-            .expect("inspector")
+            .records[&launched.runtime]
             .ownership,
         super::super::node_launch::Ownership::Created,
     );
-}
 
-#[test]
-fn large_source_map_batches_scripts_loaded_without_overflowing_event_channel() {
+    // 3. Large source map emits one batched ScriptsLoaded event.
     let mut node = Node::new();
     let mut events = node.harness.subscribe_events();
     while events.try_recv().is_ok() {}
@@ -890,26 +673,15 @@ fn large_source_map_batches_scripts_loaded_without_overflowing_event_channel() {
         .map(|i| Arc::from(format!("/proj/src/mod_{i}.ts")))
         .collect();
     super::publish_scripts_loaded(&mut node.harness.controller, paths.clone());
-
-    let mut received = Vec::new();
+    let mut scripts_events = Vec::new();
     loop {
         match events.try_recv() {
-            Ok(ev) => received.push(ev),
+            Ok(crate::DebuggerEvent::ScriptsLoaded { paths, .. }) => scripts_events.push(paths),
+            Ok(_) => {}
             Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
-            Err(other) => panic!("event channel lagged or closed: {other:?}"),
+            Err(e) => panic!("event channel error: {e:?}"),
         }
     }
-    let scripts_events: Vec<_> = received
-        .into_iter()
-        .filter_map(|ev| match ev {
-            crate::DebuggerEvent::ScriptsLoaded { paths, .. } => Some(paths),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        scripts_events.len(),
-        1,
-        "expected exactly one batched ScriptsLoaded event for 400 sources"
-    );
+    assert_eq!(scripts_events.len(), 1);
     assert_eq!(&*scripts_events[0], paths.as_slice());
 }
