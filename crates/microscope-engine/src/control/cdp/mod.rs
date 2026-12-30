@@ -1,20 +1,25 @@
-//! Dedicated-thread Chrome `DevTools` Protocol (`CDP`) `WebSocket` transport with nested
+//! Async Chrome `DevTools` Protocol (`CDP`) `WebSocket` transport with nested
 //! `NodeWorker` session tunneling (`sendMessageToWorker` / `receivedMessageFromWorker`).
 
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::os::fd::AsFd as _;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll};
 
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{Sink as _, SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
-use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{HandshakeError, Message, WebSocket};
-
-use crate::backend::WakeSignal;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{self, Message, protocol::WebSocketConfig};
 
 pub(super) const MAX_MESSAGE: usize = 64 << 20;
 
@@ -102,67 +107,90 @@ pub(super) enum Incoming {
 
 pub(super) struct Connection {
     shared: Arc<Shared>,
-    queue: SyncSender<Outgoing>,
+    queue: mpsc::Sender<Outgoing>,
+    close: watch::Sender<bool>,
     #[cfg(test)]
-    thread: Option<thread::JoinHandle<()>>,
+    done: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 struct Shared {
     ended: Mutex<Option<Arc<str>>>,
-    closing: AtomicBool,
     next_id: AtomicU64,
-
     outstanding: AtomicUsize,
-
-    wake: WakeSignal,
 }
 
 struct Outgoing {
     id: u64,
     session: Session,
-
     hops: Vec<(u64, Session)>,
     text: String,
 }
 
+fn cdp_runtime() -> io::Result<&'static tokio::runtime::Runtime> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("microscope-cdp")
+            .build()
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(runtime) => Ok(runtime),
+        Err(error) => Err(io::Error::other(error.clone())),
+    }
+}
+
+fn spawn_handle() -> io::Result<tokio::runtime::Handle> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        return Ok(handle);
+    }
+    Ok(cdp_runtime()?.handle().clone())
+}
+
 impl Connection {
-    pub(super) fn open(
-        address: SocketAddr,
-        path: &str,
-        sink: impl FnMut(Incoming) -> bool + Send + 'static,
-    ) -> io::Result<Self> {
-        let wake = WakeSignal::new()?;
+    pub(super) fn open<F, Fut>(address: SocketAddr, path: &str, sink: F) -> io::Result<Self>
+    where
+        F: FnMut(Incoming) -> Fut + Send + 'static,
+        Fut: Future<Output = bool> + Send,
+    {
+        let handle = spawn_handle()?;
         let shared = Arc::new(Shared {
             ended: Mutex::new(None),
-            closing: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             outstanding: AtomicUsize::new(0),
-            wake,
         });
+        let (queue, mut outgoing) = mpsc::channel(QUEUE_LENGTH);
+        let (close, close_rx) = watch::channel(false);
+        #[cfg(test)]
+        let (done_tx, done) = std::sync::mpsc::sync_channel(1);
 
-        let (queue, outgoing) = mpsc::sync_channel(QUEUE_LENGTH);
-        let mut transport = Transport {
-            sink: Box::new(sink),
-            pending: BTreeMap::new(),
-            stopped: false,
-            answered: false,
-        };
         let path = path.to_owned();
-        let thread_shared = Arc::clone(&shared);
-
-        let thread = thread::Builder::new().name("cdp".into()).spawn(move || {
-            let reason = transport.serve(address, &path, &thread_shared, &outgoing);
-            transport.finish(reason, &thread_shared, &outgoing);
-        })?;
-
-        #[cfg(not(test))]
-        drop(thread);
+        let task_shared = Arc::clone(&shared);
+        handle.spawn(async move {
+            let mut transport = Transport {
+                sink,
+                pending: BTreeMap::new(),
+                stopped: false,
+                answered: false,
+            };
+            let reason = transport
+                .serve(address, &path, &task_shared, &mut outgoing, close_rx)
+                .await;
+            transport.finish(reason, &task_shared, &mut outgoing).await;
+            drop(transport);
+            #[cfg(test)]
+            let _ = done_tx.send(());
+        });
 
         Ok(Self {
             shared,
             queue,
+            close,
             #[cfg(test)]
-            thread: Some(thread),
+            done: Some(done),
         })
     }
 
@@ -221,19 +249,17 @@ impl Connection {
         match queued {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => return Err(CdpError::QueueFull),
-            Err(TrySendError::Disconnected(_)) => {
-                return Err(CdpError::Closed("the transport thread ended".into()));
+            Err(TrySendError::Closed(_)) => {
+                return Err(CdpError::Closed("the transport task ended".into()));
             }
         }
 
         crate::count!("v8_requests", 1);
-        self.shared.wake();
         Ok(RequestId(id))
     }
 
     pub(super) fn close(&self) {
-        self.shared.closing.store(true, Ordering::Release);
-        self.shared.wake();
+        let _ = self.close.send(true);
     }
 
     #[cfg(test)]
@@ -244,8 +270,8 @@ impl Connection {
     #[cfg(test)]
     fn join(&mut self) {
         self.close();
-        if let Some(thread) = self.thread.take() {
-            assert!(thread.join().is_ok(), "the transport thread panicked");
+        if let Some(done) = self.done.take() {
+            assert!(done.recv().is_ok(), "the transport task panicked");
         }
     }
 }
@@ -253,16 +279,6 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.close();
-    }
-}
-
-impl Shared {
-    fn wake(&self) {
-        self.wake.signal();
-    }
-
-    fn closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
     }
 }
 
@@ -274,156 +290,194 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// stall on Linux's 40 ms delayed-ACK timer.
 struct QuickAck(TcpStream);
 
-impl Read for QuickAck {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.0.read(buffer)?;
-        if read > 0 {
-            crate::backend::set_tcp_quickack(&self.0)?;
+impl AsyncRead for QuickAck {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let ready = Pin::new(&mut self.0).poll_read(cx, buf);
+        if matches!(ready, Poll::Ready(Ok(())))
+            && buf.filled().len() > before
+            && let Err(error) = crate::backend::set_tcp_quickack(self.0.as_fd())
+        {
+            return Poll::Ready(Err(error));
         }
-        Ok(read)
+        ready
     }
 }
 
-impl Write for QuickAck {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.0.write(buffer)
+impl AsyncWrite for QuickAck {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
 
 struct Pending {
     session: Session,
-
     target: Session,
-
     owner: u64,
 }
 
-struct Transport {
-    sink: Box<dyn FnMut(Incoming) -> bool + Send>,
+struct Transport<F> {
+    sink: F,
     pending: BTreeMap<u64, Pending>,
     stopped: bool,
-
     answered: bool,
 }
 
-impl Transport {
-    fn serve(
+impl<F, Fut> Transport<F>
+where
+    F: FnMut(Incoming) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    async fn serve(
         &mut self,
         address: SocketAddr,
         path: &str,
         shared: &Shared,
-        outgoing: &Receiver<Outgoing>,
+        outgoing: &mut mpsc::Receiver<Outgoing>,
+        mut close_rx: watch::Receiver<bool>,
     ) -> Arc<str> {
-        let stream = match connect(address, shared) {
-            Ok(Some(stream)) => stream,
-            Ok(None) => return closed_by_caller(),
-            Err(error) => return format!("cannot connect to {address}: {error}").into(),
+        let stream = tokio::select! {
+            biased;
+            () = closed_signal(&mut close_rx) => return closed_by_caller(),
+            connected = TcpStream::connect(address) => match connected {
+                Ok(stream) => stream,
+                Err(error) => return format!("cannot connect to {address}: {error}").into(),
+            },
         };
-        let mut socket = match handshake(stream, address, path, shared) {
-            Ok(Some(socket)) => socket,
-            Ok(None) => return closed_by_caller(),
-            Err(reason) => return reason,
+        if let Err(error) = stream.set_nodelay(true) {
+            return format!("cannot connect to {address}: {error}").into();
+        }
+
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let url = format!("ws://{address}{path}");
+        let socket = tokio::select! {
+            biased;
+            () = closed_signal(&mut close_rx) => return closed_by_caller(),
+            handshake = tokio_tungstenite::client_async_with_config(
+                url,
+                QuickAck(stream),
+                Some(config),
+            ) => match handshake {
+                Ok((socket, _)) => socket,
+                Err(error) => return format!("the WebSocket handshake failed: {error}").into(),
+            },
         };
 
-        if !self.deliver(Incoming::Connected) {
+        if !self.deliver(Incoming::Connected).await {
             return receiver_stopped();
         }
 
+        self.serve_socket(socket, shared, outgoing, close_rx).await
+    }
+
+    async fn serve_socket<S>(
+        &mut self,
+        socket: WebSocketStream<S>,
+        shared: &Shared,
+        outgoing: &mut mpsc::Receiver<Outgoing>,
+        mut close_rx: watch::Receiver<bool>,
+    ) -> Arc<str>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let (mut writer, mut reader) = socket.split();
+        let mut flushing = false;
+        let mut outgoing_open = true;
+        let mut pending_text: Option<String> = None;
+
         loop {
-            if shared.closing() {
-                self.answered = close(&mut socket);
+            if *close_rx.borrow() {
+                self.answered = close_socket(&mut writer, &mut reader).await;
                 return closed_by_caller();
             }
 
-            let blocked = match self.write_requests(&mut socket, outgoing) {
-                Ok(waiting) => waiting,
-                Err(error) => return format!("cannot write a request: {error}").into(),
-            };
+            tokio::select! {
+                biased;
 
-            match wait(socket.get_ref().0.as_fd(), true, blocked, shared) {
-                Ok(false) => continue,
-                Ok(true) => {}
-                Err(error) => return format!("cannot poll the inspector socket: {error}").into(),
-            }
+                () = closed_signal(&mut close_rx) => {
+                    self.answered = close_socket(&mut writer, &mut reader).await;
+                    return closed_by_caller();
+                }
 
-            loop {
-                match socket.read() {
-                    Ok(Message::Text(text)) => {
-                        if !self.receive(text.as_str(), shared) {
-                            return receiver_stopped();
+                res = drive_writer(&mut writer, &mut pending_text), if flushing || pending_text.is_some() => {
+                    match res {
+                        Ok(()) => flushing = false,
+                        Err(error) => return format!("cannot write a request: {error}").into(),
+                    }
+                }
+
+                maybe_req = outgoing.recv(), if outgoing_open && pending_text.is_none() && !flushing => {
+                    match maybe_req {
+                        Some(req) => {
+                            self.register(&req);
+                            pending_text = Some(req.text);
+                            flushing = true;
                         }
+                        None => outgoing_open = false,
                     }
-                    Ok(Message::Binary(_)) => {
-                        let malformed = Incoming::Malformed {
-                            session: Session::main(),
-                            reason: "a binary frame".into(),
-                        };
-                        if !self.deliver(malformed) {
-                            return receiver_stopped();
-                        }
-                    }
-                    Ok(Message::Close(frame)) => {
-                        return match frame {
-                            Some(frame) => format!(
-                                "the inspector closed the connection: {} {}",
-                                frame.code, frame.reason
-                            )
-                            .into(),
-                            None => "the inspector closed the connection".into(),
-                        };
-                    }
+                }
 
-                    Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
-                    Err(tungstenite::Error::Io(error))
-                        if error.kind() == io::ErrorKind::WouldBlock =>
-                    {
-                        break;
-                    }
-                    Err(
-                        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed,
-                    ) => {
-                        return "the inspector closed the connection".into();
-                    }
-                    Err(error) => {
-                        return format!("the inspector connection failed: {error}").into();
+                item = reader.next() => {
+                    match item {
+                        Some(Ok(Message::Text(text))) => {
+                            if !self.receive(text.as_str(), shared).await {
+                                return receiver_stopped();
+                            }
+                        }
+                        Some(Ok(Message::Binary(_))) => {
+                            let malformed = Incoming::Malformed {
+                                session: Session::main(),
+                                reason: "a binary frame".into(),
+                            };
+                            if !self.deliver(malformed).await {
+                                return receiver_stopped();
+                            }
+                        }
+                        Some(Ok(Message::Close(frame))) => {
+                            return match frame {
+                                Some(frame) => format!(
+                                    "the inspector closed the connection: {} {}",
+                                    frame.code, frame.reason
+                                )
+                                .into(),
+                                None => "the inspector closed the connection".into(),
+                            };
+                        }
+                        Some(Ok(Message::Ping(_))) => {
+                            flushing = true;
+                        }
+                        Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
+                        Some(Err(
+                            tungstenite::Error::ConnectionClosed
+                            | tungstenite::Error::AlreadyClosed,
+                        ))
+                        | None => {
+                            return "the inspector closed the connection".into();
+                        }
+                        Some(Err(error)) => {
+                            return format!("the inspector connection failed: {error}").into();
+                        }
                     }
                 }
             }
-        }
-    }
-
-    fn write_requests(
-        &mut self,
-        socket: &mut WebSocket<impl Read + Write>,
-        outgoing: &Receiver<Outgoing>,
-    ) -> tungstenite::Result<bool> {
-        match socket.flush() {
-            Ok(()) => {}
-            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                return Ok(true);
-            }
-            Err(error) => return Err(error),
-        }
-        while let Ok(request) = outgoing.try_recv() {
-            self.register(&request);
-            match socket.write(Message::text(request.text)) {
-                Ok(()) => {}
-                Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                    return Ok(true);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        match socket.flush() {
-            Ok(()) => Ok(false),
-            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                Ok(true)
-            }
-            Err(error) => Err(error),
         }
     }
 
@@ -449,7 +503,7 @@ impl Transport {
         }
     }
 
-    fn receive(&mut self, text: &str, shared: &Shared) -> bool {
+    async fn receive(&mut self, text: &str, shared: &Shared) -> bool {
         let incoming = match decode(text) {
             Decoded::Event {
                 session,
@@ -468,9 +522,10 @@ impl Transport {
                     session,
                     method,
                     params,
-                });
+                })
+                .await;
                 if let Some(worker) = detached {
-                    self.detach_worker(&worker, shared);
+                    self.detach_worker(&worker, shared).await;
                 }
                 return !self.stopped;
             }
@@ -484,10 +539,10 @@ impl Transport {
                 None => return !self.stopped,
             },
         };
-        self.deliver(incoming)
+        self.deliver(incoming).await
     }
 
-    fn detach_worker(&mut self, worker: &Session, shared: &Shared) {
+    async fn detach_worker(&mut self, worker: &Session, shared: &Shared) {
         let mut requests = Vec::new();
         let before = self.pending.len();
         self.pending.retain(|&id, pending| {
@@ -507,7 +562,8 @@ impl Transport {
                 id: RequestId(id),
                 session,
                 result: Err(CdpError::Closed("the worker session detached".into())),
-            });
+            })
+            .await;
         }
     }
 
@@ -555,7 +611,12 @@ impl Transport {
         })
     }
 
-    fn finish(&mut self, reason: Arc<str>, shared: &Shared, outgoing: &Receiver<Outgoing>) {
+    async fn finish(
+        &mut self,
+        reason: Arc<str>,
+        shared: &Shared,
+        outgoing: &mut mpsc::Receiver<Outgoing>,
+    ) {
         lock(&shared.ended).get_or_insert_with(|| Arc::clone(&reason));
         while let Ok(request) = outgoing.try_recv() {
             self.register(&request);
@@ -574,56 +635,69 @@ impl Transport {
                 session: entry.session,
                 result: Err(CdpError::Closed(Arc::clone(&reason))),
             };
-            if !self.deliver(reply) {
+            if !self.deliver(reply).await {
                 return;
             }
         }
         let answered = self.answered;
-        self.deliver(Incoming::Closed { reason, answered });
+        self.deliver(Incoming::Closed { reason, answered }).await;
     }
 
-    fn deliver(&mut self, incoming: Incoming) -> bool {
-        if !self.stopped && !(self.sink)(incoming) {
+    async fn deliver(&mut self, incoming: Incoming) -> bool {
+        if !self.stopped && !(self.sink)(incoming).await {
             self.stopped = true;
         }
         !self.stopped
     }
 }
 
-fn close(socket: &mut WebSocket<QuickAck>) -> bool {
-    let deadline = std::time::Instant::now() + CLOSE_ANSWER;
-    match socket.close(None) {
-        Ok(()) => {}
-        Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
-        Err(_) => return false,
+async fn drive_writer<S>(
+    writer: &mut SplitSink<WebSocketStream<S>, Message>,
+    pending_text: &mut Option<String>,
+) -> tungstenite::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if pending_text.is_some() {
+        std::future::poll_fn(|cx| Pin::new(&mut *writer).poll_ready(cx)).await?;
+        if let Some(text) = pending_text.take() {
+            Pin::new(&mut *writer).start_send(Message::text(text))?;
+        }
     }
+    writer.flush().await
+}
 
-    loop {
-        let writable = match socket.flush() {
-            Ok(()) => false,
-            Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => true,
-            Err(tungstenite::Error::ConnectionClosed) => return true,
+async fn closed_signal(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&closed| closed).await;
+}
+
+async fn close_socket<S>(
+    writer: &mut SplitSink<WebSocketStream<S>, Message>,
+    reader: &mut SplitStream<WebSocketStream<S>>,
+) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let run = async {
+        match writer.send(Message::Close(None)).await {
+            Ok(()) => {}
+            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                return true;
+            }
             Err(_) => return false,
-        };
-
-        loop {
-            match socket.read() {
+        }
+        while let Some(item) = reader.next().await {
+            match item {
                 Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => return true,
                 Ok(_) => {}
-                Err(tungstenite::Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                    break;
-                }
                 Err(_) => return false,
             }
         }
-
-        let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return false;
-        };
-        if crate::backend::poll_socket(socket.get_ref().0.as_fd(), true, writable, left).is_err() {
-            return false;
-        }
-    }
+        false
+    };
+    tokio::time::timeout(CLOSE_ANSWER, run)
+        .await
+        .unwrap_or(false)
 }
 
 fn closed_by_caller() -> Arc<str> {
@@ -632,75 +706,6 @@ fn closed_by_caller() -> Arc<str> {
 
 fn receiver_stopped() -> Arc<str> {
     "the receiver stopped".into()
-}
-
-fn connect(address: SocketAddr, shared: &Shared) -> io::Result<Option<TcpStream>> {
-    let socket = crate::backend::connect_nonblocking_socket(address)?;
-
-    while !wait(socket.as_fd(), false, true, shared)? {
-        if shared.closing() {
-            return Ok(None);
-        }
-    }
-    if let Some(error) = crate::backend::socket_error(socket.as_fd())? {
-        return Err(error);
-    }
-
-    let stream = TcpStream::from(socket);
-    stream.set_nodelay(true)?;
-    Ok(Some(stream))
-}
-
-fn handshake(
-    stream: TcpStream,
-    address: SocketAddr,
-    path: &str,
-    shared: &Shared,
-) -> Result<Option<WebSocket<QuickAck>>, Arc<str>> {
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
-    let url = format!("ws://{address}{path}");
-    let mut attempt = tungstenite::client::client_with_config(url, QuickAck(stream), Some(config));
-
-    loop {
-        match attempt {
-            Ok((socket, _)) => return Ok(Some(socket)),
-            Err(HandshakeError::Failure(error)) => {
-                return Err(format!("the WebSocket handshake failed: {error}").into());
-            }
-            Err(HandshakeError::Interrupted(middle)) => {
-                loop {
-                    match wait(middle.get_ref().get_ref().0.as_fd(), true, false, shared) {
-                        Ok(true) => break,
-                        Ok(false) if shared.closing() => return Ok(None),
-                        Ok(false) => {}
-                        Err(error) => {
-                            return Err(format!("cannot poll the inspector socket: {error}").into());
-                        }
-                    }
-                }
-                attempt = middle.handshake();
-            }
-        }
-    }
-}
-
-fn wait(
-    socket: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    shared: &Shared,
-) -> io::Result<bool> {
-    if shared.closing() {
-        return Ok(false);
-    }
-    let (socket_ready, wake_ready) =
-        crate::backend::poll_socket_and_wake(socket, readable, writable, &shared.wake)?;
-    if wake_ready {
-        shared.wake.drain();
-    }
-    Ok(socket_ready)
 }
 
 #[derive(Debug)]

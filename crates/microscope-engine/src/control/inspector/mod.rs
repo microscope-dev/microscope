@@ -976,15 +976,19 @@ fn open_connection<P: LiveTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId
     let sender = ctrl.message_sender.clone();
     let Server { target, address } = &server;
     let opened = Connection::open(*address, &format!("/{target}"), move |incoming| {
-        sender
-            .blocking_send(crate::backend::ControllerMessage::Inspector(
-                InspectorMessage {
-                    generation,
-                    runtime,
-                    incoming,
-                },
-            ))
-            .is_ok()
+        let sender = sender.clone();
+        async move {
+            sender
+                .send(crate::backend::ControllerMessage::Inspector(
+                    InspectorMessage {
+                        generation,
+                        runtime,
+                        incoming,
+                    },
+                ))
+                .await
+                .is_ok()
+        }
     });
     record!(
         "connecting to the inspector at {address}/{target}: {:?}",

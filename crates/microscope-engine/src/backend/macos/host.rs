@@ -1,6 +1,5 @@
 //! macOS-specific host queries (`libproc`, `dyld`, Mach `clock_gettime_nsec_np`,
-//! sysroot confinement, self-pipe `WakeSignal`) matching the symmetric `backend`
-//! host contract.
+//! sysroot confinement) matching the symmetric `backend` host contract.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -17,9 +16,7 @@ use crate::model::Tid;
 use crate::target::perf_types::{Mapped, ProcessIdentity};
 use crate::{LoadBias, ProcessId, ThreadId, VirtualAddress};
 
-use super::{
-    WakeSignal, debug_modules, dyld, process_path, process_start_time, sys, task, threads, tid_map,
-};
+use super::{debug_modules, dyld, process_path, process_start_time, sys, task, threads, tid_map};
 
 #[derive(Debug)]
 struct ProcessTableInner {
@@ -513,17 +510,8 @@ pub fn loopback_listeners(pid: ProcessId) -> std::result::Result<Vec<SocketAddr>
     Ok(sys::list_listening_loopback_sockets(raw))
 }
 
-pub const fn set_tcp_quickack(_stream: &std::net::TcpStream) -> io::Result<()> {
+pub const fn set_tcp_quickack(_fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
-}
-
-pub fn poll_socket_and_wake(
-    socket: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    wake: &WakeSignal,
-) -> io::Result<(bool, bool)> {
-    super::super::unix::poll_two(socket, readable, writable, wake.as_fd())
 }
 
 #[must_use]
@@ -654,10 +642,4 @@ pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
     drop(listener);
     drop(peer);
     Ok((OwnedFd::from(accepted), address))
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn has_thread_named(name: &str) -> bool {
-    super::threads::self_has_thread_named(name)
 }

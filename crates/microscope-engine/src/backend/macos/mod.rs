@@ -37,8 +37,7 @@ pub mod types;
 pub mod wire;
 
 use std::collections::BTreeMap;
-use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd as _, BorrowedFd};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -52,17 +51,16 @@ use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NamedProcess, ProcessId, Result};
 
 pub use debug_modules::in_system_cache;
+#[cfg(test)]
+pub use host::bind_unlistening_tcp_socket;
 pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,
     hardware_cycles_error_detail, host_cpu_model, jit_identify, list_attachable_processes,
     listening_tcp_ports, load_system_cached_module, loopback_listeners, mapped_executable_paths,
     monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
-    poll_socket_and_wake, process_began_by, process_cmdline, process_environ,
-    process_executable_path, set_tcp_quickack,
+    process_began_by, process_cmdline, process_environ, process_executable_path, set_tcp_quickack,
 };
-#[cfg(test)]
-pub use host::{bind_unlistening_tcp_socket, has_thread_named};
 pub use sys::{
     ProcessSummary, ProcessTaskStats, hostname, list_listening_loopback_sockets,
     list_listening_tcp_ports, os_product_version, process_task_stats,
@@ -329,37 +327,6 @@ pub fn attached_process_threads(
     pid: u32,
 ) -> (Option<String>, Vec<(crate::model::Tid, Option<String>)>) {
     ProcessHandle::from_pid(pid).attached_threads()
-}
-
-/// Self-pipe wakeup primitive mirroring Linux `eventfd` for the CDP transport.
-pub struct WakeSignal {
-    reader: io::PipeReader,
-    writer: io::PipeWriter,
-}
-
-impl WakeSignal {
-    pub fn new() -> io::Result<Self> {
-        let (reader, writer) = io::pipe()?;
-        sys::set_nonblocking(reader.as_fd())?;
-        sys::set_nonblocking(writer.as_fd())?;
-        Ok(Self { reader, writer })
-    }
-
-    pub fn signal(&self) {
-        let mut writer = &self.writer;
-        let _ = writer.write(&[1_u8]);
-    }
-
-    pub fn drain(&self) {
-        let mut reader = &self.reader;
-        let mut buf = [0_u8; 64];
-        while reader.read(&mut buf).is_ok_and(|n| n > 0) {}
-    }
-
-    #[must_use]
-    pub fn as_fd(&self) -> BorrowedFd<'_> {
-        self.reader.as_fd()
-    }
 }
 
 pub use crate::backend::types::Asleep;

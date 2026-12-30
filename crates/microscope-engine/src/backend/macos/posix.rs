@@ -16,9 +16,8 @@ use nix::time::{ClockId, clock_gettime};
 use nix::unistd::Pid;
 
 pub use crate::backend::unix::{
-    access_executable, connect_nonblocking_socket, effective_uid, hostname, mkfifo_0600, page_size,
-    poll_socket as poll_single, poll_two, set_cloexec, set_nonblocking, socket_error,
-    sparse_file_holes,
+    access_executable, effective_uid, hostname, mkfifo_0600, page_size, set_cloexec,
+    set_nonblocking, sparse_file_holes,
 };
 
 #[must_use]

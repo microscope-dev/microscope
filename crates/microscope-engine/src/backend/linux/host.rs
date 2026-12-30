@@ -1,11 +1,11 @@
-//! Linux-specific host queries (`/proc`, `openat2`, `eventfd`, `CLOCK_BOOTTIME`,
+//! Linux-specific host queries (`/proc`, `openat2`, `CLOCK_BOOTTIME`,
 //! `TCP_QUICKACK`) matching the symmetric `backend` host contract.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -489,39 +489,9 @@ fn parse_proc_ipv6(hex: &str) -> Option<std::net::Ipv6Addr> {
     Some(std::net::Ipv6Addr::from(octets))
 }
 
-pub struct WakeSignal(OwnedFd);
-
-impl WakeSignal {
-    pub fn new() -> io::Result<Self> {
-        use rustix::event::EventfdFlags;
-        Ok(Self(rustix::event::eventfd(
-            0,
-            EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK,
-        )?))
-    }
-
-    pub fn signal(&self) {
-        let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
-    }
-
-    pub fn drain(&self) {
-        let mut count = [0; 8];
-        let _ = rustix::io::read(&self.0, &mut count);
-    }
-}
-
-pub fn set_tcp_quickack(stream: &std::net::TcpStream) -> io::Result<()> {
-    rustix::net::sockopt::set_tcp_quickack(stream, true)?;
+pub fn set_tcp_quickack(fd: BorrowedFd<'_>) -> io::Result<()> {
+    rustix::net::sockopt::set_tcp_quickack(fd, true)?;
     Ok(())
-}
-
-pub fn poll_socket_and_wake(
-    socket: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    wake: &WakeSignal,
-) -> io::Result<(bool, bool)> {
-    super::super::unix::poll_two(socket, readable, writable, wake.0.as_fd())
 }
 
 #[must_use]
@@ -715,15 +685,6 @@ pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-IPv4"))?;
     Ok((socket, address))
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn has_thread_named(name: &str) -> bool {
-    fs::read_dir("/proc/self/task")
-        .expect("tasks")
-        .filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok())
-        .any(|comm| comm.trim() == name)
 }
 
 #[cfg(test)]
