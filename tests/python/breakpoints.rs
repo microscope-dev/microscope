@@ -388,25 +388,12 @@ async fn every_kind_of_breakpoint(build: &str) {
     run.session.shutdown().await;
 }
 
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_12() {
-    every_kind_of_breakpoint("3.12").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_14() {
-    every_kind_of_breakpoint("3.14").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_14t() {
-    every_kind_of_breakpoint("3.14t").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_standalone_3_14() {
-    every_kind_of_breakpoint("standalone-3.14").await;
-}
+crate::support::matrix_test!(async every_kind_of_breakpoint => [
+    every_kind_of_breakpoint_on_3_12 => "3.12",
+    every_kind_of_breakpoint_on_3_14 => "3.14",
+    every_kind_of_breakpoint_on_3_14t => "3.14t",
+    every_kind_of_breakpoint_on_standalone_3_14 => "standalone-3.14",
+]);
 
 #[tokio::test]
 async fn builtin_breakpoint_works_alongside_microscope_breakpoint() {

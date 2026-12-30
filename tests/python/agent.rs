@@ -458,15 +458,10 @@ async fn bootstrap_failure_reports_its_generation_through_the_owned_library() {
     }
 }
 
-#[tokio::test]
-async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_14() {
-    user_reentry_and_interruptions_are_visible_at_the_native_boundary("3.14").await;
-}
-
-#[tokio::test]
-async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_15t() {
-    user_reentry_and_interruptions_are_visible_at_the_native_boundary("3.15t").await;
-}
+crate::support::matrix_test!(async user_reentry_and_interruptions_are_visible_at_the_native_boundary => [
+    user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_14 => "3.14",
+    user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_15t => "3.15t",
+]);
 
 async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(interpreter: &str) {
     use crate::session::PythonSession;

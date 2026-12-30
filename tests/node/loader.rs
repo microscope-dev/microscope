@@ -271,17 +271,8 @@ async fn a_load_asks_nothing_of_v8_for_each_file(entry: &str) {
 
 // These run at the same time, each in its own process.
 
-#[tokio::test]
-async fn a_load_asks_nothing_of_v8_for_each_file_in_node_26() {
-    a_load_asks_nothing_of_v8_for_each_file("26").await;
-}
-
-#[tokio::test]
-async fn a_load_asks_nothing_of_v8_for_each_file_in_node_24() {
-    a_load_asks_nothing_of_v8_for_each_file("24").await;
-}
-
-#[tokio::test]
-async fn a_load_asks_nothing_of_v8_for_each_file_in_node_22() {
-    a_load_asks_nothing_of_v8_for_each_file("22").await;
-}
+crate::support::matrix_test!(async a_load_asks_nothing_of_v8_for_each_file => [
+    a_load_asks_nothing_of_v8_for_each_file_in_node_26 => "26",
+    a_load_asks_nothing_of_v8_for_each_file_in_node_24 => "24",
+    a_load_asks_nothing_of_v8_for_each_file_in_node_22 => "22",
+]);

@@ -251,30 +251,13 @@ fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil(inter
     assert_eq!(gil_values(&profile), wanted, "{interpreter}");
 }
 
-#[test]
-fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_12() {
-    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil("3.12");
-}
-
-#[test]
-fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_14() {
-    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil("3.14");
-}
-
-#[test]
-fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_14t() {
-    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil("3.14t");
-}
-
-#[test]
-fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_15() {
-    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil("3.15");
-}
-
-#[test]
-fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_standalone_3_14() {
-    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil("standalone-3.14");
-}
+crate::support::matrix_test!(sync stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil => [
+    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_12 => "3.12",
+    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_14 => "3.14",
+    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_14t => "3.14t",
+    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_3_15 => "3.15",
+    stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_standalone_3_14 => "standalone-3.14",
+]);
 
 fn live_snapshots_read_each_python_thread_as_it_runs(interpreter: &str) {
     let lines = lines();
@@ -343,30 +326,13 @@ fn live_snapshots_read_each_python_thread_as_it_runs(interpreter: &str) {
     }
 }
 
-#[test]
-fn live_snapshots_read_each_python_thread_as_it_runs_on_3_12() {
-    live_snapshots_read_each_python_thread_as_it_runs("3.12");
-}
-
-#[test]
-fn live_snapshots_read_each_python_thread_as_it_runs_on_3_14() {
-    live_snapshots_read_each_python_thread_as_it_runs("3.14");
-}
-
-#[test]
-fn live_snapshots_read_each_python_thread_as_it_runs_on_3_14t() {
-    live_snapshots_read_each_python_thread_as_it_runs("3.14t");
-}
-
-#[test]
-fn live_snapshots_read_each_python_thread_as_it_runs_on_3_15() {
-    live_snapshots_read_each_python_thread_as_it_runs("3.15");
-}
-
-#[test]
-fn live_snapshots_read_each_python_thread_as_it_runs_on_standalone_3_14() {
-    live_snapshots_read_each_python_thread_as_it_runs("standalone-3.14");
-}
+crate::support::matrix_test!(sync live_snapshots_read_each_python_thread_as_it_runs => [
+    live_snapshots_read_each_python_thread_as_it_runs_on_3_12 => "3.12",
+    live_snapshots_read_each_python_thread_as_it_runs_on_3_14 => "3.14",
+    live_snapshots_read_each_python_thread_as_it_runs_on_3_14t => "3.14t",
+    live_snapshots_read_each_python_thread_as_it_runs_on_3_15 => "3.15",
+    live_snapshots_read_each_python_thread_as_it_runs_on_standalone_3_14 => "standalone-3.14",
+]);
 
 #[test]
 fn the_python_package_records_what_the_program_marks() {

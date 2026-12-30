@@ -266,15 +266,10 @@ async fn each_value_reaches_the_program(interpreter: &str) {
     session.shutdown().await;
 }
 
-#[tokio::test]
-async fn each_value_reaches_the_program_on_3_14() {
-    each_value_reaches_the_program("3.14").await;
-}
-
-#[tokio::test]
-async fn each_value_reaches_the_program_on_3_15() {
-    each_value_reaches_the_program("3.15").await;
-}
+crate::support::matrix_test!(async each_value_reaches_the_program => [
+    each_value_reaches_the_program_on_3_14 => "3.14",
+    each_value_reaches_the_program_on_3_15 => "3.15",
+]);
 
 #[tokio::test]
 async fn a_free_threaded_interpreter_refuses_assignments() {

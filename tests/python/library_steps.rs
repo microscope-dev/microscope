@@ -103,25 +103,12 @@ async fn steps_pass_over_the_library(build: &str) {
     );
 }
 
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_12() {
-    steps_pass_over_the_library("3.12").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_14() {
-    steps_pass_over_the_library("3.14").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_15t() {
-    steps_pass_over_the_library("3.15t").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_debian() {
-    steps_pass_over_the_library("debian-3.13").await;
-}
+crate::support::matrix_test!(async steps_pass_over_the_library => [
+    steps_pass_over_the_library_on_3_12 => "3.12",
+    steps_pass_over_the_library_on_3_14 => "3.14",
+    steps_pass_over_the_library_on_3_15t => "3.15t",
+    steps_pass_over_the_library_on_debian => "debian-3.13",
+]);
 
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

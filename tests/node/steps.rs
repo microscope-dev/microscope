@@ -223,17 +223,8 @@ async fn steps_end_where_v8_ends_them(entry: &str) {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
-#[tokio::test]
-async fn javascript_steps_end_where_v8_ends_them_on_26() {
-    steps_end_where_v8_ends_them("26").await;
-}
-
-#[tokio::test]
-async fn javascript_steps_end_where_v8_ends_them_on_24() {
-    steps_end_where_v8_ends_them("24").await;
-}
-
-#[tokio::test]
-async fn javascript_steps_end_where_v8_ends_them_on_22() {
-    steps_end_where_v8_ends_them("22").await;
-}
+crate::support::matrix_test!(async steps_end_where_v8_ends_them => [
+    javascript_steps_end_where_v8_ends_them_on_26 => "26",
+    javascript_steps_end_where_v8_ends_them_on_24 => "24",
+    javascript_steps_end_where_v8_ends_them_on_22 => "22",
+]);

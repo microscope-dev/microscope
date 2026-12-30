@@ -172,12 +172,7 @@ async fn check_builds(nixpkgs: bool) {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-#[tokio::test]
-async fn steps_enter_an_addons_c_functions_and_come_back_where_v8_does() {
-    check_builds(false).await;
-}
-
-#[tokio::test]
-async fn steps_enter_an_addons_c_functions_and_come_back_on_nixpkgs_builds() {
-    check_builds(true).await;
-}
+crate::support::matrix_test!(async check_builds => [
+    steps_enter_an_addons_c_functions_and_come_back_where_v8_does => false,
+    steps_enter_an_addons_c_functions_and_come_back_on_nixpkgs_builds => true,
+]);

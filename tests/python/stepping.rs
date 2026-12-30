@@ -546,25 +546,12 @@ async fn steps_between_python_and_c_on_each_build() {
     }
 }
 
-#[tokio::test]
-async fn every_kind_of_step_on_3_12() {
-    every_kind_of_step("3.12").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_step_on_3_14() {
-    every_kind_of_step("3.14").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_step_on_3_14t() {
-    every_kind_of_step("3.14t").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_step_on_standalone_3_14() {
-    every_kind_of_step("standalone-3.14").await;
-}
+crate::support::matrix_test!(async every_kind_of_step => [
+    every_kind_of_step_on_3_12 => "3.12",
+    every_kind_of_step_on_3_14 => "3.14",
+    every_kind_of_step_on_3_14t => "3.14t",
+    every_kind_of_step_on_standalone_3_14 => "standalone-3.14",
+]);
 
 #[tokio::test]
 async fn pause_and_step_without_breakpoints_on_python_and_sleep() {

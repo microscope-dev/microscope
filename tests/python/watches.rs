@@ -188,22 +188,9 @@ async fn a_variable_is_watched_for_its_frames_life(interpreter: &str) {
     session.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_12() {
-    a_variable_is_watched_for_its_frames_life("3.12").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_14() {
-    a_variable_is_watched_for_its_frames_life("3.14").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_15t() {
-    a_variable_is_watched_for_its_frames_life("3.15t").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_standalone_3_14() {
-    a_variable_is_watched_for_its_frames_life("standalone-3.14").await;
-}
+crate::support::matrix_test!(async a_variable_is_watched_for_its_frames_life => [
+    a_variable_is_watched_for_its_frames_life_on_3_12 => "3.12",
+    a_variable_is_watched_for_its_frames_life_on_3_14 => "3.14",
+    a_variable_is_watched_for_its_frames_life_on_3_15t => "3.15t",
+    a_variable_is_watched_for_its_frames_life_on_standalone_3_14 => "standalone-3.14",
+]);

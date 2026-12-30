@@ -287,25 +287,12 @@ pub fn check(entry: &str) {
     );
 }
 
-#[test]
-fn live_snapshots_read_each_blocked_thread_on_26() {
-    check("26");
-}
-
-#[test]
-fn live_snapshots_read_each_blocked_thread_on_24() {
-    check("24");
-}
-
-#[test]
-fn live_snapshots_read_each_blocked_thread_on_nixpkgs_24() {
-    check("nixpkgs-24");
-}
-
-#[test]
-fn live_snapshots_read_each_blocked_thread_on_22() {
-    check("22");
-}
+crate::support::matrix_test!(sync check => [
+    live_snapshots_read_each_blocked_thread_on_26 => "26",
+    live_snapshots_read_each_blocked_thread_on_24 => "24",
+    live_snapshots_read_each_blocked_thread_on_nixpkgs_24 => "nixpkgs-24",
+    live_snapshots_read_each_blocked_thread_on_22 => "22",
+]);
 
 fn parked_at_checkpoint(rest: &[String]) -> bool {
     let function = |frame: &String| frame.split(' ').next().unwrap_or_default().to_owned();
