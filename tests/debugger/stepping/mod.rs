@@ -5,65 +5,31 @@ use super::*;
 #[tokio::test]
 async fn source_step_into_stops_after_the_physical_prologue_with_readable_parameters() {
     for case in entry_boundary_cases() {
-        let mut scenario = Scenario::new(
-            format!("step entry boundary {}", case.fixture),
-            Scenario::fixture(case.fixture),
-        );
-
+        let mut scenario = Scenario::launch(case.fixture);
         let expected = expected_physical_entry(&scenario, &case);
-        scenario
-            .add_source_breakpoint(case.source, case.call_line)
-            .await;
-
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to_line(case.source, case.call_line).await;
 
         let mut entered = false;
-
         for _ in 0..32 {
-            assert_eq!(
-                scenario.step_to_stop(StepKind::IntoSource).await,
-                StopReason::Step {
-                    kind: StepKind::IntoSource
-                },
-                "{} step-in terminated before entering {}",
-                case.fixture,
-                case.function
-            );
-
-            let location = scenario
-                .operation("step-in location", scenario.handle().current_location())
-                .await;
-
-            if location
-                .image
-                .function
-                .as_ref()
-                .is_some_and(|function| function.name.as_ref() == case.function)
-            {
+            scenario.step(StepKind::IntoSource).await;
+            if location_function(&location(&scenario).await) == Some(case.function) {
                 entered = true;
                 assert_entry_stop(&scenario, &case, expected).await;
                 break;
             }
         }
-
         assert!(
             entered,
             "{} did not enter {} within the source-step budget",
             case.fixture, case.function
         );
-
         scenario.shutdown().await;
     }
 }
 
 #[tokio::test]
 async fn clang_o0_inline_steps_cover_entry_body_return_caller_and_exit() {
-    let fixture = "stepping-boundaries-clang-o0";
-    let (mut scenario, _) =
-        launch_boundary_scenario("Clang O0 inline lifecycle".into(), fixture).await;
+    let (mut scenario, _) = launch_boundary_scenario("stepping-boundaries-clang-o0").await;
 
     let inlined = boundary_source_step(
         &mut scenario,
@@ -71,7 +37,6 @@ async fn clang_o0_inline_steps_cover_entry_body_return_caller_and_exit() {
         "first inline statement",
     )
     .await;
-
     assert_eq!(location_function(&inlined), Some("inline_adjust"));
     assert_eq!(location_line(&inlined), Some(24));
     let physical = inlined.image.physical_instance;
@@ -79,13 +44,12 @@ async fn clang_o0_inline_steps_cover_entry_body_return_caller_and_exit() {
     assert_eq!(boundary_sink_value(&scenario, sink).await, 0);
 
     for (expected_line, expected_sink) in [(25, 0), (26, 6)] {
-        let location =
+        let loc =
             boundary_source_step(&mut scenario, StepKind::OverSource, "next inline statement")
                 .await;
-
-        assert_eq!(location_line(&location), Some(expected_line));
-        assert_eq!(location_function(&location), Some("inline_adjust"));
-        assert_eq!(location.image.physical_instance, physical);
+        assert_eq!(location_line(&loc), Some(expected_line));
+        assert_eq!(location_function(&loc), Some("inline_adjust"));
+        assert_eq!(loc.image.physical_instance, physical);
         assert_eq!(
             boundary_sink_value(&scenario, sink).await,
             expected_sink,
@@ -99,7 +63,6 @@ async fn clang_o0_inline_steps_cover_entry_body_return_caller_and_exit() {
         "logical caller after inline return",
     )
     .await;
-
     assert_eq!(caller.image.physical_instance, physical);
     assert_eq!(location_function(&caller), Some("main"));
     assert_eq!(location_line(&caller), Some(30));
@@ -110,15 +73,10 @@ async fn clang_o0_inline_steps_cover_entry_body_return_caller_and_exit() {
         "statement following inline call",
     )
     .await;
-
     assert_eq!(location_function(&following_call), Some("main"));
     assert_eq!(location_line(&following_call), Some(31));
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
@@ -130,46 +88,34 @@ async fn next_walks_the_entire_boundary_fixture_to_a_normal_exit() {
         "stepping-boundaries-gcc-o2",
         "stepping-boundaries-clang-o2",
     ] {
-        let (mut scenario, _) =
-            launch_boundary_scenario(format!("full next walk {fixture}"), fixture).await;
-
+        let (mut scenario, _) = launch_boundary_scenario(fixture).await;
         let call = advance_to_boundary_inline_call(&mut scenario, fixture).await;
         let sink = fixture_symbol_address(&scenario, &call, "boundary_sink");
 
         for (expected_line, expected_sink) in [(31, 6), (33, 11), (34, 22), (35, 4)] {
             let mut reached = false;
-
             for _ in 0..3 {
-                let location = boundary_source_step(
+                let loc = boundary_source_step(
                     &mut scenario,
                     StepKind::OverSource,
                     "full next walk location",
                 )
                 .await;
-
-                assert_eq!(
-                    location_function(&location),
-                    Some("main"),
-                    "{fixture}: {location:?}"
-                );
-
-                let line = location_line(&location).expect("main next stop has source");
+                assert_eq!(location_function(&loc), Some("main"), "{fixture}: {loc:?}");
+                let line = location_line(&loc).expect("main next stop has source");
                 assert!(
                     line <= expected_line,
                     "{fixture} skipped past expected line {expected_line} to {line}"
                 );
-
                 if line == expected_line {
                     reached = true;
                     break;
                 }
             }
-
             assert!(
                 reached,
                 "{fixture} did not reach main line {expected_line} within the step budget"
             );
-
             assert_eq!(
                 boundary_sink_value(&scenario, sink).await,
                 expected_sink,
@@ -179,28 +125,18 @@ async fn next_walks_the_entire_boundary_fixture_to_a_normal_exit() {
 
         let mut exit = scenario.step_to_stop(StepKind::OverSource).await;
         if matches!(exit, StopReason::Step { .. }) {
-            let closing_brace = scenario
-                .operation(
-                    "optional closing-brace stop",
-                    scenario.handle().current_location(),
-                )
-                .await;
-
             assert_eq!(
-                location_line(&closing_brace),
+                location_line(&location(&scenario).await),
                 Some(36),
                 "{fixture} added an unexpected stop after main's return"
             );
-
             exit = scenario.step_to_stop(StepKind::OverSource).await;
         }
-
         assert_eq!(
             exit,
             StopReason::Exited(ExitStatus::Code(0)),
             "{fixture} did not preserve the inferior's normal exit while next completed"
         );
-
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
 }
@@ -213,21 +149,16 @@ async fn finish_distinguishes_inline_and_physical_frames_across_the_boundary_fix
         "stepping-boundaries-gcc-o2",
         "stepping-boundaries-clang-o2",
     ] {
-        let (mut scenario, main) =
-            launch_boundary_scenario(format!("inline and physical finish {fixture}"), fixture)
-                .await;
-
+        let (mut scenario, main) = launch_boundary_scenario(fixture).await;
         let main_physical = main.image.physical_instance;
 
         let inlined =
             boundary_source_step(&mut scenario, StepKind::IntoSource, "inline activation").await;
-
         assert_eq!(
             location_function(&inlined),
             Some("inline_adjust"),
             "{fixture}: {inlined:?}"
         );
-
         assert_eq!(inlined.image.physical_instance, main_physical);
         assert_eq!(location_line(&inlined), Some(24), "{fixture}: {inlined:?}");
         let sink = fixture_symbol_address(&scenario, &inlined, "boundary_sink");
@@ -239,7 +170,6 @@ async fn finish_distinguishes_inline_and_physical_frames_across_the_boundary_fix
 
         let after_inline =
             boundary_source_step(&mut scenario, StepKind::Out, "caller after inline finish").await;
-
         assert_eq!(after_inline.image.physical_instance, main_physical);
         assert_eq!(location_function(&after_inline), Some("main"));
         let after_inline_line = location_line(&after_inline).expect("inline finish has source");
@@ -249,7 +179,6 @@ async fn finish_distinguishes_inline_and_physical_frames_across_the_boundary_fix
         );
 
         advance_boundary_to_line(&mut scenario, fixture, 31).await;
-
         for case in [
             (31, "marked_returns", 11, 33),
             (33, "marked_returns", 22, 34),
@@ -264,7 +193,6 @@ async fn finish_distinguishes_inline_and_physical_frames_across_the_boundary_fix
             StopReason::Exited(ExitStatus::Code(0)),
             "{fixture} top-level finish did not preserve normal process exit"
         );
-
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
 }
@@ -272,9 +200,7 @@ async fn finish_distinguishes_inline_and_physical_frames_across_the_boundary_fix
 #[tokio::test]
 async fn rust_o0_inline_steps_cross_source_holes_and_return_to_the_caller() {
     let fixture = "stepping-boundaries-rust-o0";
-    let (mut scenario, _) =
-        launch_boundary_scenario("Rust O0 inline lifecycle".into(), fixture).await;
-
+    let (mut scenario, _) = launch_boundary_scenario(fixture).await;
     advance_boundary_to_line(&mut scenario, fixture, 39).await;
 
     let inlined = boundary_source_step(
@@ -283,7 +209,6 @@ async fn rust_o0_inline_steps_cross_source_holes_and_return_to_the_caller() {
         "first Rust inline statement",
     )
     .await;
-
     assert_eq!(location_function(&inlined), Some("inline_adjust"));
     assert_eq!(location_line(&inlined), Some(31));
     let physical = inlined.image.physical_instance;
@@ -291,16 +216,15 @@ async fn rust_o0_inline_steps_cross_source_holes_and_return_to_the_caller() {
     assert_eq!(boundary_sink_value(&scenario, sink).await, 0);
 
     for (expected_line, expected_sink) in [(32, 0), (33, 6)] {
-        let location = boundary_source_step(
+        let loc = boundary_source_step(
             &mut scenario,
             StepKind::OverSource,
             "next Rust inline statement",
         )
         .await;
-
-        assert_eq!(location_function(&location), Some("inline_adjust"));
-        assert_eq!(location_line(&location), Some(expected_line));
-        assert_eq!(location.image.physical_instance, physical);
+        assert_eq!(location_function(&loc), Some("inline_adjust"));
+        assert_eq!(location_line(&loc), Some(expected_line));
+        assert_eq!(loc.image.physical_instance, physical);
         assert_eq!(boundary_sink_value(&scenario, sink).await, expected_sink);
     }
 
@@ -310,7 +234,6 @@ async fn rust_o0_inline_steps_cross_source_holes_and_return_to_the_caller() {
         "Rust caller after inline return",
     )
     .await;
-
     assert_eq!(location_function(&caller), Some("main"));
     assert_eq!(location_line(&caller), Some(39));
     assert_eq!(caller.image.physical_instance, physical);
@@ -321,24 +244,17 @@ async fn rust_o0_inline_steps_cross_source_holes_and_return_to_the_caller() {
         "Rust statement following inline call",
     )
     .await;
-
     assert_eq!(location_function(&following_call), Some("main"));
     assert_eq!(location_line(&following_call), Some(40));
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn rust_o2_inline_steps_follow_optimized_statements_and_return_to_the_caller() {
     let fixture = "stepping-boundaries-rust-o2";
-    let (mut scenario, _) =
-        launch_boundary_scenario("Rust O2 inline lifecycle".into(), fixture).await;
-
+    let (mut scenario, _) = launch_boundary_scenario(fixture).await;
     advance_boundary_to_line(&mut scenario, fixture, 39).await;
 
     let first = boundary_source_step(
@@ -347,7 +263,6 @@ async fn rust_o2_inline_steps_follow_optimized_statements_and_return_to_the_call
         "first optimized Rust inline statement",
     )
     .await;
-
     assert_eq!(location_function(&first), Some("inline_adjust"));
     assert_eq!(location_line(&first), Some(31));
     let physical = first.image.physical_instance;
@@ -360,7 +275,6 @@ async fn rust_o2_inline_steps_follow_optimized_statements_and_return_to_the_call
         "second optimized Rust inline statement",
     )
     .await;
-
     assert_eq!(location_function(&second), Some("inline_adjust"));
     assert_eq!(location_line(&second), Some(32));
     assert_eq!(second.image.physical_instance, physical);
@@ -372,26 +286,19 @@ async fn rust_o2_inline_steps_follow_optimized_statements_and_return_to_the_call
         "optimized Rust caller after inline return",
     )
     .await;
-
     assert_eq!(location_function(&caller), Some("main"));
     assert_eq!(location_line(&caller), Some(40));
     assert_eq!(caller.image.physical_instance, physical);
     assert_eq!(boundary_sink_value(&scenario, sink).await, 6);
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn next_walks_the_entire_rust_boundary_fixture_to_a_normal_exit() {
     for fixture in ["stepping-boundaries-rust-o0", "stepping-boundaries-rust-o2"] {
-        let (mut scenario, main) =
-            launch_boundary_scenario(format!("full Rust next walk {fixture}"), fixture).await;
-
+        let (mut scenario, main) = launch_boundary_scenario(fixture).await;
         let sink = fixture_symbol_address(&scenario, &main, "RUST_BOUNDARY_SINK");
         let expected: &[(u64, u64)] = if fixture.ends_with("o0") {
             &[
@@ -408,24 +315,20 @@ async fn next_walks_the_entire_rust_boundary_fixture_to_a_normal_exit() {
         };
 
         for &(expected_line, expected_sink) in expected {
-            let location = advance_boundary_to_line(&mut scenario, fixture, expected_line).await;
-            assert_eq!(location_function(&location), Some("main"));
+            let loc = advance_boundary_to_line(&mut scenario, fixture, expected_line).await;
+            assert_eq!(location_function(&loc), Some("main"));
             assert_eq!(boundary_sink_value(&scenario, sink).await, expected_sink);
         }
 
         let mut exit = scenario.step_to_stop(StepKind::OverSource).await;
         if matches!(exit, StopReason::Step { .. }) {
-            let closing = scenario
-                .operation(
-                    "optional Rust closing-brace stop",
-                    scenario.handle().current_location(),
-                )
-                .await;
-
-            assert_eq!(location_line(&closing), Some(46), "{fixture}");
+            assert_eq!(
+                location_line(&location(&scenario).await),
+                Some(46),
+                "{fixture}"
+            );
             exit = scenario.step_to_stop(StepKind::OverSource).await;
         }
-
         assert_eq!(exit, StopReason::Exited(ExitStatus::Code(0)), "{fixture}");
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
@@ -434,9 +337,7 @@ async fn next_walks_the_entire_rust_boundary_fixture_to_a_normal_exit() {
 #[tokio::test]
 async fn finish_distinguishes_rust_inline_and_physical_frames() {
     for fixture in ["stepping-boundaries-rust-o0", "stepping-boundaries-rust-o2"] {
-        let (mut scenario, main) =
-            launch_boundary_scenario(format!("Rust finish lifecycle {fixture}"), fixture).await;
-
+        let (mut scenario, main) = launch_boundary_scenario(fixture).await;
         let main_physical = main.image.physical_instance;
         advance_boundary_to_line(&mut scenario, fixture, 39).await;
 
@@ -446,22 +347,20 @@ async fn finish_distinguishes_rust_inline_and_physical_frames() {
             "Rust inline activation",
         )
         .await;
-
         assert_eq!(location_function(&inlined), Some("inline_adjust"));
         assert_eq!(inlined.image.physical_instance, main_physical);
+
         let returned = boundary_source_step(
             &mut scenario,
             StepKind::Out,
             "caller after Rust inline finish",
         )
         .await;
-
         assert_eq!(location_function(&returned), Some("main"));
         assert_eq!(returned.image.physical_instance, main_physical);
         assert!((39..=40).contains(&location_line(&returned).expect("Rust caller source")));
 
         let sink = fixture_symbol_address(&scenario, &returned, "RUST_BOUNDARY_SINK");
-
         for case in [
             (40, "marked_returns", 11, 42),
             (43, "marked_returns", 22, 44),
@@ -476,7 +375,6 @@ async fn finish_distinguishes_rust_inline_and_physical_frames() {
             StopReason::Exited(ExitStatus::Code(0)),
             "{fixture}"
         );
-
         assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
     }
 }
@@ -484,20 +382,14 @@ async fn finish_distinguishes_rust_inline_and_physical_frames() {
 #[tokio::test]
 async fn steps_from_marked_epilogues_complete_in_the_caller() {
     for kind in [StepKind::OverSource, StepKind::IntoSource, StepKind::Out] {
-        let mut scenario = Scenario::new(
-            format!("marked epilogues {kind:?}"),
-            Scenario::fixture("stepping-boundaries-clang-o2"),
-        );
-
+        let mut scenario = Scenario::launch("stepping-boundaries-clang-o2");
         let markers = epilogue_markers(&scenario, "marked_returns");
         assert_eq!(markers.len(), 2, "the fixture has two marked return paths");
-        scenario
-            .add_source_breakpoint("stepping-boundaries.c", 11)
-            .await;
-
-        scenario
-            .add_source_breakpoint("stepping-boundaries.c", 15)
-            .await;
+        for line in [11, 15] {
+            scenario
+                .add_source_breakpoint("stepping-boundaries.c", line)
+                .await;
+        }
 
         for return_line in [11, 15] {
             let context = format!("{kind:?} from line {return_line}");
@@ -506,14 +398,13 @@ async fn steps_from_marked_epilogues_complete_in_the_caller() {
                 matches!(reason, StopReason::Breakpoint { .. }),
                 "{context}: {reason:?}"
             );
-
-            let before = scenario
-                .operation("return line", scenario.handle().current_location())
-                .await;
-
-            assert_eq!(location_line(&before), Some(return_line), "{context}");
+            assert_eq!(
+                location_line(&location(&scenario).await),
+                Some(return_line),
+                "{context}"
+            );
             let return_address = scenario
-                .operation("backtrace", scenario.handle().backtrace())
+                .bt()
                 .await
                 .frames
                 .iter()
@@ -523,37 +414,23 @@ async fn steps_from_marked_epilogues_complete_in_the_caller() {
                 .instruction
                 .expect("a thread's frame has an instruction");
 
-            assert_eq!(
-                scenario.step_to_stop(kind).await,
-                StopReason::Step { kind },
-                "{context}"
-            );
-
-            let after = scenario
-                .operation("caller after return", scenario.handle().current_location())
-                .await;
-
+            scenario.step(kind).await;
+            let after = location(&scenario).await;
             assert_eq!(
                 location_function(&after),
                 Some("main"),
                 "{context}: {after:?}"
             );
-
             assert!(
                 !markers.contains(&after.image.address),
                 "{context}: {after:?}"
             );
-
             if kind == StepKind::Out {
                 assert_eq!(after.address, return_address, "{context}");
             }
         }
 
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -563,62 +440,30 @@ async fn stepping_over_a_return_stops_in_the_caller_before_a_second_call() {
     let line_of = |marker| source_line("tests/fixtures/c/repeated-calls.c", marker);
 
     for fixture in ["repeated-calls-gcc-o0", "repeated-calls-clang-o0"] {
-        let mut scenario = Scenario::new(
-            format!("step over a return {fixture}"),
-            Scenario::fixture(fixture),
-        );
-
+        let mut scenario = Scenario::launch(fixture);
         scenario
-            .add_source_breakpoint("repeated-calls.c", line_of("LOAD_RETURN"))
+            .run_to_line("repeated-calls.c", line_of("LOAD_RETURN"))
             .await;
+        scenario.remove_all_breakpoints().await;
 
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        scenario
-            .operation(
-                "remove the breakpoint",
-                scenario.handle().remove_all_breakpoints(),
-            )
-            .await;
-
-        let mut location = None;
-
+        let mut loc = None;
         for _ in 0..2 {
-            assert_eq!(
-                scenario.step_to_stop(StepKind::OverSource).await,
-                StopReason::Step {
-                    kind: StepKind::OverSource
-                },
-                "{fixture}"
-            );
-
-            let here = scenario
-                .operation("location", scenario.handle().current_location())
-                .await;
-
+            scenario.step(StepKind::OverSource).await;
+            let here = location(&scenario).await;
             let closing = location_line(&here) == Some(line_of("LOAD_RETURN") + 1);
-            location = Some(here);
+            loc = Some(here);
             if !closing {
                 break;
             }
         }
 
-        let location = location.expect("a step was taken");
+        let loc = loc.expect("a step was taken");
         assert_eq!(
-            location_function(&location),
+            location_function(&loc),
             Some("main"),
-            "{fixture} stepped over load's return to {location:?}"
+            "{fixture} stepped over load's return to {loc:?}"
         );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -628,93 +473,46 @@ async fn source_steps_return_through_a_caller_with_nothing_left_to_run() {
     let line_of = |marker| source_line("tests/fixtures/c/repeated-calls.c", marker);
     for fixture in ["repeated-calls-gcc-o0", "repeated-calls-clang-o0"] {
         for kind in [StepKind::IntoSource, StepKind::OverSource] {
-            let mut scenario = Scenario::new(
-                format!("step {kind:?} back through relay {fixture}"),
-                Scenario::fixture(fixture),
-            );
-
+            let mut scenario = Scenario::launch(fixture);
             scenario
-                .add_source_breakpoint("repeated-calls.c", line_of("RELAY_CALL"))
+                .run_to_line("repeated-calls.c", line_of("RELAY_CALL"))
                 .await;
-
-            assert!(matches!(
-                scenario.run_to_stop().await,
-                StopReason::Breakpoint { .. }
-            ));
-
             scenario
                 .add_source_breakpoint("repeated-calls.c", line_of("LOAD_RETURN"))
                 .await;
-
             assert!(matches!(
                 scenario.resume_to_stop().await,
                 StopReason::Breakpoint { .. }
             ));
+            scenario.remove_all_breakpoints().await;
 
-            scenario
-                .operation(
-                    "remove the breakpoints",
-                    scenario.handle().remove_all_breakpoints(),
-                )
-                .await;
-
-            let mut location = None;
-
+            let mut loc = None;
             for _ in 0..8 {
-                assert_eq!(
-                    scenario.step_to_stop(kind).await,
-                    StopReason::Step { kind },
-                    "{fixture} {kind:?}"
-                );
-
-                let here = scenario
-                    .operation("location", scenario.handle().current_location())
-                    .await;
-
-                let function = here
-                    .image
-                    .function
-                    .as_ref()
-                    .map(|function| function.name.to_string());
-
+                scenario.step(kind).await;
+                let here = location(&scenario).await;
+                let function = location_function(&here).map(str::to_owned);
                 if kind == StepKind::OverSource && function.as_deref() == Some("relay") {
-                    let index = scenario
-                        .operation("relay's index", scenario.handle().variable("index"))
-                        .await;
-
-                    assert!(
-                        matches!(
-                            &index.state,
-                            microscope::VariableState::Available {
-                                value: microscope::VariableValue::Scalar(ScalarValue::Signed(3)),
-                                ..
-                            }
-                        ),
-                        "{fixture}: stepping over stopped in relay's second call: {index:?}"
+                    assert_signed(
+                        &var(&scenario, "index").await.state,
+                        3,
+                        &format!("{fixture}: stepping over stopped in relay's second call"),
                     );
                 }
-
-                location = Some(here);
+                loc = Some(here);
                 if function.as_deref() == Some("main") {
                     break;
                 }
             }
 
-            let location = location.expect("a step was taken");
-            let line = location_line(&location);
+            let loc = loc.expect("a step was taken");
+            let line = location_line(&loc);
             assert!(
                 [line_of("RELAY_CALL"), line_of("AFTER_RELAY")]
                     .into_iter()
                     .any(|expected| line == Some(expected)),
-                "{fixture} {kind:?} returned to {location:?}"
+                "{fixture} {kind:?} returned to {loc:?}"
             );
-
-            assert_eq!(
-                scenario.resume_to_stop().await,
-                StopReason::Exited(ExitStatus::Code(0)),
-                "{fixture}"
-            );
-
+            assert_exits_zero(&mut scenario).await;
             scenario.shutdown().await;
         }
     }
@@ -723,58 +521,27 @@ async fn source_steps_return_through_a_caller_with_nothing_left_to_run() {
 #[tokio::test]
 async fn a_step_over_does_not_stop_in_a_new_frame_where_a_returned_one_was() {
     let line = source_line("tests/fixtures/c/repeated-calls.c", "TWO_CALLS");
-
     let mut scenario = Scenario::launch("repeated-calls-clang-o0");
-    scenario
-        .add_source_breakpoint("repeated-calls.c", line)
-        .await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to_line("repeated-calls.c", line).await;
+    scenario.remove_all_breakpoints().await;
 
-    scenario
-        .operation(
-            "remove the breakpoint",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
+    scenario.step(StepKind::IntoSource).await;
+    assert_eq!(location_function(&location(&scenario).await), Some("load"));
 
+    let reason = scenario.step(StepKind::OverSource).await;
+    let loc = location(&scenario).await;
     assert_eq!(
-        scenario.step_to_stop(StepKind::IntoSource).await,
-        StopReason::Step {
-            kind: StepKind::IntoSource
-        }
-    );
-
-    let location = scenario
-        .operation("location in load", scenario.handle().current_location())
-        .await;
-    assert_eq!(location_function(&location), Some("load"));
-
-    let reason = scenario.step_to_stop(StepKind::OverSource).await;
-    assert_eq!(
-        reason,
-        StopReason::Step {
-            kind: StepKind::OverSource
-        }
-    );
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-    assert_eq!(
-        location_function(&location),
+        location_function(&loc),
         Some("main"),
-        "stepping over stopped in a new frame: {reason:?} at {location:?}"
+        "stepping over stopped in a new frame: {reason:?} at {loc:?}"
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_step_out_to_undescribed_code_does_not_end_at_a_declined_hit() {
     let mut scenario = Scenario::launch("undescribed-caller");
-    let breakpoint = scenario.add_breakpoint("callback").await;
+    let breakpoint = scenario.bp("callback").await;
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
@@ -797,14 +564,13 @@ async fn a_step_out_to_undescribed_code_does_not_end_at_a_declined_hit() {
         scenario.step_to_stop(StepKind::Out).await,
         StopReason::Exited(ExitStatus::Code(0))
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_step_out_to_undescribed_code_in_the_caller_stops_in_the_caller() {
     let mut scenario = Scenario::launch("vdso-clang-o2-nopie");
-    scenario.add_breakpoint("vdso_time").await;
+    scenario.bp("vdso_time").await;
     assert!(matches!(
         scenario
             .run_with_to_stop(LaunchOptions {
@@ -814,55 +580,28 @@ async fn a_step_out_to_undescribed_code_in_the_caller_stops_in_the_caller() {
             .await,
         StopReason::Breakpoint { .. }
     ));
+    scenario.remove_all_breakpoints().await;
 
-    scenario
-        .operation(
-            "remove the breakpoint",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::Out).await,
-        StopReason::Step {
-            kind: StepKind::Out
-        }
-    );
-
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location_function(&location), Some("main"), "{location:?}");
-    assert!(location.image.source.is_some(), "{location:?}");
+    scenario.step(StepKind::Out).await;
+    let loc = location(&scenario).await;
+    assert_eq!(location_function(&loc), Some("main"), "{loc:?}");
+    assert!(loc.image.source.is_some(), "{loc:?}");
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn an_explicit_user_breakpoint_at_an_epilogue_marker_remains_visible() {
-    let fixture = "stepping-boundaries-clang-o2";
-    let mut scenario = Scenario::new("explicit epilogue breakpoint", Scenario::fixture(fixture));
+    let mut scenario = Scenario::launch("stepping-boundaries-clang-o2");
     let marker = *epilogue_markers(&scenario, "marked_returns")
         .iter()
         .max()
         .expect("negative return path marker");
+    scenario.run_to("marked_returns").await;
 
-    scenario.add_breakpoint("marked_returns").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let entry = scenario
-        .operation(
-            "marked function entry",
-            scenario.handle().current_location(),
-        )
-        .await;
-
+    let entry = location(&scenario).await;
     let marker = relocate_image_address(marker, &entry);
     scenario
-        .add_breakpoint_spec(microscope::BreakpointSpec::Address(marker))
+        .add_breakpoint_spec(BreakpointSpec::Address(marker))
         .await;
 
     assert_eq!(
@@ -870,402 +609,187 @@ async fn an_explicit_user_breakpoint_at_an_epilogue_marker_remains_visible() {
         marker,
         "the internal exit policy hid an explicit user breakpoint"
     );
-
     scenario.shutdown().await;
+}
+
+struct TailInlineStepCase {
+    entry: &'static str,
+    clear_bps: bool,
+    inline_fn: &'static str,
+    inline_line: u64,
+    step: StepKind,
+    expected_fn: &'static str,
+    expected_lines: std::ops::RangeInclusive<u64>,
+    sink_symbol: &'static str,
+    expected_sink: u64,
+}
+
+async fn assert_tail_inline_step(case: &TailInlineStepCase) {
+    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
+        let mut scenario = Scenario::launch(fixture);
+        scenario.run_to(case.entry).await;
+        if case.clear_bps {
+            scenario.remove_all_breakpoints().await;
+        }
+        enter_inline_frame(&mut scenario, fixture, case.inline_fn, case.inline_line).await;
+
+        let stop = boundary_source_step(&mut scenario, case.step, case.entry).await;
+        assert_eq!(
+            location_function(&stop),
+            Some(case.expected_fn),
+            "{fixture} {}: {stop:?}",
+            case.entry
+        );
+        let line = location_line(&stop).expect("tail step stop has source");
+        assert!(
+            case.expected_lines.contains(&line),
+            "{fixture} {} completed at unexpected line {line}",
+            case.entry
+        );
+
+        let sink = fixture_symbol_address(&scenario, &stop, case.sink_symbol);
+        assert_eq!(
+            boundary_sink_value(&scenario, sink).await,
+            case.expected_sink,
+            "{fixture} {} stopped with wrong sink value",
+            case.entry
+        );
+
+        assert_exits_zero(&mut scenario).await;
+        assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
+    }
 }
 
 #[tokio::test]
 async fn next_from_an_inline_frame_crosses_a_tail_call_to_the_true_caller() {
-    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
-        for (function, inline_function, tail_line, caller_line, expected_sink) in [
-            ("outer_tail", "inline_tail", 22, 81, 20),
-            ("outer_chain", "inline_chain", 32, 82, 21),
-        ] {
-            let mut scenario = Scenario::new(
-                format!("tail-call next {fixture} {function}"),
-                Scenario::fixture(fixture),
-            );
-
-            scenario.add_breakpoint(function).await;
-            assert!(matches!(
-                scenario.run_to_stop().await,
-                StopReason::Breakpoint { .. }
-            ));
-
-            enter_inline_frame(&mut scenario, fixture, inline_function, tail_line).await;
-
-            let stop =
-                boundary_source_step(&mut scenario, StepKind::OverSource, "next across tail call")
-                    .await;
-
-            assert_eq!(
-                location_function(&stop),
-                Some("main"),
-                "{fixture} {function} next stopped inside the tail-called function: {stop:?}"
-            );
-
-            let line = location_line(&stop).expect("tail-call next stop has caller source");
-            assert!(
-                (caller_line..=caller_line + 1).contains(&line),
-                "{fixture} {function} completed at unexpected main line {line}"
-            );
-
-            let sink = fixture_symbol_address(&scenario, &stop, "tail_sink");
-            assert_eq!(
-                boundary_sink_value(&scenario, sink).await,
-                expected_sink,
-                "{fixture} {function} stopped before the tail-called work finished"
-            );
-
-            assert_eq!(
-                scenario.resume_to_stop().await,
-                StopReason::Exited(ExitStatus::Code(0)),
-                "{fixture} {function}"
-            );
-
-            assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
-        }
+    for (entry, inline_fn, inline_line, caller_line, expected_sink) in [
+        ("outer_tail", "inline_tail", 22, 81, 20),
+        ("outer_chain", "inline_chain", 32, 82, 21),
+    ] {
+        assert_tail_inline_step(&TailInlineStepCase {
+            entry,
+            clear_bps: false,
+            inline_fn,
+            inline_line,
+            step: StepKind::OverSource,
+            expected_fn: "main",
+            expected_lines: caller_line..=caller_line + 1,
+            sink_symbol: "tail_sink",
+            expected_sink,
+        })
+        .await;
     }
 }
 
 #[tokio::test]
 async fn finish_from_an_inline_frame_crosses_its_parents_tail_call() {
-    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
-        let mut scenario = Scenario::new(
-            format!("tail-call finish {fixture}"),
-            Scenario::fixture(fixture),
-        );
-
-        scenario.add_breakpoint("outer_tail").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        enter_inline_frame(&mut scenario, fixture, "inline_tail", 21).await;
-
-        let stop =
-            boundary_source_step(&mut scenario, StepKind::Out, "finish across tail call").await;
-
-        assert_eq!(
-            location_function(&stop),
-            Some("main"),
-            "{fixture} finish stopped inside the tail-called function: {stop:?}"
-        );
-
-        let line = location_line(&stop).expect("tail-call finish stop has caller source");
-        assert!(
-            (81..=82).contains(&line),
-            "{fixture} finish completed at unexpected main line {line}"
-        );
-
-        let sink = fixture_symbol_address(&scenario, &stop, "tail_sink");
-        assert_eq!(
-            boundary_sink_value(&scenario, sink).await,
-            20,
-            "{fixture} finish stopped before the tail-called work finished"
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
-        assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
-    }
+    assert_tail_inline_step(&TailInlineStepCase {
+        entry: "outer_tail",
+        clear_bps: false,
+        inline_fn: "inline_tail",
+        inline_line: 21,
+        step: StepKind::Out,
+        expected_fn: "main",
+        expected_lines: 81..=82,
+        sink_symbol: "tail_sink",
+        expected_sink: 20,
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn recursive_tail_call_completion_ignores_inner_frames_at_the_shared_return_site() {
-    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
-        let mut scenario = Scenario::new(
-            format!("recursive tail-call next {fixture}"),
-            Scenario::fixture(fixture),
-        );
-
-        scenario.add_breakpoint("descend_tail").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        scenario.remove_all_breakpoints().await;
-        enter_inline_frame(&mut scenario, fixture, "inline_descend", 44).await;
-
-        let stop = boundary_source_step(
-            &mut scenario,
-            StepKind::OverSource,
-            "next across recursive tail call",
-        )
-        .await;
-
-        assert_eq!(
-            location_function(&stop),
-            Some("mutual_tail"),
-            "{fixture}: {stop:?}"
-        );
-
-        let line = location_line(&stop).expect("recursive tail-call stop has caller source");
-        assert!(
-            (55..=57).contains(&line),
-            "{fixture} completed at unexpected mutual_tail line {line}"
-        );
-
-        let probe = fixture_symbol_address(&scenario, &stop, "tail_probe");
-        assert_eq!(
-            boundary_sink_value(&scenario, probe).await,
-            1,
-            "{fixture} completed in an inner recursive frame instead of the starting caller"
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
-        assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
-    }
+    assert_tail_inline_step(&TailInlineStepCase {
+        entry: "descend_tail",
+        clear_bps: true,
+        inline_fn: "inline_descend",
+        inline_line: 44,
+        step: StepKind::OverSource,
+        expected_fn: "mutual_tail",
+        expected_lines: 55..=57,
+        sink_symbol: "tail_probe",
+        expected_sink: 1,
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn next_from_an_inline_frame_runs_regular_callees_at_full_speed() {
-    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
-        let mut scenario = Scenario::new(
-            format!("inline regular-call next {fixture}"),
-            Scenario::fixture(fixture),
-        );
-
-        scenario.add_breakpoint("outer_over_call").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        enter_inline_frame(&mut scenario, fixture, "inline_over_call", 70).await;
-
-        let stop = boundary_source_step(
-            &mut scenario,
-            StepKind::OverSource,
-            "next over long-running regular call",
-        )
-        .await;
-
-        assert_eq!(location_function(&stop), Some("inline_over_call"));
-        assert_eq!(location_line(&stop), Some(71));
-        let counter = fixture_symbol_address(&scenario, &stop, "tail_counter");
-        assert_eq!(
-            boundary_sink_value(&scenario, counter).await,
-            200_000,
-            "{fixture} stopped before the regular callee completed"
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
-        assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
-    }
+    assert_tail_inline_step(&TailInlineStepCase {
+        entry: "outer_over_call",
+        clear_bps: false,
+        inline_fn: "inline_over_call",
+        inline_line: 70,
+        step: StepKind::OverSource,
+        expected_fn: "inline_over_call",
+        expected_lines: 71..=71,
+        sink_symbol: "tail_counter",
+        expected_sink: 200_000,
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn finish_from_an_inline_frame_runs_regular_callees_at_full_speed() {
-    for fixture in ["tail-calls-gcc-o2", "tail-calls-clang-o2"] {
-        let mut scenario = Scenario::new(
-            format!("inline regular-call finish {fixture}"),
-            Scenario::fixture(fixture),
-        );
+    assert_tail_inline_step(&TailInlineStepCase {
+        entry: "outer_over_call",
+        clear_bps: false,
+        inline_fn: "inline_over_call",
+        inline_line: 70,
+        step: StepKind::Out,
+        expected_fn: "outer_over_call",
+        expected_lines: 77..=78,
+        sink_symbol: "tail_counter",
+        expected_sink: 200_000,
+    })
+    .await;
+}
 
-        scenario.add_breakpoint("outer_over_call").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+async fn assert_zig_step_into_and_out(
+    fixture: &str,
+    expected_fn: &str,
+    expected_line: Option<u64>,
+) {
+    let mut scenario = Scenario::launch(fixture);
+    scenario.run_to_line("stepping-boundaries.zig", 29).await;
+    scenario.step(StepKind::OverSource).await;
+    scenario.step(StepKind::IntoSource).await;
 
-        enter_inline_frame(&mut scenario, fixture, "inline_over_call", 70).await;
-
-        let stop = boundary_source_step(
-            &mut scenario,
-            StepKind::Out,
-            "finish through long-running regular call",
-        )
-        .await;
-
-        assert_eq!(location_function(&stop), Some("outer_over_call"));
-        let line = location_line(&stop).expect("regular-call finish stop has parent source");
-        assert!(
-            (77..=78).contains(&line),
-            "{fixture} finish completed at unexpected outer_over_call line {line}"
-        );
-
-        let counter = fixture_symbol_address(&scenario, &stop, "tail_counter");
-        assert_eq!(
-            boundary_sink_value(&scenario, counter).await,
-            200_000,
-            "{fixture} stopped before the regular callee completed"
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0)),
-            "{fixture}"
-        );
-
-        assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
+    let entered = location(&scenario).await;
+    assert_eq!(location_function(&entered), Some(expected_fn));
+    if let Some(line) = expected_line {
+        assert_eq!(location_line(&entered), Some(line));
     }
+
+    let trace = scenario.bt().await;
+    let names = trace
+        .frames
+        .iter()
+        .filter_map(|frame| frame.function.as_ref())
+        .map(|function| function.name.as_ref())
+        .collect::<Vec<_>>();
+    assert!(names.starts_with(&[expected_fn, "main"]), "{trace:?}");
+
+    scenario.step(StepKind::Out).await;
+    assert_eq!(location_function(&location(&scenario).await), Some("main"));
+    assert_exits_zero(&mut scenario).await;
+    assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn zig_o0_steps_through_inline_code_and_unwinds_logical_and_physical_frames() {
-    let fixture = "stepping-boundaries-zig-o0";
-    let mut scenario = Scenario::launch(fixture);
-    scenario
-        .add_source_breakpoint("stepping-boundaries.zig", 29)
-        .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::OverSource).await,
-        StopReason::Step {
-            kind: StepKind::OverSource
-        }
-    );
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::IntoSource).await,
-        StopReason::Step {
-            kind: StepKind::IntoSource
-        }
-    );
-
-    let inline = scenario
-        .operation("Zig inline location", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location_function(&inline), Some("inlineAdjust"));
-    assert_eq!(location_line(&inline), Some(30));
-
-    let trace = scenario
-        .operation("Zig inline backtrace", scenario.handle().backtrace())
-        .await;
-
-    let names = trace
-        .frames
-        .iter()
-        .filter_map(|frame| frame.function.as_ref())
-        .map(|function| function.name.as_ref())
-        .collect::<Vec<_>>();
-
-    assert!(names.starts_with(&["inlineAdjust", "main"]), "{trace:?}");
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::Out).await,
-        StopReason::Step {
-            kind: StepKind::Out
-        }
-    );
-
-    let caller = scenario
-        .operation("Zig inline caller", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location_function(&caller), Some("main"));
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
-    assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
+    assert_zig_step_into_and_out("stepping-boundaries-zig-o0", "inlineAdjust", Some(30)).await;
 }
 
 #[tokio::test]
 async fn optimized_zig_steps_into_and_finishes_a_physical_call() {
-    let fixture = "stepping-boundaries-zig-o2";
-    let mut scenario = Scenario::launch(fixture);
-    scenario
-        .add_source_breakpoint("stepping-boundaries.zig", 29)
-        .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::OverSource).await,
-        StopReason::Step {
-            kind: StepKind::OverSource
-        }
-    );
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::IntoSource).await,
-        StopReason::Step {
-            kind: StepKind::IntoSource
-        }
-    );
-
-    let entered = scenario
-        .operation("optimized Zig callee", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location_function(&entered), Some("markedReturns"));
-
-    let trace = scenario
-        .operation("optimized Zig backtrace", scenario.handle().backtrace())
-        .await;
-
-    let names = trace
-        .frames
-        .iter()
-        .filter_map(|frame| frame.function.as_ref())
-        .map(|function| function.name.as_ref())
-        .collect::<Vec<_>>();
-
-    assert!(names.starts_with(&["markedReturns", "main"]), "{trace:?}");
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::Out).await,
-        StopReason::Step {
-            kind: StepKind::Out
-        }
-    );
-
-    let returned = scenario
-        .operation("optimized Zig caller", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location_function(&returned), Some("main"));
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
-    assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
+    assert_zig_step_into_and_out("stepping-boundaries-zig-o2", "markedReturns", None).await;
 }
 
-async fn launch_boundary_scenario(
-    name: String,
-    fixture: &str,
-) -> (Scenario, microscope::ExecutionLocation) {
-    let mut scenario = Scenario::new(name, Scenario::fixture(fixture));
-    scenario.add_breakpoint("main").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let main = scenario
-        .operation("main activation", scenario.handle().current_location())
-        .await;
-
+async fn launch_boundary_scenario(fixture: &str) -> (Scenario, microscope::ExecutionLocation) {
+    let mut scenario = Scenario::launch(fixture);
+    scenario.run_to("main").await;
+    let main = location(&scenario).await;
     (scenario, main)
 }
 
@@ -1279,10 +803,7 @@ async fn boundary_source_step(
         StopReason::Step { kind },
         "{operation}"
     );
-
-    scenario
-        .operation(operation, scenario.handle().current_location())
-        .await
+    location(scenario).await
 }
 
 fn fixture_symbol_address(
@@ -1296,7 +817,6 @@ fn fixture_symbol_address(
         .symbol_named(symbol)
         .unwrap_or_else(|error| panic!("missing fixture symbol {symbol}: {error}"))
         .address();
-
     relocate_image_address(address, location)
 }
 
@@ -1313,26 +833,18 @@ async fn advance_boundary_to_line(
     target: u64,
 ) -> microscope::ExecutionLocation {
     for _ in 0..4 {
-        let location = scenario
-            .operation(
-                "advance boundary call site",
-                scenario.handle().current_location(),
-            )
-            .await;
-        assert_eq!(location_function(&location), Some("main"));
-        let line = location_line(&location).expect("main call site has source");
+        let loc = location(scenario).await;
+        assert_eq!(location_function(&loc), Some("main"));
+        let line = location_line(&loc).expect("main call site has source");
         if line == target {
-            return location;
+            return loc;
         }
-
         assert!(
             line < target,
             "{fixture} skipped target line {target} and stopped at {line}"
         );
-
         boundary_source_step(scenario, StepKind::OverSource, "advance boundary call site").await;
     }
-
     panic!("{fixture} did not reach main line {target} within the step budget");
 }
 
@@ -1347,13 +859,11 @@ async fn finish_boundary_physical_call(
     advance_boundary_to_line(scenario, fixture, call_line).await;
     let entered =
         boundary_source_step(scenario, StepKind::IntoSource, "entered physical callee").await;
-
     assert_eq!(location_function(&entered), Some(callee));
     assert_ne!(entered.image.physical_instance, main_physical);
 
     let returned =
         boundary_source_step(scenario, StepKind::Out, "caller after physical finish").await;
-
     assert_eq!(location_function(&returned), Some("main"));
     assert_eq!(returned.image.physical_instance, main_physical);
     let line = location_line(&returned).expect("physical finish has caller source");
@@ -1361,7 +871,6 @@ async fn finish_boundary_physical_call(
         (call_line..=last_caller_line).contains(&line),
         "{fixture} finished {callee} at unexpected line {line}"
     );
-
     assert_eq!(
         boundary_sink_value(scenario, sink).await,
         expected_sink,
@@ -1371,21 +880,12 @@ async fn finish_boundary_physical_call(
 
 async fn enter_inline_frame(scenario: &mut Scenario, fixture: &str, function: &str, line: u64) {
     for _ in 0..8 {
-        let location = scenario
-            .operation(
-                "inline frame location",
-                scenario.handle().current_location(),
-            )
-            .await;
-
-        if location_function(&location) == Some(function) && location_line(&location) == Some(line)
-        {
+        let loc = location(scenario).await;
+        if location_function(&loc) == Some(function) && location_line(&loc) == Some(line) {
             return;
         }
-
         boundary_source_step(scenario, StepKind::IntoSource, "enter inline frame").await;
     }
-
     panic!("{fixture} did not reach {function}:{line} within the step budget");
 }
 
@@ -1394,34 +894,12 @@ async fn advance_to_boundary_inline_call(
     fixture: &str,
 ) -> microscope::ExecutionLocation {
     for _ in 0..2 {
-        let location = scenario
-            .operation("boundary inline call", scenario.handle().current_location())
-            .await;
-
-        let is_main_call = location
-            .image
-            .function
-            .as_ref()
-            .is_some_and(|function| function.name.as_ref() == "main")
-            && location
-                .image
-                .source
-                .as_ref()
-                .is_some_and(|source| source.line.get() == 30);
-
-        if is_main_call {
-            return location;
+        let loc = location(scenario).await;
+        if location_function(&loc) == Some("main") && location_line(&loc) == Some(30) {
+            return loc;
         }
-
-        assert_eq!(
-            scenario.step_to_stop(StepKind::OverSource).await,
-            StopReason::Step {
-                kind: StepKind::OverSource
-            },
-            "{fixture}"
-        );
+        scenario.step(StepKind::OverSource).await;
     }
-
     panic!("{fixture} did not reach the inline_adjust call in main");
 }
 
@@ -1484,11 +962,9 @@ fn assert_inline_backtrace(fixture: &str, trace: &microscope::Backtrace) {
         ["leaf", "middle", "caller", "main"],
         "unexpected {fixture} frames: {trace:?}"
     );
-
     assert!(frames[..2].iter().all(|(frame, _)| {
         frame.kind == microscope::FrameKind::Inline && frame.code_instance.is_some()
     }));
-
     assert_eq!(frames[2].0.kind, microscope::FrameKind::Physical);
     assert_eq!(
         frames[..3]
@@ -1497,7 +973,6 @@ fn assert_inline_backtrace(fixture: &str, trace: &microscope::Backtrace) {
             .collect::<Vec<_>>(),
         vec![frames[0].0.instruction; 3]
     );
-
     assert_eq!(
         frames[..3]
             .iter()
@@ -1507,93 +982,101 @@ fn assert_inline_backtrace(fixture: &str, trace: &microscope::Backtrace) {
     );
 }
 
-/// Stops at `line` of `std-steps.rs`.
-async fn at_std_step(line: &str) -> Scenario {
-    let mut scenario = Scenario::launch("std-steps-rust");
-    let at = source_line(STD_STEPS, line);
-    let breakpoint = scenario.add_source_breakpoint(STD_STEPS, at).await;
-    assert!(
-        matches!(scenario.run_to_stop().await, StopReason::Breakpoint { .. }),
-        "{line}"
-    );
-    scenario.remove_breakpoint(breakpoint.id).await;
-    scenario
-}
-
 const STD_STEPS: &str = "tests/fixtures/rust/std-steps.rs";
+
+async fn step_std_case(scenario: &mut Scenario, from: &str, into: &str, first: bool) {
+    let from_line = source_line(STD_STEPS, from);
+    if first || location_line(&location(scenario).await) != Some(from_line) {
+        let bp = scenario.add_source_breakpoint(STD_STEPS, from_line).await;
+        let reason = if first {
+            scenario.run_to_stop().await
+        } else {
+            scenario.resume_to_stop().await
+        };
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "{from}: {reason:?}"
+        );
+        scenario.remove_breakpoint(bp.id).await;
+    }
+
+    let into_line = source_line(STD_STEPS, into);
+    let mut lines = Vec::new();
+    while lines.last() != Some(&into_line) {
+        assert!(lines.len() < 6, "{from}: {lines:?} but not {into_line}");
+        let started = std::time::Instant::now();
+        scenario.step(StepKind::IntoSource).await;
+        assert!(started.elapsed() < Duration::from_secs(5), "{from} is slow");
+
+        let loc = location(scenario).await;
+        let source = loc.image.source.expect("a line");
+        let image = scenario.handle().module_image();
+        let file = image.source_file(source.file).expect("its file");
+        assert!(
+            file.path.ends_with(STD_STEPS),
+            "{from}: {lines:?}, then {}:{}",
+            file.path.display(),
+            source.line
+        );
+        lines.push(source.line.get());
+    }
+}
 
 #[tokio::test]
 async fn step_runs_through_rusts_std_into_the_programs_own_code() {
-    for (from, into) in [
+    // Run the linear sequence in one inferior process, and the nested `parsed("7")`
+    // case (called inside the `STEP: print` line) in a second run.
+    let mut scenario = Scenario::launch("std-steps-rust");
+    for (index, (from, into)) in [
         ("// STEP: operator", "// INTO: operator"),
         ("// STEP: dynamic", "// INTO: dynamic"),
         ("Some(area).map", "// INTO: closure"),
+        // std calls these back, from deep inside.
+        ("// STEP: collect", "// INTO: collect"),
         ("for number in &doubled", "// INTO: loop"),
         ("for number in Countdown", "// INTO: iterator"),
         ("// STEP: drop", "// INTO: drop"),
-        ("// STEP: question", "// INTO: question"),
         ("// STEP: print", "// INTO: print"),
+        ("STEP: display", "// INTO: display"),
+        ("few.sort_by_key", "// INTO: compare"),
+        // This one runs in another thread, so the step ends on the next line.
+        ("// STEP: thread", "// INTO: thread"),
         ("// STEP: sort", "// INTO: sort"),
         // Its loop is in functions that a step follows, to see whom they call.
         ("STEP: long loop", "// INTO: long loop"),
         ("// STEP: late callback", "// INTO: late callback"),
-        // std calls these back, from deep inside.
-        ("// STEP: collect", "// INTO: collect"),
-        ("few.sort_by_key", "// INTO: compare"),
-        ("STEP: display", "// INTO: display"),
-        // This one runs in another thread, so the step ends on the next line.
-        ("// STEP: thread", "// INTO: thread"),
-    ] {
-        let mut scenario = at_std_step(from).await;
-        let into = source_line(STD_STEPS, into);
-        let mut lines = Vec::new();
-
-        while lines.last() != Some(&into) {
-            assert!(lines.len() < 6, "{from}: {lines:?} but not {into}");
-            let kind = StepKind::IntoSource;
-            let started = std::time::Instant::now();
-            assert_eq!(
-                scenario.step_to_stop(kind).await,
-                StopReason::Step { kind },
-                "{from}: {lines:?}"
-            );
-            assert!(started.elapsed() < Duration::from_secs(5), "{from} is slow");
-
-            let location = scenario
-                .operation("location", scenario.handle().current_location())
-                .await;
-            let source = location.image.source.expect("a line");
-            let image = scenario.handle().module_image();
-            let file = image.source_file(source.file).expect("its file");
-            assert!(
-                file.path.ends_with(STD_STEPS),
-                "{from}: {lines:?}, then {}:{}",
-                file.path.display(),
-                source.line
-            );
-            lines.push(source.line.get());
-        }
-
-        scenario.shutdown().await;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        step_std_case(&mut scenario, from, into, index == 0).await;
     }
+    scenario.shutdown().await;
+
+    let mut question = Scenario::launch("std-steps-rust");
+    step_std_case(
+        &mut question,
+        "// STEP: question",
+        "// INTO: question",
+        true,
+    )
+    .await;
+    question.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_breakpoint_in_rusts_std_stops_there_and_steps_on_from_it() {
     let mut scenario = Scenario::launch("std-steps-rust");
-    let breakpoint = scenario.add_breakpoint("sort").await;
+    let breakpoint = scenario.bp("sort").await;
     assert_eq!(breakpoint.locations.len(), 1, "{breakpoint:?}");
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
-    let kind = StepKind::IntoSource;
-    assert_eq!(scenario.step_to_stop(kind).await, StopReason::Step { kind });
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-    let function = location_function(&location).expect("a function");
+    scenario.step(StepKind::IntoSource).await;
+    let loc = location(&scenario).await;
+    let function = location_function(&loc).expect("a function");
     assert!(function.starts_with("stable_sort"), "{function}");
     scenario.shutdown().await;
 }
