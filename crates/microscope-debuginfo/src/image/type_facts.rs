@@ -240,7 +240,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
         return Ok(());
     };
     let strings = image.strings();
-    let types = image.table::<super::types::TypeRecord>().len();
+    let types = super::types::count(image)?;
     let (expressions, _) = super::locations::counts(image)?;
     let valid_type = |ty: u32| ty != NONE && (ty as usize) < types;
 

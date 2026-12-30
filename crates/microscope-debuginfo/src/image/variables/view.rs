@@ -527,7 +527,7 @@ pub(in crate::image) fn validate(image: &Image) -> Result<(), String> {
     };
     let bounds = Bounds {
         strings: image.strings(),
-        types: image.table::<crate::image::types::TypeRecord>().len(),
+        types: crate::image::types::count(image)?,
         instances: image
             .table::<crate::image::functions::InstanceRecord>()
             .len(),

@@ -18,11 +18,6 @@ use super::lines::{
     StatementKey,
 };
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord};
-use super::types::{
-    ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
-    MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord,
-    VariantRecord,
-};
 use super::unwind::{FrameSaveRecord, UnwindRecord};
 
 pub(super) type Field = (&'static str, usize, usize);
@@ -104,22 +99,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     record_schema!(TableKind::GoFrameSaves, FrameSaveRecord => [start, end, saved]),
     bytes(TableKind::Facts),
     bytes(TableKind::Packages),
-    record_schema!(TableKind::Types, TypeRecord => [name, text, base_name, identity, target, parts.first, parts.count, bases.first, bases.count, variants.first, variants.count, discriminant, byte_size, value, bit_size, flags, kind, detail]),
-    record_schema!(TableKind::TypeMembers, MemberRecord => [name, ty, offset, bit_size, declaration.file, declaration.line, declaration.column, layout, accessibility, flags]),
-    record_schema!(TableKind::TypeBases, BaseRecord => [ty, offset, bit_size, layout, accessibility, virtual_base]),
-    record_schema!(TableKind::TypeVariants, VariantRecord => [name, selectors.first, selectors.count, members.first, members.count, default]),
-    record_schema!(TableKind::TypeSelectors, SelectorRecord => [low.bits, low.signed, high.bits, high.signed, range]),
-    record_schema!(TableKind::TypeEnumerators, EnumeratorRecord => [name, value.bits, value.signed]),
-    record_schema!(TableKind::TypeDimensions, DimensionRecord => [lower_bound, count]),
-    items(TableKind::TypeParameters),
-    record_schema!(TableKind::TypeIdentities, IdentityRecord => [path.first, path.count, inline.first, inline.count, base, arguments.first, arguments.count, pack, runtime_type, other_language, language, origin, go_kind, flags]),
-    items(TableKind::IdentityStrings),
-    record_schema!(TableKind::TypeArguments, ArgumentRecord => [value.bits, value.signed, reference, kind]),
-    names(TableKind::TypeNames),
-    names(TableKind::TypeBaseNames),
-    items(TableKind::TypeClasses),
-    names(TableKind::EnumeratorNames),
-    record_schema!(TableKind::GoRuntimeTypes, RuntimeTypeRecord => [offset, ty]),
+    bytes(TableKind::Types),
     bytes(TableKind::Locations),
     bytes(TableKind::Variables),
     bytes(TableKind::Calls),
@@ -127,7 +107,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     bytes(TableKind::Resumes),
     bytes(TableKind::Declarations),
     bytes(TableKind::EmbeddedViews),
-    record_schema!(TableKind::RuntimeDimensions, RuntimeDimensionRecord => [lower.value, lower.kind, lower.byte_size, lower.signed, extent.value, extent.kind, extent.byte_size, extent.signed, stride.value, stride.kind, stride.byte_size, stride.signed, ends]),
     intervals(TableKind::StubFrames),
     intervals(TableKind::RestoredFrames),
     intervals(TableKind::ProvedFrames),
@@ -135,10 +114,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     bytes(TableKind::Extensions),
     bytes(TableKind::CompactUnwind),
 ];
-
-const fn items(kind: TableKind) -> TableSchema {
-    record_schema!(kind, Item => [value])
-}
 
 const fn bytes(kind: TableKind) -> TableSchema {
     TableSchema {

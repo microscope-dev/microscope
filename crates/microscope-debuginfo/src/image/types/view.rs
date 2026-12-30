@@ -1,108 +1,114 @@
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
+use rayon::slice::ParallelSlice as _;
+
 use super::{
-    ACCESSIBILITY, Arc, ArgumentRecord, ArrayDimension, BIT_RANGE, BYTE_OFFSET, BaseClass,
-    BaseClassVirtuality, BaseRecord, BaseType, DimensionRecord, ENCODINGS, EnumerationOrigin,
-    Enumerator, EnumeratorRecord, FunctionRecord, GenericRecord, GoKind, GoTypeAttributes,
-    IdentityRecord, Image, IntegerRecord, Item, MODIFIERS, MemberRecord, ModuleImageId, NONE,
-    NameEntry, ORDERINGS, ORIGINS, OnceLock, RECORDS, REFERENCES, RELATIONSHIPS, RUNTIME,
-    RecordMember, RecordMemberLayout, RuntimeDimensionRecord, RuntimeTypeRecord, STORAGE,
-    SelectorRecord, Span, StrId, Strings, TYPE_ARGUMENT, TableKind, TypeArgument, TypeId,
-    TypeIdentity, TypeInfo, TypeKind, TypeNode, TypeRecord, TypeReference, U32, U64,
-    UNKNOWN_ARGUMENT, VALUE_ARGUMENT, Variant, VariantDiscriminant, VariantRecord,
-    VariantSelection, VariantSelector, decoded, identity_flags, index, kinds, language_of,
-    member_flags, slice_words_of, type_flags, valid_language, valid_slice_words,
+    ACCESSIBILITY, Arc, ArchivedNameIndexEntry, ArchivedTypesBlob, ArrayDimension, BIT_RANGE,
+    BYTE_OFFSET, BaseClass, BaseClassVirtuality, BaseType, ColumnNumber, ENCODINGS,
+    EnumerationOrigin, Enumerator, FunctionRecord, GenericRecord, GoKind, GoTypeAttributes,
+    IdentityEntry, Image, LineNumber, MODIFIERS, MemberEntry, ModuleImageId, NONE, NameIndexEntry,
+    ORDERINGS, ORIGINS, OnceLock, RECORDS, REFERENCES, RELATIONSHIPS, RUNTIME, RecordMember,
+    RecordMemberLayout, STORAGE, SourceFileId, SourceLocation, StrId, Strings, TYPE_ARGUMENT,
+    TableKind, TypeArgument, TypeEntry, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeNode,
+    TypeReference, TypesBlob, UNKNOWN_ARGUMENT, VALUE_ARGUMENT, Variant, VariantDiscriminant,
+    VariantSelection, VariantSelector, decode_integer, decoded, identity_flags, index, join_u128,
+    kinds, language_of, member_flags, slice_words_of, type_flags, valid_language,
+    valid_slice_words,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct TypeView<'a> {
     strings: Strings<'a>,
-    types: &'a [TypeRecord],
-    members: &'a [MemberRecord],
-    bases: &'a [BaseRecord],
-    variants: &'a [VariantRecord],
-    selectors: &'a [SelectorRecord],
-    enumerators: &'a [EnumeratorRecord],
-    dimensions: &'a [DimensionRecord],
-    runtime_dimensions: &'a [RuntimeDimensionRecord],
-    parameters: &'a [Item],
-    identities: &'a [IdentityRecord],
-    identity_strings: &'a [Item],
-    arguments: &'a [ArgumentRecord],
-    names: &'a [NameEntry],
-    base_names: &'a [NameEntry],
-    classes: &'a [Item],
-    enumerator_names: &'a [NameEntry],
-    runtime_types: &'a [RuntimeTypeRecord],
+    data: &'a TypesBlob,
+}
+
+fn find_named<'a>(
+    strings: Strings<'a>,
+    names: &'a [NameIndexEntry],
+    name: &str,
+) -> impl Iterator<Item = u32> + 'a {
+    let wanted = index::hash(name.as_bytes());
+    let first = names.partition_point(|entry| entry.hash < wanted);
+    let rest = names.get(first..).unwrap_or_default();
+    let matching = rest
+        .get(..rest.partition_point(|entry| entry.hash == wanted))
+        .unwrap_or_default();
+    let name = name.as_bytes().to_vec();
+    matching
+        .iter()
+        .filter(move |entry| strings.bytes(StrId(entry.name)) == name)
+        .map(|entry| entry.value)
+}
+
+fn slice<T>(table: &[T], first: u32, count: u32) -> &[T] {
+    let start = first as usize;
+    table.get(start..start + count as usize).unwrap_or_default()
+}
+
+fn slice_bounds(first: u32, count: u32, len: usize) -> bool {
+    (first as usize)
+        .checked_add(count as usize)
+        .is_some_and(|end| end <= len)
 }
 
 impl<'a> TypeView<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
+        let data = image
+            .caches()
+            .types
+            .get_or_init(|| image.decode_rkyv(TableKind::Types).unwrap_or_default());
         Self {
             strings: image.strings(),
-            types: image.table(),
-            members: image.table(),
-            bases: image.table(),
-            variants: image.table(),
-            selectors: image.table(),
-            enumerators: image.table(),
-            dimensions: image.table(),
-            runtime_dimensions: image.table(),
-            parameters: image.shared(TableKind::TypeParameters),
-            identities: image.table(),
-            identity_strings: image.shared(TableKind::IdentityStrings),
-            arguments: image.table(),
-            names: image.shared(TableKind::TypeNames),
-            base_names: image.shared(TableKind::TypeBaseNames),
-            classes: image.shared(TableKind::TypeClasses),
-            enumerator_names: image.shared(TableKind::EnumeratorNames),
-            runtime_types: image.table(),
+            data,
         }
     }
 
     #[must_use]
     pub const fn len(self) -> usize {
-        self.types.len()
+        self.data.types.len()
     }
 
     #[must_use]
     pub const fn is_empty(self) -> bool {
-        self.types.is_empty()
+        self.data.types.is_empty()
     }
 
     pub fn named(self, name: &str) -> impl Iterator<Item = TypeId> + 'a {
-        index::named(self.strings, self.names, name).map(TypeId::new)
+        find_named(self.strings, &self.data.names, name).map(TypeId::new)
     }
 
     pub fn with_base(self, base: &str) -> impl Iterator<Item = TypeId> + 'a {
-        index::named(self.strings, self.base_names, base).map(TypeId::new)
+        find_named(self.strings, &self.data.base_names, base).map(TypeId::new)
     }
 
     pub fn with_enumerator(self, name: &str) -> impl Iterator<Item = TypeId> + 'a {
-        index::named(self.strings, self.enumerator_names, name).map(TypeId::new)
+        find_named(self.strings, &self.data.enumerator_names, name).map(TypeId::new)
     }
 
     #[must_use]
     pub fn class(self, id: TypeId) -> Option<u32> {
-        Some(self.classes.get(id.index())?.value.get())
+        self.data.classes.get(id.index()).copied()
     }
 
     #[must_use]
     pub fn go_runtime_type(self, offset: u64) -> Option<TypeId> {
         let index = self
+            .data
             .runtime_types
-            .binary_search_by_key(&offset, |record| record.offset.get())
+            .binary_search_by_key(&offset, |&(key, _)| key)
             .ok()?;
-        Some(TypeId::new(self.runtime_types.get(index)?.ty.get()))
+        Some(TypeId::new(self.data.runtime_types.get(index)?.1))
     }
 
     pub fn go_runtime_types(self) -> impl Iterator<Item = (u64, TypeId)> + 'a {
-        self.runtime_types
+        self.data
+            .runtime_types
             .iter()
-            .map(|record| (record.offset.get(), TypeId::new(record.ty.get())))
+            .map(|&(offset, ty)| (offset, TypeId::new(ty)))
     }
 
-    fn text(self, id: U32) -> Arc<str> {
-        self.strings.get(StrId(id.get())).into()
+    fn text(self, id: u32) -> Arc<str> {
+        self.strings.get(StrId(id)).into()
     }
 
     pub fn aggregates_named(
@@ -110,21 +116,21 @@ impl<'a> TypeView<'a> {
         keep: impl Fn(&str) -> bool + 'a,
     ) -> impl Iterator<Item = TypeId> + 'a {
         (0_u32..)
-            .zip(self.types)
+            .zip(&self.data.types)
             .filter(move |(_, record)| {
                 matches!(record.kind, kinds::RECORD | kinds::VARIANT)
-                    && keep(self.strings.get(StrId(record.name.get())))
+                    && keep(self.strings.get(StrId(record.name)))
             })
             .map(|(id, _)| TypeId::new(id))
     }
 
-    fn optional_text(self, id: U32) -> Option<Arc<str>> {
-        (id.get() != NONE).then(|| self.text(id))
+    fn optional_text(self, id: u32) -> Option<Arc<str>> {
+        (id != NONE).then(|| self.text(id))
     }
 
     #[must_use]
     pub fn node(self, image: ModuleImageId, id: TypeId) -> Option<TypeNode> {
-        let record = self.types.get(id.index())?;
+        let record = self.data.types.get(id.index())?;
         let reference = TypeReference { image, id };
         if record.kind == kinds::MALFORMED {
             return Some(TypeNode::Malformed {
@@ -147,99 +153,111 @@ impl<'a> TypeView<'a> {
         Some(TypeNode::Resolved(TypeInfo {
             reference,
             name: self.text(record.name),
-            byte_size: has(record, type_flags::SIZED).then(|| record.byte_size.get()),
+            byte_size: has(record, type_flags::SIZED).then_some(record.byte_size),
             kind,
-            identity: (record.identity.get() != NONE)
-                .then(|| self.identities.get(record.identity.get() as usize))
+            identity: (record.identity != NONE)
+                .then(|| self.data.identities.get(record.identity as usize))
                 .flatten()
                 .map(|identity| Arc::new(self.identity(image, identity))),
         }))
     }
 
-    fn reference(image: ModuleImageId, id: U32) -> Option<TypeReference> {
-        (id.get() != NONE).then(|| TypeReference {
-            image,
-            id: TypeId::new(id.get()),
-        })
+    const fn reference(image: ModuleImageId, id: u32) -> Option<TypeReference> {
+        if id == NONE {
+            None
+        } else {
+            Some(TypeReference {
+                image,
+                id: TypeId::new(id),
+            })
+        }
     }
 
-    fn base_type(self, record: &TypeRecord) -> BaseType {
+    fn base_type(self, record: &TypeEntry) -> BaseType {
         BaseType {
             name: self.text(record.text),
             base_name: self.text(record.base_name),
             encoding: decoded(&ENCODINGS, record.detail),
-            byte_size: record.value.get(),
-            bit_size: has(record, type_flags::BIT_SIZED).then(|| record.bit_size.get()),
+            byte_size: record.value,
+            bit_size: has(record, type_flags::BIT_SIZED).then_some(record.bit_size),
         }
     }
 
-    fn member(self, image: ModuleImageId, member: &MemberRecord) -> RecordMember {
+    fn member(self, image: ModuleImageId, member: &MemberEntry) -> RecordMember {
+        let declaration = if member.decl_file == NONE {
+            None
+        } else {
+            LineNumber::new(member.decl_line).map(|line| SourceLocation {
+                file: SourceFileId::new(member.decl_file),
+                line,
+                column: ColumnNumber::new(member.decl_column),
+            })
+        };
         RecordMember {
             name: self.optional_text(member.name),
             type_ref: TypeReference {
                 image,
-                id: TypeId::new(member.ty.get()),
+                id: TypeId::new(member.ty),
             },
-            layout: member_layout(member.layout, member.offset.get(), member.bit_size.get()),
+            layout: member_layout(member.layout, member.offset, member.bit_size),
             accessibility: decoded(&ACCESSIBILITY, member.accessibility),
             artificial: member.flags & member_flags::ARTIFICIAL != 0,
             embedded: member.flags & member_flags::EMBEDDED != 0,
-            declaration: member.declaration.get(),
+            declaration,
         }
     }
 
-    fn members(self, image: ModuleImageId, members: Span<MemberRecord>) -> Arc<[RecordMember]> {
-        members
-            .rows(self.members)
+    fn members(self, image: ModuleImageId, first: u32, count: u32) -> Arc<[RecordMember]> {
+        slice(&self.data.members, first, count)
             .iter()
             .map(|member| self.member(image, member))
             .collect()
     }
 
-    fn bases(self, image: ModuleImageId, record: &TypeRecord) -> Arc<[BaseClass]> {
-        record
-            .bases
-            .rows(self.bases)
+    fn bases(self, image: ModuleImageId, record: &TypeEntry) -> Arc<[BaseClass]> {
+        slice(&self.data.bases, record.bases_first, record.bases_count)
             .iter()
             .map(|base| BaseClass {
                 type_ref: TypeReference {
                     image,
-                    id: TypeId::new(base.ty.get()),
+                    id: TypeId::new(base.ty),
                 },
-                layout: member_layout(base.layout, base.offset.get(), base.bit_size.get()),
+                layout: member_layout(base.layout, base.offset, base.bit_size),
                 accessibility: decoded(&ACCESSIBILITY, base.accessibility),
-                virtuality: if base.virtual_base == 0 {
-                    BaseClassVirtuality::None
-                } else {
+                virtuality: if base.virtual_base {
                     BaseClassVirtuality::Virtual
+                } else {
+                    BaseClassVirtuality::None
                 },
             })
             .collect()
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of type")]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate_types` checks each kind's parts, and a stored discriminant, follow \
-                  the last type's to the end of the tables they name"
-    )]
-    fn kind(self, image: ModuleImageId, record: &TypeRecord) -> Option<TypeKind> {
+    fn kind(self, image: ModuleImageId, record: &TypeEntry) -> Option<TypeKind> {
         let target = Self::reference(image, record.target);
         let required = || target;
-        let parts = record.parts.range();
         let incomplete = has(record, type_flags::INCOMPLETE);
         Some(match record.kind {
             kinds::BASE => TypeKind::Base(self.base_type(record)),
             kinds::ENUMERATION => TypeKind::Enumeration {
                 representation: self.base_type(record),
                 underlying: target,
-                enumerators: self.enumerators[parts]
-                    .iter()
-                    .map(|enumerator| Enumerator {
-                        name: self.text(enumerator.name),
-                        value: enumerator.value.get(),
-                    })
-                    .collect(),
+                enumerators: slice(
+                    &self.data.enumerators,
+                    record.parts_first,
+                    record.parts_count,
+                )
+                .iter()
+                .map(|enumerator| Enumerator {
+                    name: self.text(enumerator.name),
+                    value: decode_integer(
+                        enumerator.value_lo,
+                        enumerator.value_hi,
+                        enumerator.signed,
+                    ),
+                })
+                .collect(),
                 origin: if has(record, type_flags::NAMED_CONSTANTS) {
                     EnumerationOrigin::NamedConstants
                 } else {
@@ -249,81 +267,102 @@ impl<'a> TypeView<'a> {
             },
             kinds::POINTER => TypeKind::Pointer {
                 target,
-                address_class: record.value.get(),
+                address_class: record.value,
             },
             kinds::REFERENCE => TypeKind::Reference {
                 kind: decoded(&REFERENCES, record.detail),
                 target: required()?,
-                address_class: record.value.get(),
+                address_class: record.value,
             },
             kinds::ARRAY => TypeKind::Array {
                 element: required()?,
-                dimensions: self.dimensions[parts]
-                    .iter()
-                    .map(|dimension| ArrayDimension {
-                        lower_bound: dimension.lower_bound.get(),
-                        count: dimension.count.get(),
-                    })
-                    .collect(),
+                dimensions: slice(
+                    &self.data.dimensions,
+                    record.parts_first,
+                    record.parts_count,
+                )
+                .iter()
+                .map(|dimension| ArrayDimension {
+                    lower_bound: join_u128(dimension.lower_lo, dimension.lower_hi).cast_signed(),
+                    count: dimension.count,
+                })
+                .collect(),
                 ordering: decoded(&ORDERINGS, record.detail),
             },
             kinds::RUNTIME_ARRAY => TypeKind::RuntimeArray {
                 element: required()?,
-                dimensions: self.runtime_dimensions[parts]
-                    .iter()
-                    .map(|dimension| dimension.dimension())
-                    .collect::<Option<_>>()?,
+                dimensions: slice(
+                    &self.data.runtime_dimensions,
+                    record.parts_first,
+                    record.parts_count,
+                )
+                .iter()
+                .map(|dimension| dimension.dimension())
+                .collect::<Option<_>>()?,
                 ordering: decoded(&ORDERINGS, record.detail),
             },
             kinds::SLICE => TypeKind::Slice {
                 element: required()?,
-                words: slice_words_of(record.value.get()),
+                words: slice_words_of(record.value),
                 text: has(record, type_flags::TEXT),
             },
             kinds::RECORD => TypeKind::Record {
                 kind: decoded(&RECORDS, record.detail),
-                members: self.members(image, record.parts.cast()),
+                members: self.members(image, record.parts_first, record.parts_count),
                 bases: self.bases(image, record),
                 incomplete,
             },
             kinds::UNION => TypeKind::Union {
-                members: self.members(image, record.parts.cast()),
+                members: self.members(image, record.parts_first, record.parts_count),
                 incomplete,
             },
             kinds::VARIANT => {
-                let variants = record
-                    .variants
-                    .rows(self.variants)
-                    .iter()
-                    .map(|variant| Variant {
-                        name: self.optional_text(variant.name),
-                        selection: if variant.default == 0 {
-                            VariantSelection::Selectors(
-                                variant
-                                    .selectors
-                                    .rows(self.selectors)
-                                    .iter()
-                                    .map(|selector| {
-                                        if selector.range == 0 {
-                                            VariantSelector::Value(selector.low.get())
-                                        } else {
-                                            VariantSelector::Range {
-                                                low: selector.low.get(),
-                                                high: selector.high.get(),
-                                            }
-                                        }
-                                    })
-                                    .collect(),
+                let variants = slice(
+                    &self.data.variants,
+                    record.variants_first,
+                    record.variants_count,
+                )
+                .iter()
+                .map(|variant| Variant {
+                    name: self.optional_text(variant.name),
+                    selection: if variant.default {
+                        VariantSelection::Default
+                    } else {
+                        VariantSelection::Selectors(
+                            slice(
+                                &self.data.selectors,
+                                variant.selectors_first,
+                                variant.selectors_count,
                             )
-                        } else {
-                            VariantSelection::Default
-                        },
-                        members: self.members(image, variant.members),
-                    })
-                    .collect();
+                            .iter()
+                            .map(|selector| {
+                                let low = decode_integer(
+                                    selector.low_lo,
+                                    selector.low_hi,
+                                    selector.low_signed,
+                                );
+                                if selector.range {
+                                    VariantSelector::Range {
+                                        low,
+                                        high: decode_integer(
+                                            selector.high_lo,
+                                            selector.high_hi,
+                                            selector.high_signed,
+                                        ),
+                                    }
+                                } else {
+                                    VariantSelector::Value(low)
+                                }
+                            })
+                            .collect(),
+                        )
+                    },
+                    members: self.members(image, variant.members_first, variant.members_count),
+                })
+                .collect();
                 let discriminant = if has(record, type_flags::STORED) {
                     VariantDiscriminant::Stored(
-                        self.member(image, &self.members[record.discriminant.get() as usize]),
+                        self.member(image, self.data.members.get(record.discriminant as usize)?),
                     )
                 } else if has(record, type_flags::TAG_TYPE) {
                     VariantDiscriminant::TagType(required()?)
@@ -333,7 +372,7 @@ impl<'a> TypeView<'a> {
 
                 TypeKind::Variant {
                     storage: decoded(&STORAGE, record.detail),
-                    common_members: self.members(image, record.parts.cast()),
+                    common_members: self.members(image, record.parts_first, record.parts_count),
                     bases: self.bases(image, record),
                     discriminant: Box::new(discriminant),
                     variants,
@@ -352,13 +391,17 @@ impl<'a> TypeView<'a> {
             kinds::FUNCTION => TypeKind::Function,
             kinds::SIGNATURE => TypeKind::Signature {
                 returns: target,
-                parameters: self.parameters[parts]
-                    .iter()
-                    .map(|parameter| TypeReference {
-                        image,
-                        id: TypeId::new(parameter.value.get()),
-                    })
-                    .collect(),
+                parameters: slice(
+                    &self.data.parameters,
+                    record.parts_first,
+                    record.parts_count,
+                )
+                .iter()
+                .map(|&parameter| TypeReference {
+                    image,
+                    id: TypeId::new(parameter),
+                })
+                .collect(),
                 variadic: has(record, type_flags::VARIADIC),
                 prototyped: has(record, type_flags::PROTOTYPED),
             },
@@ -368,46 +411,51 @@ impl<'a> TypeView<'a> {
         })
     }
 
-    fn identity(self, image: ModuleImageId, record: &IdentityRecord) -> TypeIdentity {
-        let segments = |segments: Span<Item>| -> Arc<[Arc<str>]> {
-            segments
-                .rows(self.identity_strings)
+    fn identity(self, image: ModuleImageId, record: &IdentityEntry) -> TypeIdentity {
+        let segments = |first: u32, count: u32| -> Arc<[Arc<str>]> {
+            slice(&self.data.identity_strings, first, count)
                 .iter()
-                .map(|segment| self.text(segment.value))
+                .map(|&segment| self.text(segment))
                 .collect()
         };
 
         TypeIdentity {
-            language: language_of(record.language, record.other_language.get()),
-            path: segments(record.path),
-            inline_namespaces: segments(record.inline),
+            language: language_of(record.language, record.other_language),
+            path: segments(record.path_first, record.path_count),
+            inline_namespaces: segments(record.inline_first, record.inline_count),
             base: self.text(record.base),
-            arguments: record
-                .arguments
-                .rows(self.arguments)
-                .iter()
-                .map(|argument| match argument.kind {
-                    TYPE_ARGUMENT => TypeArgument::Type(TypeReference {
-                        image,
-                        id: TypeId::new(argument.reference.get()),
-                    }),
-                    VALUE_ARGUMENT => TypeArgument::Value(argument.value.get()),
-                    _ => TypeArgument::Unknown(self.text(argument.reference)),
-                })
-                .collect(),
-            pack: (record.pack.get() != NONE).then(|| record.pack.get() as usize),
+            arguments: slice(
+                &self.data.arguments,
+                record.arguments_first,
+                record.arguments_count,
+            )
+            .iter()
+            .map(|argument| match argument.kind {
+                TYPE_ARGUMENT => TypeArgument::Type(TypeReference {
+                    image,
+                    id: TypeId::new(argument.reference),
+                }),
+                VALUE_ARGUMENT => TypeArgument::Value(decode_integer(
+                    argument.value_lo,
+                    argument.value_hi,
+                    argument.value_signed,
+                )),
+                _ => TypeArgument::Unknown(self.text(argument.reference)),
+            })
+            .collect(),
+            pack: (record.pack != NONE).then_some(record.pack as usize),
             origin: decoded(&ORIGINS, record.origin),
             go: (record.flags & identity_flags::GO != 0).then(|| GoTypeAttributes {
                 kind: GoKind::from_abi(record.go_kind),
                 runtime_type: (record.flags & identity_flags::RUNTIME_TYPE != 0)
-                    .then(|| record.runtime_type.get()),
+                    .then_some(record.runtime_type),
             }),
         }
     }
 }
 
-const fn has(record: &TypeRecord, flag: u16) -> bool {
-    record.flags.get() & flag != 0
+const fn has(record: &TypeEntry, flag: u16) -> bool {
+    record.flags & flag != 0
 }
 
 const fn member_layout(layout: u8, offset: u64, bit_size: u64) -> RecordMemberLayout {
@@ -439,7 +487,7 @@ pub struct TypeTable {
 impl TypeTable {
     #[must_use]
     pub fn new(image: Arc<Image>, id: ModuleImageId) -> Self {
-        let count = TypeView::new(&image).len();
+        let count = count(&image).unwrap_or(0);
         Self {
             image,
             id,
@@ -521,10 +569,36 @@ impl microscope_core::type_identity::TypeLookup for TypeTable {
     }
 }
 
+pub(in crate::image) fn count(image: &Image) -> Result<usize, String> {
+    Ok(image
+        .access_rkyv::<TypesBlob>(TableKind::Types)?
+        .map_or(0, |blob| blob.types.len()))
+}
+
 pub(in crate::image) fn validate(image: &Image) -> Result<(), String> {
-    validate_types(image)?;
-    validate_lists(image)?;
-    validate_indexes(image)
+    let blob = image.access_rkyv::<TypesBlob>(TableKind::Types)?;
+    let types = blob.map_or(0, |blob| blob.types.len());
+
+    if !image
+        .table::<GenericRecord>()
+        .iter()
+        .all(|generic| valid_type(generic.argument.get(), types))
+        || !image
+            .table::<FunctionRecord>()
+            .iter()
+            .all(|function| valid_optional_type(function.coroutine.get(), types))
+    {
+        return Err("a function names a type the image lacks".into());
+    }
+
+    let Some(blob) = blob else {
+        return Ok(());
+    };
+
+    let strings = image.strings();
+    validate_types(blob, strings)?;
+    validate_lists(image, blob, strings)?;
+    validate_indexes(blob, strings)
 }
 
 #[derive(Default)]
@@ -540,54 +614,69 @@ struct Cursors {
     identities: u32,
 }
 
-const fn follows<T>(cursor: &mut u32, list: Span<T>) -> bool {
-    let fits = list.first() == *cursor;
-    *cursor = cursor.saturating_add(list.count());
+const fn follows(cursor: &mut u32, first: u32, count: u32) -> bool {
+    let fits = first == *cursor;
+    *cursor = cursor.saturating_add(count);
     fits
 }
 
-const fn valid_type(id: U32, types: usize) -> bool {
-    (id.get() as usize) < types
+const fn empty_span(first: u32, count: u32) -> bool {
+    first == 0 && count == 0
 }
 
-const fn valid_optional_type(id: U32, types: usize) -> bool {
-    id.get() == NONE || valid_type(id, types)
+const fn valid_type(id: u32, types: usize) -> bool {
+    (id as usize) < types
+}
+
+const fn valid_optional_type(id: u32, types: usize) -> bool {
+    id == NONE || valid_type(id, types)
 }
 
 #[expect(clippy::too_many_lines, reason = "one rule for each kind of type")]
-fn validate_types(image: &Image) -> Result<(), String> {
+fn validate_types(blob: &ArchivedTypesBlob, strings: Strings<'_>) -> Result<(), String> {
     use type_flags as f;
-    let strings = image.strings();
-    let types = image.table::<TypeRecord>();
-    let members = image.table::<MemberRecord>();
-    let variants = image.table::<VariantRecord>();
-    let runtime_dimensions = image.table::<RuntimeDimensionRecord>();
-    let count = types.len();
-    let text = |id: U32| strings.contains(StrId(id.get()));
+    let count = blob.types.len();
+    let text = |id: u32| strings.contains(StrId(id));
     let mut cursors = Cursors::default();
 
-    for record in types {
-        let flags = record.flags.get();
+    for record in blob.types.iter() {
+        let flags = record.flags.to_native();
         let only = |allowed: u16| flags & !allowed == 0;
-        let unused = |id: U32| id.get() == NONE;
-        let none = |value: U64| value.get() == 0;
-        let no_text = unused(record.text) && unused(record.base_name);
+        let unused = |id: u32| id == NONE;
+        let none = |value: u64| value == 0;
+        let rec_name = record.name.to_native();
+        let rec_text = record.text.to_native();
+        let rec_base_name = record.base_name.to_native();
+        let rec_identity = record.identity.to_native();
+        let rec_target = record.target.to_native();
+        let parts_first = record.parts_first.to_native();
+        let parts_count = record.parts_count.to_native();
+        let bases_first = record.bases_first.to_native();
+        let bases_count = record.bases_count.to_native();
+        let variants_first = record.variants_first.to_native();
+        let variants_count = record.variants_count.to_native();
+        let discriminant = record.discriminant.to_native();
+        let byte_size = record.byte_size.to_native();
+        let value = record.value.to_native();
+        let bit_size = record.bit_size.to_native();
+
+        let no_text = unused(rec_text) && unused(rec_base_name);
         let base_type = || {
-            text(record.text)
-                && text(record.base_name)
+            text(rec_text)
+                && text(rec_base_name)
                 && usize::from(record.detail) < ENCODINGS.len()
-                && (flags & f::BIT_SIZED != 0 || none(record.bit_size))
+                && (flags & f::BIT_SIZED != 0 || none(bit_size))
         };
 
         let plain = no_text
-            && none(record.value)
-            && none(record.bit_size)
+            && none(value)
+            && none(bit_size)
             && record.detail == 0
-            && record.parts == Span::EMPTY;
-        let no_bases = record.bases == Span::EMPTY;
-        let no_variants = record.variants == Span::EMPTY && unused(record.discriminant);
+            && empty_span(parts_first, parts_count);
+        let no_bases = empty_span(bases_first, bases_count);
+        let no_variants = empty_span(variants_first, variants_count) && unused(discriminant);
 
-        if !text(record.name) {
+        if !text(rec_name) {
             return Err("a type is malformed".into());
         }
 
@@ -595,108 +684,111 @@ fn validate_types(image: &Image) -> Result<(), String> {
             kinds::MALFORMED => {
                 plain
                     && flags == 0
-                    && unused(record.target)
-                    && unused(record.identity)
-                    && none(record.byte_size)
+                    && unused(rec_target)
+                    && unused(rec_identity)
+                    && none(byte_size)
                     && no_bases
                     && no_variants
             }
             kinds::BASE => {
                 base_type()
                     && only(f::SIZED | f::BIT_SIZED)
-                    && unused(record.target)
-                    && record.parts == Span::EMPTY
+                    && unused(rec_target)
+                    && empty_span(parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
             kinds::ENUMERATION => {
                 base_type()
                     && only(f::SIZED | f::BIT_SIZED | f::NAMED_CONSTANTS | f::SCOPED)
-                    && valid_optional_type(record.target, count)
-                    && follows(&mut cursors.enumerators, record.parts)
+                    && valid_optional_type(rec_target, count)
+                    && follows(&mut cursors.enumerators, parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
             kinds::POINTER => {
                 no_text
                     && record.detail == 0
-                    && none(record.bit_size)
-                    && record.parts == Span::EMPTY
+                    && none(bit_size)
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED)
-                    && valid_optional_type(record.target, count)
+                    && valid_optional_type(rec_target, count)
                     && no_bases
                     && no_variants
             }
             kinds::REFERENCE => {
                 no_text
                     && usize::from(record.detail) < REFERENCES.len()
-                    && none(record.bit_size)
-                    && record.parts == Span::EMPTY
+                    && none(bit_size)
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED)
-                    && valid_type(record.target, count)
+                    && valid_type(rec_target, count)
                     && no_bases
                     && no_variants
             }
             kinds::ARRAY => {
                 no_text
                     && usize::from(record.detail) < ORDERINGS.len()
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED)
-                    && valid_type(record.target, count)
-                    && follows(&mut cursors.dimensions, record.parts)
+                    && valid_type(rec_target, count)
+                    && follows(&mut cursors.dimensions, parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
             kinds::RUNTIME_ARRAY => {
                 no_text
                     && usize::from(record.detail) < ORDERINGS.len()
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED)
-                    && valid_type(record.target, count)
-                    && record.parts.within(runtime_dimensions.len())
-                    && runtime_dimensions
-                        .get(record.parts.range())
-                        .is_some_and(|dimensions| {
-                            dimensions
-                                .iter()
-                                .all(|dimension| dimension.dimension().is_some())
-                        })
-                    && follows(&mut cursors.runtime_dimensions, record.parts)
+                    && valid_type(rec_target, count)
+                    && slice_bounds(parts_first, parts_count, blob.runtime_dimensions.len())
+                    && {
+                        let start = parts_first as usize;
+                        blob.runtime_dimensions
+                            .get(start..start + parts_count as usize)
+                            .is_some_and(|dimensions| {
+                                dimensions
+                                    .iter()
+                                    .all(super::ArchivedRuntimeDimensionEntry::valid)
+                            })
+                    }
+                    && follows(&mut cursors.runtime_dimensions, parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
             kinds::SLICE => {
                 no_text
-                    && valid_slice_words(record.value.get())
-                    && none(record.bit_size)
+                    && valid_slice_words(value)
+                    && none(bit_size)
                     && record.detail == 0
-                    && record.parts == Span::EMPTY
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED | f::TEXT)
-                    && valid_type(record.target, count)
+                    && valid_type(rec_target, count)
                     && no_bases
                     && no_variants
             }
             kinds::RECORD => {
                 no_text
                     && usize::from(record.detail) < RECORDS.len()
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED | f::INCOMPLETE)
-                    && unused(record.target)
-                    && follows(&mut cursors.members, record.parts)
-                    && follows(&mut cursors.bases, record.bases)
+                    && unused(rec_target)
+                    && follows(&mut cursors.members, parts_first, parts_count)
+                    && follows(&mut cursors.bases, bases_first, bases_count)
                     && no_variants
             }
             kinds::UNION => {
                 no_text
                     && record.detail == 0
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED | f::INCOMPLETE)
-                    && unused(record.target)
-                    && follows(&mut cursors.members, record.parts)
+                    && unused(rec_target)
+                    && follows(&mut cursors.members, parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
@@ -705,94 +797,98 @@ fn validate_types(image: &Image) -> Result<(), String> {
                 let tag = flags & f::TAG_TYPE != 0;
                 let ok = no_text
                     && usize::from(record.detail) < STORAGE.len()
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED | f::INCOMPLETE | f::STORED | f::TAG_TYPE)
                     && !(stored && tag)
                     && if tag {
-                        valid_type(record.target, count)
+                        valid_type(rec_target, count)
                     } else {
-                        unused(record.target)
+                        unused(rec_target)
                     }
-                    && follows(&mut cursors.members, record.parts)
-                    && follows(&mut cursors.bases, record.bases)
-                    && follows(&mut cursors.variants, record.variants);
+                    && follows(&mut cursors.members, parts_first, parts_count)
+                    && follows(&mut cursors.bases, bases_first, bases_count)
+                    && follows(&mut cursors.variants, variants_first, variants_count);
 
-                ok && record.variants.within(variants.len())
-                    && record.variants.rows(variants).iter().all(|variant| {
-                        (variant.name.get() == NONE || text(variant.name))
-                            && variant.default <= 1
-                            && (variant.default == 0 || variant.selectors.count() == 0)
-                            && follows(&mut cursors.selectors, variant.selectors)
-                            && follows(&mut cursors.members, variant.members)
-                    })
-                    && if stored {
-                        follows(
-                            &mut cursors.members,
-                            Span::<MemberRecord>::new(record.discriminant.get(), 1),
+                ok && slice_bounds(variants_first, variants_count, blob.variants.len())
+                    && blob
+                        .variants
+                        .get(
+                            variants_first as usize
+                                ..variants_first as usize + variants_count as usize,
                         )
+                        .unwrap_or_default()
+                        .iter()
+                        .all(|variant| {
+                            let v_name = variant.name.to_native();
+                            let sel_first = variant.selectors_first.to_native();
+                            let sel_count = variant.selectors_count.to_native();
+                            let mem_first = variant.members_first.to_native();
+                            let mem_count = variant.members_count.to_native();
+                            (v_name == NONE || text(v_name))
+                                && (!variant.default || sel_count == 0)
+                                && follows(&mut cursors.selectors, sel_first, sel_count)
+                                && follows(&mut cursors.members, mem_first, mem_count)
+                        })
+                    && if stored {
+                        follows(&mut cursors.members, discriminant, 1)
                     } else {
-                        unused(record.discriminant)
+                        unused(discriminant)
                     }
             }
             kinds::MODIFIED => {
                 no_text
                     && usize::from(record.detail) < MODIFIERS.len()
-                    && none(record.value)
-                    && none(record.bit_size)
-                    && record.parts == Span::EMPTY
+                    && none(value)
+                    && none(bit_size)
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED)
-                    && valid_type(record.target, count)
+                    && valid_type(rec_target, count)
                     && no_bases
                     && no_variants
             }
             kinds::NAMED => {
                 no_text
                     && usize::from(record.detail) < RELATIONSHIPS.len()
-                    && none(record.value)
-                    && none(record.bit_size)
-                    && record.parts == Span::EMPTY
+                    && none(value)
+                    && none(bit_size)
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED)
-                    && valid_optional_type(record.target, count)
+                    && valid_optional_type(rec_target, count)
                     && no_bases
                     && no_variants
             }
             kinds::UNSPECIFIED | kinds::FUNCTION => {
-                plain && only(f::SIZED) && unused(record.target) && no_bases && no_variants
+                plain && only(f::SIZED) && unused(rec_target) && no_bases && no_variants
             }
             kinds::SIGNATURE => {
                 no_text
                     && record.detail == 0
-                    && none(record.value)
-                    && none(record.bit_size)
+                    && none(value)
+                    && none(bit_size)
                     && only(f::SIZED | f::VARIADIC | f::PROTOTYPED)
-                    && valid_optional_type(record.target, count)
-                    && follows(&mut cursors.parameters, record.parts)
+                    && valid_optional_type(rec_target, count)
+                    && follows(&mut cursors.parameters, parts_first, parts_count)
                     && no_bases
                     && no_variants
             }
             kinds::OPAQUE => {
-                text(record.text)
-                    && unused(record.base_name)
+                text(rec_text)
+                    && unused(rec_base_name)
                     && record.detail == 0
-                    && none(record.value)
-                    && none(record.bit_size)
-                    && record.parts == Span::EMPTY
+                    && none(value)
+                    && none(bit_size)
+                    && empty_span(parts_first, parts_count)
                     && only(f::SIZED)
-                    && unused(record.target)
+                    && unused(rec_target)
                     && no_bases
                     && no_variants
             }
             _ => false,
         };
 
-        let sized = flags & f::SIZED != 0 || none(record.byte_size);
-
-        let identity = unused(record.identity)
-            || follows(
-                &mut cursors.identities,
-                Span::<IdentityRecord>::new(record.identity.get(), 1),
-            );
+        let sized = flags & f::SIZED != 0 || none(byte_size);
+        let identity = unused(rec_identity) || follows(&mut cursors.identities, rec_identity, 1);
 
         if !valid || !sized || !identity {
             return Err("a type is malformed".into());
@@ -800,18 +896,15 @@ fn validate_types(image: &Image) -> Result<(), String> {
     }
 
     let lengths = [
-        (cursors.members, members.len()),
-        (cursors.bases, image.table::<BaseRecord>().len()),
-        (cursors.variants, variants.len()),
-        (cursors.selectors, image.table::<SelectorRecord>().len()),
-        (cursors.enumerators, image.table::<EnumeratorRecord>().len()),
-        (cursors.dimensions, image.table::<DimensionRecord>().len()),
-        (cursors.runtime_dimensions, runtime_dimensions.len()),
-        (
-            cursors.parameters,
-            image.shared::<Item>(TableKind::TypeParameters).len(),
-        ),
-        (cursors.identities, image.table::<IdentityRecord>().len()),
+        (cursors.members, blob.members.len()),
+        (cursors.bases, blob.bases.len()),
+        (cursors.variants, blob.variants.len()),
+        (cursors.selectors, blob.selectors.len()),
+        (cursors.enumerators, blob.enumerators.len()),
+        (cursors.dimensions, blob.dimensions.len()),
+        (cursors.runtime_dimensions, blob.runtime_dimensions.len()),
+        (cursors.parameters, blob.parameters.len()),
+        (cursors.identities, blob.identities.len()),
     ];
 
     if !lengths
@@ -824,125 +917,166 @@ fn validate_types(image: &Image) -> Result<(), String> {
     Ok(())
 }
 
-const fn valid_integer(value: &IntegerRecord) -> bool {
-    value.signed <= 1
-}
-
-const fn valid_layout(layout: u8, offset: U64, bit_size: U64) -> bool {
+const fn valid_layout(layout: u8, offset: u64, bit_size: u64) -> bool {
     match layout {
-        BYTE_OFFSET => bit_size.get() == 0,
+        BYTE_OFFSET => bit_size == 0,
         BIT_RANGE => true,
-        RUNTIME => offset.get() == 0 && bit_size.get() == 0,
+        RUNTIME => offset == 0 && bit_size == 0,
         _ => false,
     }
 }
 
-fn validate_lists(image: &Image) -> Result<(), String> {
-    let strings = image.strings();
-    let text = |id: U32| strings.contains(StrId(id.get()));
-    let types = image.table::<TypeRecord>().len();
+const fn valid_decl(file: u32, line: u64, column: u64, files: usize) -> bool {
+    if file == NONE {
+        line == 0 && column == 0
+    } else {
+        (file as usize) < files && line != 0
+    }
+}
+
+fn validate_lists(
+    image: &Image,
+    blob: &ArchivedTypesBlob,
+    strings: Strings<'_>,
+) -> Result<(), String> {
+    let text = |id: u32| strings.contains(StrId(id));
+    let types = blob.types.len();
     let files = image.table::<crate::image::lines::FileRecord>().len();
 
-    if !image.table::<MemberRecord>().iter().all(|member| {
-        (member.name.get() == NONE || text(member.name))
-            && valid_type(member.ty, types)
-            && valid_layout(member.layout, member.offset, member.bit_size)
+    if !blob.members.iter().all(|member| {
+        let name = member.name.to_native();
+        (name == NONE || text(name))
+            && valid_type(member.ty.to_native(), types)
+            && valid_layout(
+                member.layout,
+                member.offset.to_native(),
+                member.bit_size.to_native(),
+            )
             && usize::from(member.accessibility) < ACCESSIBILITY.len()
             && member.flags & !member_flags::ALL == 0
-            && member.declaration.valid(files)
-    }) || !image.table::<BaseRecord>().iter().all(|base| {
-        valid_type(base.ty, types)
-            && valid_layout(base.layout, base.offset, base.bit_size)
+            && valid_decl(
+                member.decl_file.to_native(),
+                member.decl_line.to_native(),
+                member.decl_column.to_native(),
+                files,
+            )
+    }) || !blob.bases.iter().all(|base| {
+        valid_type(base.ty.to_native(), types)
+            && valid_layout(
+                base.layout,
+                base.offset.to_native(),
+                base.bit_size.to_native(),
+            )
             && usize::from(base.accessibility) < ACCESSIBILITY.len()
-            && base.virtual_base <= 1
-    }) || !image.table::<SelectorRecord>().iter().all(|selector| {
-        valid_integer(&selector.low)
-            && valid_integer(&selector.high)
-            && match selector.range {
-                0 => selector.high == IntegerRecord::ZERO,
-                1 => true,
-                _ => false,
-            }
-    }) || !image
-        .table::<EnumeratorRecord>()
+    }) || !blob.selectors.iter().all(|selector| {
+        selector.range
+            || (selector.high_lo.to_native() == 0
+                && selector.high_hi.to_native() == 0
+                && !selector.high_signed)
+    }) || !blob
+        .enumerators
         .iter()
-        .all(|enumerator| text(enumerator.name) && valid_integer(&enumerator.value))
-        || !image
-            .shared::<Item>(TableKind::TypeParameters)
+        .all(|enumerator| text(enumerator.name.to_native()))
+        || !blob
+            .parameters
             .iter()
-            .all(|parameter| valid_type(parameter.value, types))
+            .all(|parameter| valid_type(parameter.to_native(), types))
     {
         return Err("a type's member, base, selector, enumerator or parameter is malformed".into());
     }
 
-    let identity_strings = image.shared::<Item>(TableKind::IdentityStrings);
-    let arguments = image.table::<ArgumentRecord>();
     let mut strings_cursor = 0;
     let mut arguments_cursor = 0;
 
-    for identity in image.table::<IdentityRecord>() {
+    for identity in blob.identities.iter() {
         let go = identity.flags & identity_flags::GO != 0;
         let runtime = identity.flags & identity_flags::RUNTIME_TYPE != 0;
-        if !follows(&mut strings_cursor, identity.path)
-            || !follows(&mut strings_cursor, identity.inline)
-            || !follows(&mut arguments_cursor, identity.arguments)
-            || !text(identity.base)
-            || (identity.pack.get() != NONE && identity.pack.get() > identity.arguments.count())
+        let pack = identity.pack.to_native();
+        let arguments_count = identity.arguments_count.to_native();
+        if !follows(
+            &mut strings_cursor,
+            identity.path_first.to_native(),
+            identity.path_count.to_native(),
+        ) || !follows(
+            &mut strings_cursor,
+            identity.inline_first.to_native(),
+            identity.inline_count.to_native(),
+        ) || !follows(
+            &mut arguments_cursor,
+            identity.arguments_first.to_native(),
+            arguments_count,
+        ) || !text(identity.base.to_native())
+            || (pack != NONE && pack > arguments_count)
             || usize::from(identity.origin) >= ORIGINS.len()
-            || !valid_language(identity.language, identity.other_language.get())
+            || !valid_language(identity.language, identity.other_language.to_native())
             || identity.flags & !identity_flags::ALL != 0
             || (runtime && !go)
-            || (!runtime && identity.runtime_type.get() != 0)
+            || (!runtime && identity.runtime_type.to_native() != 0)
             || (!go && identity.go_kind != 0)
         {
             return Err("a type identity is malformed".into());
         }
     }
 
-    if strings_cursor as usize != identity_strings.len()
-        || arguments_cursor as usize != arguments.len()
-        || !identity_strings.iter().all(|segment| text(segment.value))
-        || !arguments.iter().all(|argument| {
-            valid_integer(&argument.value)
-                && match argument.kind {
-                    TYPE_ARGUMENT => {
-                        argument.value == IntegerRecord::ZERO
-                            && valid_type(argument.reference, types)
-                    }
-                    VALUE_ARGUMENT => argument.reference.get() == NONE,
-                    UNKNOWN_ARGUMENT => {
-                        argument.value == IntegerRecord::ZERO && text(argument.reference)
-                    }
-                    _ => false,
-                }
+    if strings_cursor as usize != blob.identity_strings.len()
+        || arguments_cursor as usize != blob.arguments.len()
+        || !blob
+            .identity_strings
+            .iter()
+            .all(|segment| text(segment.to_native()))
+        || !blob.arguments.iter().all(|argument| {
+            let zero_value = argument.value_lo.to_native() == 0
+                && argument.value_hi.to_native() == 0
+                && !argument.value_signed;
+            let reference = argument.reference.to_native();
+            match argument.kind {
+                TYPE_ARGUMENT => zero_value && valid_type(reference, types),
+                VALUE_ARGUMENT => reference == NONE,
+                UNKNOWN_ARGUMENT => zero_value && text(reference),
+                _ => false,
+            }
         })
     {
         return Err("a type identity's segments or arguments are malformed".into());
     }
 
-    if !image
-        .table::<GenericRecord>()
-        .iter()
-        .all(|generic| valid_type(generic.argument, types))
-        || !image
-            .table::<FunctionRecord>()
-            .iter()
-            .all(|function| valid_optional_type(function.coroutine, types))
-    {
-        return Err("a function names a type the image lacks".into());
-    }
-
     Ok(())
 }
 
-fn distinct_entries(strings: Strings<'_>, entries: &[NameEntry]) -> bool {
+const fn archived_name_key(entry: &ArchivedNameIndexEntry) -> (u32, u32, u32) {
+    (
+        entry.hash.to_native(),
+        entry.value.to_native(),
+        entry.name.to_native(),
+    )
+}
+
+fn valid_archived_names(
+    strings: &Strings<'_>,
+    names: &[ArchivedNameIndexEntry],
+    values: usize,
+) -> bool {
+    names.par_iter().all(|entry| {
+        let name = StrId(entry.name.to_native());
+        strings.contains(name)
+            && (entry.value.to_native() as usize) < values
+            && entry.hash.to_native() == index::hash(strings.bytes(name))
+    }) && names.par_windows(2).all(|pair| {
+        matches!(pair, [earlier, later] if archived_name_key(earlier) < archived_name_key(later))
+    })
+}
+
+fn distinct_entries(strings: Strings<'_>, entries: &[ArchivedNameIndexEntry]) -> bool {
     entries
-        .chunk_by(|earlier, later| (earlier.hash, earlier.value) == (later.hash, later.value))
+        .chunk_by(|earlier, later| {
+            (earlier.hash.to_native(), earlier.value.to_native())
+                == (later.hash.to_native(), later.value.to_native())
+        })
         .all(|run| {
             run.len() == 1 || {
                 let mut texts = run
                     .iter()
-                    .map(|entry| strings.bytes(StrId(entry.name.get())))
+                    .map(|entry| strings.bytes(StrId(entry.name.to_native())))
                     .collect::<Vec<_>>();
                 texts.sort_unstable();
                 texts
@@ -953,70 +1087,71 @@ fn distinct_entries(strings: Strings<'_>, entries: &[NameEntry]) -> bool {
 }
 
 #[expect(clippy::too_many_lines, reason = "one check for each index")]
-fn validate_indexes(image: &Image) -> Result<(), String> {
-    let strings = image.strings();
-    let types = image.table::<TypeRecord>();
-    let identities = image.table::<IdentityRecord>();
-    let enumerators = image.table::<EnumeratorRecord>();
-    let resolved = |entry: &NameEntry| {
-        types
-            .get(entry.value.get() as usize)
-            .is_some_and(|record| record.kind != kinds::MALFORMED && record.name == entry.name)
-    };
-    let names = image.shared::<NameEntry>(TableKind::TypeNames);
+fn validate_indexes(blob: &ArchivedTypesBlob, strings: Strings<'_>) -> Result<(), String> {
+    let types = &blob.types;
+    let identities = &blob.identities;
+    let enumerators = &blob.enumerators;
 
-    if !index::valid_names(&strings, names, types.len())
-        || names.len()
+    let resolved = |entry: &ArchivedNameIndexEntry| {
+        types
+            .get(entry.value.to_native() as usize)
+            .is_some_and(|record| {
+                record.kind != kinds::MALFORMED && record.name.to_native() == entry.name.to_native()
+            })
+    };
+
+    if !valid_archived_names(&strings, &blob.names, types.len())
+        || blob.names.len()
             != types
                 .iter()
                 .filter(|record| record.kind != kinds::MALFORMED)
                 .count()
-        || !names.iter().all(resolved)
+        || !blob.names.iter().all(resolved)
     {
         return Err("the type name index disagrees with the types".into());
     }
 
-    let base_names = image.shared::<NameEntry>(TableKind::TypeBaseNames);
-    let mut expected = 0;
-    let mut keys = Vec::with_capacity(types.len());
-
-    for record in types {
-        let key = if record.kind == kinds::MALFORMED || record.identity.get() == NONE {
-            None
-        } else {
-            let identity = identities
-                .get(record.identity.get() as usize)
-                .ok_or("a type names no identity")?;
-            let base = strings.get(StrId(identity.base.get()));
-            let key = microscope_core::c_type_key_of_name(base).filter(|key| key != base);
-            expected += 1 + usize::from(key.is_some());
-            Some((base, key))
-        };
-
-        keys.push(key);
+    let mut expected_bases = 0_usize;
+    for record in types.iter() {
+        if record.kind == kinds::MALFORMED || record.identity.to_native() == NONE {
+            continue;
+        }
+        let identity = identities
+            .get(record.identity.to_native() as usize)
+            .ok_or("a type names no identity")?;
+        let base = strings.get(StrId(identity.base.to_native()));
+        expected_bases += 1 + usize::from(
+            microscope_core::c_type_key_of_name(base).is_some_and(|key| key != base),
+        );
     }
 
-    let names_its_type = |entry: &NameEntry| {
-        let name = strings.get(StrId(entry.name.get()));
-        keys.get(entry.value.get() as usize)
-            .and_then(Option::as_ref)
-            .is_some_and(|(base, key)| *base == name || key.as_deref() == Some(name))
+    let names_its_type = |entry: &ArchivedNameIndexEntry| {
+        let Some(record) = types.get(entry.value.to_native() as usize) else {
+            return false;
+        };
+        if record.kind == kinds::MALFORMED || record.identity.to_native() == NONE {
+            return false;
+        }
+        let Some(identity) = identities.get(record.identity.to_native() as usize) else {
+            return false;
+        };
+        let base = strings.get(StrId(identity.base.to_native()));
+        let name = strings.get(StrId(entry.name.to_native()));
+        base == name || microscope_core::c_type_key_of_name(base).is_some_and(|key| key == name)
     };
 
-    if !index::valid_names(&strings, base_names, types.len())
-        || base_names.len() != expected
-        || !base_names.iter().all(names_its_type)
-        || !distinct_entries(strings, base_names)
+    if !valid_archived_names(&strings, &blob.base_names, types.len())
+        || blob.base_names.len() != expected_bases
+        || !blob.base_names.iter().all(names_its_type)
+        || !distinct_entries(strings, &blob.base_names)
     {
         return Err("the type base index disagrees with the types".into());
     }
 
-    let classes = image.shared::<Item>(TableKind::TypeClasses);
-    let mut next_class = 0;
-
-    if classes.len() != types.len()
-        || !classes.iter().all(|class| {
-            let class = class.value.get();
+    let mut next_class = 0_u32;
+    if blob.classes.len() != types.len()
+        || !blob.classes.iter().all(|class| {
+            let class = class.to_native();
             if class == next_class {
                 next_class += 1;
                 true
@@ -1028,61 +1163,59 @@ fn validate_indexes(image: &Image) -> Result<(), String> {
         return Err("the type classes are malformed".into());
     }
 
-    let enumerator_names = image.shared::<NameEntry>(TableKind::EnumeratorNames);
-    let mut expected = 0;
-    let mut listed = vec![Vec::new(); types.len()];
-
-    for (record, listed) in types.iter().zip(&mut listed) {
+    let mut enum_pairs = Vec::with_capacity(enumerators.len());
+    for (type_id, record) in (0_u32..).zip(types.iter()) {
         if record.kind != kinds::ENUMERATION {
             continue;
         }
-
-        let mut names = enumerators
-            .get(record.parts.range())
-            .ok_or("an enumeration's enumerators are missing")?
-            .iter()
-            .map(|enumerator| enumerator.name.get())
-            .collect::<Vec<_>>();
-        names.sort_unstable();
-        names.dedup();
-        expected += names.len();
-        *listed = names;
+        let first = record.parts_first.to_native() as usize;
+        let count = record.parts_count.to_native() as usize;
+        let slice = enumerators
+            .get(first..first + count)
+            .ok_or("an enumeration's enumerators are missing")?;
+        enum_pairs.extend(
+            slice
+                .iter()
+                .map(|enumerator| (type_id, enumerator.name.to_native())),
+        );
     }
+    enum_pairs.sort_unstable();
+    enum_pairs.dedup();
 
-    if !index::valid_names(&strings, enumerator_names, types.len())
-        || enumerator_names.len() != expected
-        || !enumerator_names.iter().all(|entry| {
-            listed
-                .get(entry.value.get() as usize)
-                .is_some_and(|names| names.binary_search(&entry.name.get()).is_ok())
+    if !valid_archived_names(&strings, &blob.enumerator_names, types.len())
+        || blob.enumerator_names.len() != enum_pairs.len()
+        || !blob.enumerator_names.iter().all(|entry| {
+            enum_pairs
+                .binary_search(&(entry.value.to_native(), entry.name.to_native()))
+                .is_ok()
         })
-        || !distinct_entries(strings, enumerator_names)
+        || !distinct_entries(strings, &blob.enumerator_names)
     {
         return Err("the enumerator index disagrees with the types".into());
     }
 
-    let runtime_types = image.table::<RuntimeTypeRecord>();
-    let mut first = std::collections::BTreeMap::new();
-
-    for (index, record) in types.iter().enumerate() {
-        if record.kind == kinds::MALFORMED || record.identity.get() == NONE {
+    let mut runtime_expected = Vec::with_capacity(blob.runtime_types.len());
+    for (type_id, record) in (0_u32..).zip(types.iter()) {
+        if record.kind == kinds::MALFORMED || record.identity.to_native() == NONE {
             continue;
         }
-
         let identity = identities
-            .get(record.identity.get() as usize)
+            .get(record.identity.to_native() as usize)
             .ok_or("a type names no identity")?;
         if identity.flags & identity_flags::RUNTIME_TYPE != 0 {
-            first.entry(identity.runtime_type.get()).or_insert(index);
+            runtime_expected.push((identity.runtime_type.to_native(), type_id));
         }
     }
+    runtime_expected.sort_by_key(|&(offset, _)| offset);
+    runtime_expected.dedup_by_key(|(offset, _)| *offset);
 
-    if runtime_types.len() != first.len()
-        || !runtime_types
+    if blob.runtime_types.len() != runtime_expected.len()
+        || !blob
+            .runtime_types
             .iter()
-            .zip(&first)
-            .all(|(record, (offset, index))| {
-                record.offset.get() == *offset && record.ty.get() as usize == *index
+            .zip(&runtime_expected)
+            .all(|(record, &(offset, index))| {
+                record.0.to_native() == offset && record.1.to_native() == index
             })
     {
         return Err("the Go runtime type index disagrees with the types".into());

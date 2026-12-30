@@ -188,7 +188,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
         return Err("a named constant is malformed".into());
     }
 
-    let types = image.table::<super::types::TypeRecord>().len();
+    let types = super::types::count(image)?;
     if !blob
         .vtables
         .iter()

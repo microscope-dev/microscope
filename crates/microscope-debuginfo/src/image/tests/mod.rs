@@ -21,11 +21,7 @@ use super::sample::{
 };
 
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord, SymbolView};
-use super::types::{
-    ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
-    MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord, TypeTable,
-    TypeView, VariantRecord,
-};
+use super::types::{TypeTable, TypeView};
 
 use super::unwind::{FdeMiss, FrameSaveRecord, UnwindRecord, UnwindView};
 
@@ -188,140 +184,6 @@ fn the_schema_is_the_records_layout() {
         FrameSaveRecord,
         [start, end, saved]
     );
-    check!(
-        TableKind::Types,
-        TypeRecord,
-        [
-            name,
-            text,
-            base_name,
-            identity,
-            target,
-            parts.first,
-            parts.count,
-            bases.first,
-            bases.count,
-            variants.first,
-            variants.count,
-            discriminant,
-            byte_size,
-            value,
-            bit_size,
-            flags,
-            kind,
-            detail
-        ]
-    );
-    check!(
-        TableKind::TypeMembers,
-        MemberRecord,
-        [
-            name,
-            ty,
-            offset,
-            bit_size,
-            declaration.file,
-            declaration.line,
-            declaration.column,
-            layout,
-            accessibility,
-            flags
-        ]
-    );
-    check!(
-        TableKind::TypeBases,
-        BaseRecord,
-        [ty, offset, bit_size, layout, accessibility, virtual_base]
-    );
-    check!(
-        TableKind::TypeVariants,
-        VariantRecord,
-        [
-            name,
-            selectors.first,
-            selectors.count,
-            members.first,
-            members.count,
-            default
-        ]
-    );
-    check!(
-        TableKind::TypeSelectors,
-        SelectorRecord,
-        [low.bits, low.signed, high.bits, high.signed, range]
-    );
-    check!(
-        TableKind::TypeEnumerators,
-        EnumeratorRecord,
-        [name, value.bits, value.signed]
-    );
-    check!(
-        TableKind::TypeDimensions,
-        DimensionRecord,
-        [lower_bound, count]
-    );
-    check!(
-        TableKind::RuntimeDimensions,
-        RuntimeDimensionRecord,
-        [
-            lower.value,
-            lower.kind,
-            lower.byte_size,
-            lower.signed,
-            extent.value,
-            extent.kind,
-            extent.byte_size,
-            extent.signed,
-            stride.value,
-            stride.kind,
-            stride.byte_size,
-            stride.signed,
-            ends
-        ]
-    );
-    check!(
-        TableKind::TypeIdentities,
-        IdentityRecord,
-        [
-            path.first,
-            path.count,
-            inline.first,
-            inline.count,
-            base,
-            arguments.first,
-            arguments.count,
-            pack,
-            runtime_type,
-            other_language,
-            language,
-            origin,
-            go_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::TypeArguments,
-        ArgumentRecord,
-        [value.bits, value.signed, reference, kind]
-    );
-    check!(TableKind::GoRuntimeTypes, RuntimeTypeRecord, [offset, ty]);
-
-    for kind in [
-        TableKind::TypeParameters,
-        TableKind::IdentityStrings,
-        TableKind::TypeClasses,
-    ] {
-        assert_eq!(schema::record(kind), "Item");
-        check!(kind, Item, [value]);
-    }
-
-    for kind in [
-        TableKind::TypeNames,
-        TableKind::TypeBaseNames,
-        TableKind::EnumeratorNames,
-    ] {
-        assert_eq!(schema::record(kind), "NameEntry");
-    }
 
     assert_eq!(schema::record(TableKind::FunctionNames), "NameEntry");
     assert_eq!(schema::record(TableKind::CodeRanges), "Interval");
@@ -343,6 +205,7 @@ fn the_schema_is_the_records_layout() {
     for kind in [
         TableKind::Facts,
         TableKind::Packages,
+        TableKind::Types,
         TableKind::Locations,
         TableKind::Variables,
         TableKind::Calls,
@@ -362,7 +225,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0xc2ef_3f30_ac01_2d85,
+        0xde63_64b9_bcba_0fff,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1113,30 +976,28 @@ fn types_read_back_with_their_indexes() {
 
 #[test]
 fn validation_rejects_types_that_disagree() {
-    let ty = |change: fn(&mut [TypeRecord])| tampered(TableKind::Types, change);
+    use super::types::TypesBlob;
+
+    let ty = |change: fn(&mut TypesBlob)| tampered_rkyv(TableKind::Types, change);
     assert_malformed(&[
         (
             "an unknown kind",
-            ty(|t| t[0].kind = 16),
+            ty(|t| t.types[0].kind = 17),
             "a type is malformed",
         ),
         (
             "a target past the types",
-            ty(|t| t[1].target = 21.into()),
+            ty(|t| t.types[1].target = 21),
             "a type is malformed",
         ),
         (
             "an unknown layout",
-            tampered(TableKind::TypeMembers, |m: &mut [MemberRecord]| {
-                m[0].layout = 3;
-            }),
+            ty(|t| t.members[0].layout = 3),
             "member, base",
         ),
         (
             "a name for another type",
-            tampered(TableKind::TypeNames, |n: &mut [NameEntry]| {
-                n[0].value = 14.into();
-            }),
+            ty(|t| t.names[0].value = 14),
             "type name index",
         ),
     ]);
@@ -1221,6 +1082,7 @@ fn bytecheck_rejects_corrupted_rkyv_tables() {
         TableKind::Facts,
         TableKind::Locations,
         TableKind::Variables,
+        TableKind::Types,
     ] {
         let mut builder = Builder::new(TARGET);
         builder.bytes(kind, vec![0xff; 16]);
