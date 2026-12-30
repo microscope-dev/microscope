@@ -1,8 +1,6 @@
-//! Live macOS arm64 tests for Darwin-unique profiler mechanics:
-//! `MAP_JIT` code discovery, `task_suspend2` p99 latency & 8-thread overhead,
-//! `posix_spawn` child following, 100-run `SIGKILL` auto-resume survival,
-//! Mach-O SDK probes (`__DATA,uscope_*`), Darwin TSD pointers, and Mach
-//! `thread_basic_info` short-burst CPU attribution.
+//! Live macOS arm64 tests for the suspend-and-copy profiler,
+//! off-CPU synthesis, `posix_spawn` child following, SDK probes, `SIGKILL`
+//! crash safety, overhead/suspend latency, and cross-OS `.usprof` readability.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -13,22 +11,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::profiler::{RecordOptions, SampleSource, StackView, record};
+use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
-use super::test_util::sign_get_task_allow;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    super::test_util::temp_dir("sampler-test", tag)
-}
-
-fn compile_c(dir: &Path, name: &str, src: &str, extra_flags: &[&str]) -> PathBuf {
-    let mut flags = vec!["-O1", "-fno-omit-frame-pointer"];
-    flags.extend_from_slice(extra_flags);
-    super::test_util::compile_c(dir, name, src, &flags)
-}
+use super::test_util::{compile_c, temp_dir};
 
 fn default_clock_options(rate: u32) -> RecordOptions {
     RecordOptions {
@@ -37,6 +27,277 @@ fn default_clock_options(rate: u32) -> RecordOptions {
         off_cpu: true,
         ..RecordOptions::default()
     }
+}
+
+/// 1) Live C call-chain fixture -> asserts the Mach sampler unwinds and
+///    attributes CPU cost through `main -> outer_frame -> middle_frame -> hot_leaf`,
+///    and that `.usprof` serialization round-trips samples, weights, and `top()`.
+#[test]
+fn live_macos_profiler_unwinds_call_chain_and_roundtrips_usprof() {
+    let dir = temp_dir("callchain");
+    let bin = compile_c(
+        &dir,
+        "call_chain",
+        r#"
+#include <stdint.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void hot_leaf(uint64_t iters) {
+    uint64_t acc = 1;
+    for (uint64_t i = 0; i < iters; i++) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    sink ^= acc;
+}
+
+__attribute__((noinline))
+void middle_frame(void) {
+    hot_leaf(120000000ULL);
+    __asm__ volatile("" ::: "memory");
+}
+
+__attribute__((noinline))
+void outer_frame(void) {
+    middle_frame();
+    __asm__ volatile("" ::: "memory");
+}
+
+int main(void) {
+    outer_frame();
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let options = default_clock_options(999);
+    let recording = record(Command::new(&bin), &options).expect("record call-chain fixture");
+    assert!(recording.status.success(), "target exited non-zero");
+
+    let profile = &recording.profile;
+    assert!(profile.samples() > 0, "expected at least one CPU sample");
+    assert!(profile.total_weight() > 0, "expected non-zero total weight");
+
+    let top = profile.top(StackView::Code);
+    let leaf = top
+        .iter()
+        .find(|f| f.name == "hot_leaf")
+        .unwrap_or_else(|| panic!("expected hot_leaf in profile; top={top:?}"));
+    assert!(
+        leaf.own > 0,
+        "expected hot_leaf own weight > 0; top={top:?}"
+    );
+    assert_eq!(
+        top[0].name, "hot_leaf",
+        "expected hot_leaf to be top own-cost frame; top={top:?}"
+    );
+    for ancestor in ["middle_frame", "outer_frame", "main"] {
+        let cost = top
+            .iter()
+            .find(|f| f.name == ancestor)
+            .unwrap_or_else(|| panic!("expected ancestor {ancestor} in profile; top={top:?}"));
+        assert!(
+            cost.total >= leaf.own,
+            "expected {ancestor}.total ({}) >= hot_leaf.own ({}); top={top:?}",
+            cost.total,
+            leaf.own
+        );
+    }
+
+    // Verify `.usprof` serialization and reload round-trip.
+    let usprof_bytes = profile.to_bytes().expect("serialize .usprof");
+    let reloaded = Profile::from_bytes(&usprof_bytes)
+        .expect("reload .usprof")
+        .profile;
+    assert_eq!(reloaded.samples(), profile.samples());
+    assert_eq!(reloaded.total_weight(), profile.total_weight());
+    assert_eq!(reloaded.top(StackView::Code), top);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 2) Half-sleeping off-CPU fixture -> asserts `Profile::off_cpu()` records
+///    substantial off-CPU intervals matching the sleep cadence.
+#[test]
+fn live_macos_profiler_off_cpu_synthesis() {
+    let dir = temp_dir("offcpu");
+    let bin = compile_c(
+        &dir,
+        "half_sleep",
+        r#"
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+__attribute__((noinline))
+void busy_burst(uint64_t duration_ns) {
+    uint64_t end = now_ns() + duration_ns;
+    uint64_t acc = 1;
+    while (now_ns() < end) {
+        for (int i = 0; i < 1000; i++) {
+            acc = acc * 6364136223846793005ULL + 1ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    for (int i = 0; i < 20; i++) {
+        busy_burst(15000000ULL);
+        usleep(20000); // sleep-ok: workload
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let options = default_clock_options(999);
+    let recording = record(Command::new(&bin), &options).expect("record half-sleep fixture");
+    assert!(recording.status.success());
+
+    let profile = &recording.profile;
+    let off_cpu = profile.off_cpu();
+    let total_off_ns: u64 = off_cpu.iter().map(|i| i.duration).sum();
+    let (span_start, span_end) = profile.span();
+    let wall_ns = u64::try_from(span_end.saturating_sub(span_start)).unwrap_or(0);
+    let off_ratio = if wall_ns > 0 {
+        total_off_ns as f64 / wall_ns as f64
+    } else {
+        0.0
+    };
+    eprintln!(
+        "off-CPU synthesis: intervals={} total_off_ms={:.1} wall_ms={:.1} off_ratio={:.2}",
+        off_cpu.len(),
+        total_off_ns as f64 / 1e6,
+        wall_ns as f64 / 1e6,
+        off_ratio
+    );
+    assert!(
+        !off_cpu.is_empty(),
+        "expected non-empty off-CPU intervals from sleeping target"
+    );
+    assert!(
+        (0.20..=0.85).contains(&off_ratio),
+        "expected off-CPU ratio in [0.20, 0.85], got {off_ratio:.2} (off={total_off_ns}, wall={wall_ns})"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A thread that sleeps in the same function each time has a stack of the call it is in,
+/// not of the one it slept in before.
+#[test]
+fn live_macos_profiler_a_thread_that_slept_again_has_its_newest_stack() {
+    let dir = temp_dir("naps");
+    let bin = compile_c(
+        &dir,
+        "naps",
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { NAPS = 150 };
+static uint64_t began[NAPS];
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static volatile uint64_t nap_sink = 0;
+
+__attribute__((noinline)) static void nap(void) {
+    uint64_t end = now_ns() + 1000000ULL;
+    uint64_t acc = 1;
+    while (now_ns() < end) {
+        acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        __asm__ volatile("" : "+r"(acc));
+    }
+    nap_sink ^= acc;
+    usleep(3000); // sleep-ok: workload
+    __asm__ volatile("");
+}
+
+__attribute__((noinline)) static void even_nap(int i) {
+    began[i] = now_ns();
+    nap();
+    __asm__ volatile("nop");
+}
+
+__attribute__((noinline)) static void odd_nap(int i) {
+    began[i] = now_ns();
+    nap();
+    __asm__ volatile("nop; nop");
+}
+
+int main(void) {
+    for (int i = 0; i < NAPS; i++) {
+        if (i % 2) {
+            odd_nap(i);
+        } else {
+            even_nap(i);
+        }
+    }
+    for (int i = 0; i < NAPS; i++) {
+        printf("%llu\n", (unsigned long long)began[i]);
+    }
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let out_file = dir.join("began.txt");
+    let mut command = Command::new(&bin);
+    command.stdout(fs::File::create(&out_file).expect("create stdout capture"));
+    let recording = record(command, &default_clock_options(999)).expect("record the naps");
+    assert!(recording.status.success());
+
+    let began: Vec<i64> = fs::read_to_string(&out_file)
+        .expect("read when each nap began")
+        .lines()
+        .map(|line| line.parse().expect("a time"))
+        .collect();
+
+    let (mut right, mut wrong) = (0, Vec::new());
+    for stack in recording.profile.stacks() {
+        let has = |name: &str| stack.functions.iter().any(|function| function == name);
+        let naps = began.partition_point(|&at| at <= stack.time);
+        if naps == 0 || !has("nap") {
+            continue;
+        }
+
+        let odd = (naps - 1) % 2 == 1;
+        if has("odd_nap") == odd && has("even_nap") != odd {
+            right += 1;
+        } else {
+            wrong.push((naps - 1, stack.functions));
+        }
+    }
+    assert!(right + wrong.len() >= 50, "{right} right, {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "{right} right, {} wrong: {wrong:?}",
+        wrong.len()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Code written while the program runs belongs to a module from its first sample. At this
@@ -615,7 +876,24 @@ int main(void) {
 ",
         &["-lpthread"],
     );
-    sign_get_task_allow(&bin);
+    let plist_path = bin.with_extension("entitlements.plist");
+    fs::write(
+        &plist_path,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+    )
+    .expect("write entitlements plist");
+    assert!(
+        Command::new("rcodesign")
+            .args(["sign", "--entitlements-xml-file"])
+            .arg(&plist_path)
+            .arg(&bin)
+            .status()
+            .expect("rcodesign")
+            .success(),
+        "rcodesign get-task-allow failed"
+    );
     let before_spawn_ns = i64::try_from(super::sys::monotonic_ns()).unwrap_or(0) - 5_000_000_000;
     let mut child = Command::new(&bin).spawn().expect("spawn child");
     let pid = child.id();
@@ -755,4 +1033,220 @@ int main(void) {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_macos_record_attach_samples_busy_forked_child() {
+    use crate::profiler::{Watch, record_attached};
+    use std::sync::atomic::AtomicBool;
+
+    let dir = temp_dir("attach_fork_child");
+    let bin = compile_c(
+        &dir,
+        "parent_with_busy_child",
+        r#"
+#include <stdint.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void child_busy_work(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 1;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 1200) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    // Sleep briefly so the parent is already attached before forking a child,
+    // exercising dynamic descendant discovery as well as initial attach.
+    usleep(150000); // sleep-ok: workload
+    pid_t pid = fork();
+    if (pid == 0) {
+        child_busy_work();
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return 0;
+}
+"#,
+        &[],
+    );
+    let plist_path = bin.with_extension("entitlements.plist");
+    fs::write(
+        &plist_path,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+    )
+    .expect("write entitlements plist");
+    assert!(
+        Command::new("rcodesign")
+            .args(["sign", "--entitlements-xml-file"])
+            .arg(&plist_path)
+            .arg(&bin)
+            .status()
+            .expect("rcodesign")
+            .success(),
+        "rcodesign get-task-allow failed"
+    );
+
+    let mut parent = Command::new(&bin).spawn().expect("spawn parent");
+    let parent_pid = parent.id();
+
+    let stop = AtomicBool::new(false);
+    let options = default_clock_options(999);
+    let mut publish = |_profile: Profile| {};
+    let mut watch = Watch {
+        every: Duration::from_secs(60),
+        publish: &mut publish,
+        stop: &stop,
+        save: None,
+    };
+    let attached = record_attached(parent_pid, &options, &mut watch).expect("record_attached");
+
+    let _ = parent.kill();
+    let _ = parent.wait();
+    let _ = fs::remove_dir_all(&dir);
+
+    let top = attached.profile.top(StackView::Code);
+    let child_cpu = top
+        .iter()
+        .find(|f| f.name.contains("child_busy_work"))
+        .map_or(0, |f| f.total);
+    assert!(
+        attached.profile.samples() >= 20 && child_cpu > 0,
+        "record -p on parent must sample busy forked child; samples={} top={top:?}",
+        attached.profile.samples()
+    );
+}
+
+#[test]
+fn live_macos_profiler_fork_and_fork_exec_child_following() {
+    let dir = temp_dir("fork_follow");
+    let worker_bin = compile_c(
+        &dir,
+        "exec_worker",
+        r#"
+#include <stdint.h>
+#include <time.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void exec_child_burn(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 1;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 600) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(void) {
+    exec_child_burn();
+    return 0;
+}
+"#,
+        &[],
+    );
+    let parent_bin = compile_c(
+        &dir,
+        "fork_parent",
+        r#"
+#include <stdint.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static volatile uint64_t sink = 0;
+
+__attribute__((noinline))
+void fork_child_burn(void) {
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    uint64_t acc = 2;
+    for (;;) {
+        for (int i = 0; i < 4096; i++) {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+            __asm__ volatile("" : "+r"(acc));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= 600) {
+            break;
+        }
+    }
+    sink ^= acc;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    pid_t p1 = fork();
+    if (p1 == 0) {
+        fork_child_burn();
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(p1, &st, 0);
+
+    pid_t p2 = fork();
+    if (p2 == 0) {
+        char *args[] = { argv[1], NULL };
+        execv(argv[1], args);
+        _exit(127);
+    }
+    waitpid(p2, &st, 0);
+    return 0;
+}
+"#,
+        &[],
+    );
+
+    let mut cmd = Command::new(&parent_bin);
+    cmd.arg(&worker_bin);
+    let recording = record(cmd, &default_clock_options(999)).expect("record fork+exec parent");
+    assert!(recording.status.success(), "target exited non-zero");
+
+    let top = recording.profile.top(StackView::Code);
+    let fork_cpu = top
+        .iter()
+        .find(|f| f.name.contains("fork_child_burn"))
+        .map_or(0, |f| f.total);
+    let exec_cpu = top
+        .iter()
+        .find(|f| f.name.contains("exec_child_burn"))
+        .map_or(0, |f| f.total);
+
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        fork_cpu > 0,
+        "expected non-zero samples from pure fork() child; top={top:?}"
+    );
+    assert!(
+        exec_cpu > 0,
+        "expected non-zero samples from fork()+execv() child; top={top:?}"
+    );
 }

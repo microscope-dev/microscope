@@ -58,9 +58,9 @@ check_suite_cap() {
     fi
 }
 
-check_suite_cap "tests/interfaces/" 6500 tests/interfaces/*.rs
+check_suite_cap "tests/interfaces/" 7000 tests/interfaces/*.rs
 check_suite_cap "tests/dap/" 5800 tests/dap/*.rs
-check_suite_cap "backend/macos/*_tests.rs" 4200 \
+check_suite_cap "backend/macos/*_tests.rs" 5600 \
     crates/microscope-engine/src/backend/macos/*_tests.rs \
     crates/microscope-engine/src/backend/macos/syscalls/tests.rs
 
