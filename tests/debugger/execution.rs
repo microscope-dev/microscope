@@ -746,7 +746,7 @@ async fn a_thread_scoped_continue_stops_cleanly_when_its_thread_exits() {
 
 #[tokio::test]
 async fn signal_delivery_is_preserved_and_user_sigtrap_is_not_a_breakpoint() {
-    let mut scenario = Scenario::launch("signals");
+    let mut scenario = Scenario::launch_mode("c-signals", "signals");
     scenario.run_to("signal_point").await;
     assert!(matches!(
         scenario.resume_to_stop().await,
@@ -759,7 +759,7 @@ async fn signal_delivery_is_preserved_and_user_sigtrap_is_not_a_breakpoint() {
     assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 
-    let mut suppressed = Scenario::launch("signals");
+    let mut suppressed = Scenario::launch_mode("c-signals", "signals");
     suppressed.run_to("signal_point").await;
     assert!(matches!(
         suppressed.resume_to_stop().await,
@@ -848,7 +848,7 @@ async fn stops_survive_executable_mappings_that_name_no_file() {
 
 #[tokio::test]
 async fn job_control_stops_are_classified_without_inventing_a_pending_signal() {
-    let mut scenario = Scenario::launch("job-control");
+    let mut scenario = Scenario::launch_mode("c-signals", "job-control");
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Exception(exception) if exception.code == 19

@@ -109,7 +109,7 @@ async fn instruction_step_moves_the_pc_before_rebuilding_inline_presentation() {
 
 #[tokio::test]
 async fn instruction_step_explicitly_delivers_a_pending_signal() {
-    let mut scenario = Scenario::launch("signals");
+    let mut scenario = Scenario::launch_mode("c-signals", "signals");
     scenario.run_to("signal_point").await;
     assert!(matches!(
         scenario.resume_to_stop().await,

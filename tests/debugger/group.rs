@@ -296,12 +296,12 @@ async fn the_roots_signal_policy_is_every_members() {
 async fn a_program_that_starts_the_named_one_runs_past_its_own_signals() {
     for (follow, first) in [
         (named("exec-target"), "SIG35"),
-        (named("signal-policy"), "SIGUSR1"),
+        (named("c-signals"), "SIGUSR1"),
         (FollowPolicy::default(), "SIGUSR1"),
     ] {
         let context = format!("{follow:?}");
-        let mut group = Group::new("signal-policy", follow);
-        group.launch(&[]).await;
+        let mut group = Group::new("c-signals", follow);
+        group.launch(&["policy"]).await;
 
         let (_, reason) = group.stop().await;
         assert!(

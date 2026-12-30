@@ -224,8 +224,8 @@ async fn signal_stops(exceptions: Value) -> (Vec<String>, Value, String) {
     let started = dap
         .launch(
             Profile::Neovim,
-            &fixture("signal-policy"),
-            json!({"follow": "none"}),
+            &fixture("c-signals"),
+            json!({"args": ["policy"], "follow": "none"}),
             &Configuration {
                 exceptions: Some(exceptions),
                 ..Configuration::default()

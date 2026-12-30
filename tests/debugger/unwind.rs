@@ -734,7 +734,7 @@ async fn backtraces_unwind_through_the_vdso() {
 
 #[tokio::test]
 async fn backtraces_unwind_through_a_signal_handler() {
-    let mut scenario = Scenario::launch("signals");
+    let mut scenario = Scenario::launch_mode("c-signals", "signals");
     scenario.add_breakpoint("handle_usr1").await;
     let mut reason = scenario.run_to_stop().await;
 
@@ -787,8 +787,8 @@ async fn backtraces_unwind_through_a_signal_handler() {
 
 #[tokio::test]
 async fn backtraces_unwind_through_a_handler_on_an_alternate_stack() {
-    let mut scenario = Scenario::launch("signal-altstack");
-    scenario.add_breakpoint("handle_usr1").await;
+    let mut scenario = Scenario::launch_mode("c-signals", "altstack");
+    scenario.add_breakpoint("handle_altstack_usr1").await;
     let mut reason = scenario.run_to_stop().await;
     while let StopReason::Exception(_) = reason {
         reason = scenario.resume_to_stop().await;
@@ -809,7 +809,11 @@ async fn backtraces_unwind_through_a_handler_on_an_alternate_stack() {
         .map(|frame| frame.symbol.as_ref().map(|symbol| symbol.name.to_string()))
         .collect::<Vec<_>>();
 
-    assert_eq!(names[0].as_deref(), Some("handle_usr1"), "{trace:#?}");
+    assert_eq!(
+        names[0].as_deref(),
+        Some("handle_altstack_usr1"),
+        "{trace:#?}"
+    );
     assert_eq!(names[1].as_deref(), Some("__restore_rt"), "{trace:#?}");
     assert_eq!(
         trace.frames[1].kind,

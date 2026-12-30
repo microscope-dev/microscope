@@ -1175,7 +1175,7 @@ def _wave_a_shared_libs(gcc_meta: str, rust_sdk_meta: str) -> list[tuple]:
 
 def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
     wave_a: list[tuple] = []
-    for name in ("basic", "attach", "signal-query-filter", "attach-restart", "attach-fork", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "signal-policy", "signals", "fatal-signal", "interrupt", "memfd-exec", "fork", "fork-orphans", "vfork", "signal-altstack", "program-trap", "job-control", "reexec", "exec-target", "process-tree"):
+    for name in ("basic", "attach", "signal-query-filter", "attach-restart", "attach-fork", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "c-signals", "fatal-signal", "memfd-exec", "fork", "fork-orphans", "vfork", "reexec", "exec-target", "process-tree"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE))
     for name in ("attach-threads", "attach-sleepers", "attach-clones", "attach-exited-leader", "attach-leader-exits", "syscalls", "exited-leader", "threads", "thread-burst", "vfork-threads", "thread-exec", "exec-other", "hot-calls", "thread-stress"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE_PT))
