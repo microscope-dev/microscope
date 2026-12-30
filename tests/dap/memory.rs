@@ -67,49 +67,52 @@ async fn check_read_memory(dap: &mut InProcessDap, frame: &Value) {
         .await;
     assert_eq!(offset["data"], "RDMiEQ==");
 
-    let pid = dap.process_id().expect("process");
-    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).expect("maps");
-    let ranges: Vec<(u64, u64)> = maps
-        .lines()
-        .map(|line| {
-            let (s, e) = line
-                .split_whitespace()
-                .next()
-                .expect("range")
-                .split_once('-')
-                .expect("dash");
-            (
-                u64::from_str_radix(s, 16).expect("start"),
-                u64::from_str_radix(e, 16).expect("end"),
+    #[cfg(target_os = "linux")]
+    {
+        let pid = dap.process_id().expect("process");
+        let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).expect("maps");
+        let ranges: Vec<(u64, u64)> = maps
+            .lines()
+            .map(|line| {
+                let (s, e) = line
+                    .split_whitespace()
+                    .next()
+                    .expect("range")
+                    .split_once('-')
+                    .expect("dash");
+                (
+                    u64::from_str_radix(s, 16).expect("start"),
+                    u64::from_str_radix(e, 16).expect("end"),
+                )
+            })
+            .collect();
+        let end = ranges
+            .iter()
+            .map(|(_, e)| *e)
+            .find(|e| !ranges.iter().any(|(s, _)| s == e))
+            .expect("isolated mapping end");
+        let edge = dap
+            .request(
+                "readMemory",
+                json!({"memoryReference": format!("{:#x}", end - 8), "count": 64}),
             )
-        })
-        .collect();
-    let end = ranges
-        .iter()
-        .map(|(_, e)| *e)
-        .find(|e| !ranges.iter().any(|(s, _)| s == e))
-        .expect("isolated mapping end");
-    let edge = dap
-        .request(
-            "readMemory",
-            json!({"memoryReference": format!("{:#x}", end - 8), "count": 64}),
-        )
-        .await;
-    assert_eq!(
-        (
-            edge["data"].as_str().expect("data").len(),
-            &edge["unreadableBytes"]
-        ),
-        (12, &json!(56))
-    );
-    assert_eq!(
-        dap.request(
-            "readMemory",
-            json!({"memoryReference": format!("{:#x}", end - 8), "count": 0})
-        )
-        .await["data"],
-        ""
-    );
+            .await;
+        assert_eq!(
+            (
+                edge["data"].as_str().expect("data").len(),
+                &edge["unreadableBytes"]
+            ),
+            (12, &json!(56))
+        );
+        assert_eq!(
+            dap.request(
+                "readMemory",
+                json!({"memoryReference": format!("{:#x}", end - 8), "count": 0})
+            )
+            .await["data"],
+            ""
+        );
+    }
     assert!(
         dap.request_error(
             "readMemory",

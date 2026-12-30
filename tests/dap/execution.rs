@@ -15,12 +15,8 @@ async fn top(dap: &mut InProcessDap, thread: i64) -> (String, Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "batched single-session DAP stepping and pause test"
-)]
-async fn step_in_targets_instruction_steps_and_pause() {
-    // 1. stepInTargets + stepIn(targetId) + stale target error + stepOut + instruction stepping.
+async fn step_in_targets_and_step_out() {
+    // stepInTargets + stepIn(targetId) + stale target error + stepOut (Linux step-targets-gcc-o0).
     let path = source("c/step-targets.c");
     let mut dap = InProcessDap::start("step targets");
     let started = dap
@@ -82,7 +78,25 @@ async fn step_in_targets_instruction_steps_and_pause() {
         json!({"threadId": thread, "allThreadsContinued": true})
     );
     assert_eq!(dap.stopped(out.mark).await.reason, "step");
+    dap.disconnect_and_finish().await;
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn instruction_steps_pause_and_fatal_exception_info() {
+    // 1. Instruction-granularity stepping on cross-platform `basic`.
+    let mut dap = InProcessDap::start("instruction step");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("basic"),
+            json!({}),
+            &Configuration {
+                functions: vec!["main".to_owned()],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let thread = dap.stopped(started.mark).await.thread;
     let (_, _, before) = top(&mut dap, thread).await;
     let insn = dap
         .send(
@@ -132,6 +146,48 @@ async fn step_in_targets_instruction_steps_and_pause() {
         ("pause", "main")
     );
     dap.request("pause", json!({"threadId": stop.thread})).await;
+    dap.disconnect_and_finish().await;
+
+    // 3. fatal signal exceptionInfo & exit reporting on cross-platform `fatal-signal`.
+    let mut dap = InProcessDap::start("fatal signal");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("fatal-signal"),
+            json!({}),
+            &Configuration::default(),
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
+    assert_eq!(
+        (stop.reason.as_str(), &stop.body["text"]),
+        ("exception", &json!("SIGSEGV"))
+    );
+    let info = dap
+        .request("exceptionInfo", json!({"threadId": stop.thread}))
+        .await;
+    assert!(
+        info["description"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("SIGSEGV")),
+        "{info:?}"
+    );
+    assert_eq!(top(&mut dap, stop.thread).await.0, "fault");
+    assert!(
+        dap.request_error("exceptionInfo", json!({"threadId": stop.thread + 1}))
+            .await
+            .contains("did not cause the stop")
+    );
+    let resumed = dap.send("continue", json!({"threadId": stop.thread})).await;
+    dap.success(resumed).await;
+    assert_eq!(
+        dap.event(resumed.mark, "exited", |_| true).await,
+        json!({"exitCode": 128 + 11})
+    );
+    assert!(
+        dap.output_text(resumed.mark, "important")
+            .contains("terminated by SIGSEGV")
+    );
     dap.disconnect_and_finish().await;
 }
 
@@ -259,7 +315,7 @@ async fn signal_stops(exceptions: Value) -> (Vec<String>, Value, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn signals_exception_filters_and_fatal_exception_info() {
+async fn signals_exception_filters() {
     let (stops, exit, console) =
         signal_stops(json!({"filters": ["fatal", "interrupt", "other"]})).await;
     assert_eq!(
@@ -274,40 +330,4 @@ async fn signals_exception_filters_and_fatal_exception_info() {
         console.contains("received SIGUSR1") && console.contains("received SIG35"),
         "{console}"
     );
-
-    let mut dap = InProcessDap::start("fatal signal");
-    let started = dap
-        .launch(
-            Profile::VsCode,
-            &fixture("fatal-signal"),
-            json!({}),
-            &Configuration::default(),
-        )
-        .await;
-    let stop = dap.stopped(started.mark).await;
-    assert_eq!(
-        (stop.reason.as_str(), &stop.body["text"]),
-        ("exception", &json!("SIGSEGV"))
-    );
-    let info = dap
-        .request("exceptionInfo", json!({"threadId": stop.thread}))
-        .await;
-    assert_eq!(info["description"], "SIGSEGV (SEGV_MAPERR) at 0x1");
-    assert_eq!(top(&mut dap, stop.thread).await.0, "fault");
-    assert!(
-        dap.request_error("exceptionInfo", json!({"threadId": stop.thread + 1}))
-            .await
-            .contains("did not cause the stop")
-    );
-    let resumed = dap.send("continue", json!({"threadId": stop.thread})).await;
-    dap.success(resumed).await;
-    assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true).await,
-        json!({"exitCode": 128 + 11})
-    );
-    assert!(
-        dap.output_text(resumed.mark, "important")
-            .contains("terminated by SIGSEGV")
-    );
-    dap.disconnect_and_finish().await;
 }
