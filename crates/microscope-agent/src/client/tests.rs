@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -16,15 +15,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
 use super::{Client, Reply, outcome, tls13_crypto_provider};
 use crate::{
     machine::Outcome,
     wire::{
-        EnrollKey, ErrorBody, ErrorCode, KeyAlg, KeyPair, NEW_SIGNATURE_HEADER, PreviousRun,
-        PublicKey, SIGNATURE_HEADER, Server, signed_message,
+        EnrollKey, ErrorBody, ErrorCode, KeyPair, NEW_SIGNATURE_HEADER, PreviousRun, PublicKey,
+        SIGNATURE_HEADER, Server, Signature, signed_message,
     },
 };
 
@@ -81,37 +79,17 @@ fn verify_header(
     body: &[u8],
     public_key: &PublicKey,
 ) -> bool {
-    let Some(header) = headers.get(header_name).and_then(|v| v.to_str().ok()) else {
+    let Some(signature) = headers
+        .get(header_name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Signature::parse_header)
+    else {
         return false;
     };
-    let Some((alg_name, encoded)) = header.split_once(' ') else {
+    let Ok(msg) = signed_message(public_key.alg(), origin, path, body) else {
         return false;
     };
-    let Some(alg) = KeyAlg::parse(alg_name) else {
-        return false;
-    };
-    if alg != public_key.alg() {
-        return false;
-    }
-    let Ok(signature) = URL_SAFE_NO_PAD.decode(encoded) else {
-        return false;
-    };
-    let Ok(msg) = signed_message(alg, origin, path, body) else {
-        return false;
-    };
-    match alg {
-        KeyAlg::Ed25519MlDsa65 => {
-            if public_key.bytes().len() != 32 + 1952 || signature.len() != 64 + 3309 {
-                return false;
-            }
-            UnparsedPublicKey::new(&ED25519, &public_key.bytes()[..32])
-                .verify(&msg, &signature[..64])
-                .is_ok()
-                && UnparsedPublicKey::new(&ML_DSA_65, &public_key.bytes()[32..])
-                    .verify(&msg, &signature[64..])
-                    .is_ok()
-        }
-    }
+    public_key.verify(|_| msg.clone(), &signature)
 }
 
 fn shared_server() -> &'static SharedServer {

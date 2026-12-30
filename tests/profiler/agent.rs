@@ -9,7 +9,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -19,7 +18,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use microscope::agent::wire::{KeyAlg, signed_message};
+use microscope::agent::wire::{KeyAlg, PublicKey, Signature, signed_message};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -62,34 +61,20 @@ fn verified_header(
     alg: KeyAlg,
     key: &[u8],
 ) -> bool {
-    let Some((alg_name, encoded)) = headers
-        .get(header_name)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-    else {
+    let Some(public_key) = PublicKey::new(alg, key.to_vec()) else {
         return false;
     };
-    if KeyAlg::parse(alg_name) != Some(alg) {
-        return false;
-    }
-    let Ok(signature) = URL_SAFE_NO_PAD.decode(encoded) else {
+    let Some(signature) = headers
+        .get(header_name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(Signature::parse_header)
+    else {
         return false;
     };
     let Ok(msg) = signed_message(alg, origin, path, body) else {
         return false;
     };
-    match alg {
-        KeyAlg::Ed25519MlDsa65 => {
-            key.len() == 32 + 1952
-                && signature.len() == 64 + 3309
-                && UnparsedPublicKey::new(&ED25519, &key[..32])
-                    .verify(&msg, &signature[..64])
-                    .is_ok()
-                && UnparsedPublicKey::new(&ML_DSA_65, &key[32..])
-                    .verify(&msg, &signature[64..])
-                    .is_ok()
-        }
-    }
+    public_key.verify(|_| msg.clone(), &signature)
 }
 
 fn verified(
