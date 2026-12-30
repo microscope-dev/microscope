@@ -4,7 +4,7 @@ use super::facts::FactsView;
 use super::functions::FunctionView;
 use super::lines::{self, FileRecord, LineExtra, LineRange, LineRow, LineSequence, RowAddress};
 use super::locations::{self, ExpressionId, LocationListId, LocationTables};
-use super::packages::{self, PackageView};
+use super::packages::PackageView;
 use super::resumes::ResumeView;
 use super::symbols::{self, SymbolView};
 use super::type_facts::{self, TypeFactsView};
@@ -114,9 +114,7 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     read += u64::from(view.go_runtime_type(0x100).is_some());
 
     let view = PackageView::new(image);
-    for index in
-        0..u32::try_from(image.table::<packages::PackagedRecord>().len()).unwrap_or(u32::MAX)
-    {
+    for index in 0..u32::try_from(view.packaged_len()).unwrap_or(u32::MAX) {
         let function = FunctionId::new(index);
         if let Some((package, local)) = view.packaged_name(function) {
             read += view.with_local_name(local).count() as u64;

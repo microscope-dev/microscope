@@ -758,21 +758,29 @@ fn declarations_read_back_by_name_and_address() {
 
 #[test]
 fn validation_rejects_declarations_that_disagree() {
-    let constant =
-        |change: fn(&mut [NamedConstantRecord])| tampered(TableKind::NamedConstants, change);
+    use super::declarations::DeclarationsBlob;
+
+    let decl = |change: fn(&mut DeclarationsBlob)| tampered_rkyv(TableKind::Declarations, change);
     assert_malformed(&[
         (
             "constants out of order",
-            constant(|c| c.swap(0, 1)),
+            decl(|d| d.constants.swap(0, 1)),
             "named constant",
         ),
-        ("a sign", constant(|c| c[0].signed = 2), "named constant"),
+        (
+            "a constant name past the pool",
+            decl(|d| d.constants[0].name = 9999),
+            "named constant",
+        ),
         (
             "a vtable of no type",
-            tampered(TableKind::Vtables, |v: &mut [VtableRecord]| {
-                v[0].ty = 999.into();
-            }),
+            decl(|d| d.vtables[0].1 = 999),
             "vtable",
+        ),
+        (
+            "duplicate producers",
+            decl(|d| d.producers.push(d.producers[0])),
+            "producer",
         ),
     ]);
 }

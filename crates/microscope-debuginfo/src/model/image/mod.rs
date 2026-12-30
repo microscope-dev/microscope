@@ -383,7 +383,7 @@ fn seal_image(
                 crate::image::unwind::add_to(&mut builder, &mut strings, unwind)?;
             }
 
-            crate::image::extensions::add_to(&mut builder, &metadata.extensions);
+            crate::image::extensions::add_to(&mut builder, &metadata.extensions)?;
             Ok::<_, SealError>(())
         },
     );

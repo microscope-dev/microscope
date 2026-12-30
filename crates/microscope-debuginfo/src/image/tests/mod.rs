@@ -2,8 +2,6 @@ mod snapshot;
 mod tables;
 
 use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::declarations::{NamedConstantRecord, VtableRecord};
-use super::extensions::ExtensionEntryRecord;
 use super::facts::{FactsRecord, FactsView, ThreadLocalRecord};
 use super::format::Header;
 use super::functions::{
@@ -19,7 +17,7 @@ use super::locations::{
     BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
     LocationEntryRecord, LocationListRecord, ProcedureRecord,
 };
-use super::packages::{PackageRecord, PackageView, PackagedRecord};
+use super::packages::PackageView;
 use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::sample::{
     ENCODING, SAMPLE_PACKAGES, TARGET, read_everything, read_locations, reseal, sample,
@@ -224,7 +222,6 @@ fn the_schema_is_the_records_layout() {
         ThreadLocalRecord,
         [name, value, reason, place]
     );
-    check!(TableKind::Packages, PackageRecord, [path, name]);
     check!(
         TableKind::Types,
         TypeRecord,
@@ -496,12 +493,6 @@ fn the_schema_is_the_records_layout() {
     );
     check!(TableKind::ResumeRanges, CodeRange, [start, end]);
     check!(
-        TableKind::NamedConstants,
-        NamedConstantRecord,
-        [name, value, signed]
-    );
-    check!(TableKind::Vtables, VtableRecord, [address, ty]);
-    check!(
         TableKind::Globals,
         GlobalRecord,
         [object, qualified_name, linkage_name, external]
@@ -543,7 +534,6 @@ fn the_schema_is_the_records_layout() {
         TableKind::TypeClasses,
         TableKind::FunctionObjects,
         TableKind::TailCalls,
-        TableKind::Producers,
     ] {
         assert_eq!(schema::record(kind), "Item");
         check!(kind, Item, [value]);
@@ -557,9 +547,7 @@ fn the_schema_is_the_records_layout() {
         assert_eq!(schema::record(kind), "NameEntry");
     }
 
-    check!(TableKind::PackagedNames, PackagedRecord, [package, local]);
     assert_eq!(schema::record(TableKind::FunctionNames), "NameEntry");
-    assert_eq!(schema::record(TableKind::LocalNames), "NameEntry");
     assert_eq!(schema::record(TableKind::CodeRanges), "Interval");
     for kind in [
         TableKind::SymbolStorage,
@@ -576,11 +564,13 @@ fn the_schema_is_the_records_layout() {
         assert_eq!(schema::record(kind), "Interval");
     }
 
-    check!(
-        TableKind::ExtensionEntries,
-        ExtensionEntryRecord,
-        [tag, offset, length]
-    );
+    for kind in [
+        TableKind::Packages,
+        TableKind::Declarations,
+        TableKind::Extensions,
+    ] {
+        assert_eq!(schema::record(kind), "u8");
+    }
 
     let kinds = schema::SCHEMA
         .iter()
@@ -590,7 +580,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x48fa_5425_247a_9ea2,
+        0xb407_a8e0_89ff_e58e,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1001,6 +991,38 @@ where
     reopen(&bytes).map(drop)
 }
 
+fn tampered_rkyv<T>(kind: TableKind, change: impl FnOnce(&mut T)) -> Result<(), ImageError>
+where
+    T: rkyv::Archive
+        + for<'b> rkyv::Serialize<
+            rkyv::api::high::HighSerializer<
+                rkyv::util::AlignedVec,
+                rkyv::ser::allocator::ArenaHandle<'b>,
+                rkyv::rancor::Error,
+            >,
+        >,
+    T::Archived: for<'b> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>>
+        + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+{
+    let (tables, files) = sample();
+    let image = seal(&tables, &files).unwrap();
+    let mut blob = image.decode_rkyv::<T>(kind).unwrap();
+    change(&mut blob);
+
+    let mut builder = Builder::new(TARGET);
+    for other in TableKind::ALL {
+        if other == kind {
+            builder.rkyv(kind, &blob).unwrap();
+        } else if let Some(placed) = image.tables[other.index()] {
+            let stride = schema::stride(other);
+            let raw = image.as_bytes()[placed.offset..placed.offset + placed.length].to_vec();
+            let count = raw.len() / stride;
+            builder.add(other, stride, count, TableBytes::Owned(Box::new(raw)));
+        }
+    }
+    builder.seal(Limits::default()).map(drop)
+}
+
 fn assert_malformed(cases: &[(&str, Result<(), ImageError>, &str)]) {
     for (name, error, expected) in cases {
         assert!(
@@ -1368,26 +1390,60 @@ fn packages_read_back_with_functions_by_local_name() {
 
 #[test]
 fn validation_rejects_packages_that_disagree() {
-    let package = |change: fn(&mut [PackageRecord])| tampered(TableKind::Packages, change);
+    use super::packages::PackagesBlob;
+
+    let package = |change: fn(&mut PackagesBlob)| tampered_rkyv(TableKind::Packages, change);
     assert_malformed(&[
         (
             "unordered packages",
-            package(|p| p.swap(0, 1)),
+            package(|p| p.packages.swap(0, 1)),
             "package is malformed",
         ),
         (
             "a path past the pool",
-            package(|p| p[0].path = 9999.into()),
+            package(|p| p.packages[0].path = 9999),
             "package is malformed",
         ),
         (
-            "a local without a package",
-            tampered(TableKind::PackagedNames, |p: &mut [PackagedRecord]| {
-                p[1].package = NONE.into();
-            }),
+            "a packaged name past the pool",
+            package(|p| p.packaged[1] = Some((9999, 0))),
             "packaged name",
         ),
+        (
+            "locals out of order",
+            package(|p| p.locals.swap(0, 1)),
+            "local name index",
+        ),
     ]);
+}
+
+#[test]
+fn bytecheck_rejects_corrupted_rkyv_tables() {
+    let mut builder = Builder::new(TARGET);
+    builder
+        .bytes(TableKind::Extensions, vec![0xff; 16])
+        .bytes(TableKind::Packages, vec![0xff; 16])
+        .bytes(TableKind::Declarations, vec![0xff; 16]);
+    assert!(matches!(
+        builder.seal(Limits::default()),
+        Err(ImageError::Malformed(_))
+    ));
+
+    for kind in [
+        TableKind::Extensions,
+        TableKind::Packages,
+        TableKind::Declarations,
+    ] {
+        let mut builder = Builder::new(TARGET);
+        builder.bytes(kind, vec![0xff; 16]);
+        assert!(
+            matches!(
+                builder.seal(Limits::default()),
+                Err(ImageError::Malformed(_))
+            ),
+            "{kind:?} corrupted bytes should be rejected by bytecheck"
+        );
+    }
 }
 
 #[test]

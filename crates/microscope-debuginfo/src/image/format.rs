@@ -7,7 +7,7 @@ pub const MAGIC: [u8; 8] = *b"USCOPEIM";
 
 /// Outer container framing version; bump only when `Header`, `DirectoryEntry`,
 /// or `Trailer` layout changes.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Semantic normalization revision; bump when indexer output changes for the
 /// same input binary even if table record layouts stay identical.
@@ -67,212 +67,106 @@ const _: () = assert!(size_of::<Trailer>() == 8);
 #[repr(u32)]
 pub enum TableKind {
     Strings = 1,
-
-    Files = 2,
-
-    LineAddresses = 3,
-
-    LineRows = 4,
-
-    LineExtras = 5,
-
-    LineSequences = 6,
-
-    LineRanges = 7,
-
-    StatementIndex = 8,
-
-    ControlBoundaries = 9,
-
-    Paths = 10,
-
-    Symbols = 11,
-
-    SymbolNames = 12,
-
-    SymbolExtents = 13,
-
-    SymbolStorage = 14,
-
-    UnsizedData = 15,
-
-    Sections = 16,
-
-    SectionRanges = 17,
-
-    GotSlots = 18,
-
-    Functions = 19,
-
-    FunctionNames = 20,
-
-    Generics = 21,
-
-    FunctionInstances = 22,
-
-    CodeInstances = 23,
-
-    InstanceRanges = 24,
-
-    CodeRanges = 25,
-
-    RecommendedEntries = 26,
-
-    InstructionStarts = 27,
-
-    Unwind = 28,
-
-    EhFrame = 29,
-
-    DebugFrame = 30,
-
-    EhFrameIndex = 31,
-
-    DebugFrameIndex = 32,
-
-    GoCode = 33,
-
-    GoTable = 34,
-
-    GoFrameSaves = 35,
-
-    Facts = 36,
-
-    ThreadLocals = 37,
-
-    Packages = 38,
-
-    PackagedNames = 39,
-
-    LocalNames = 40,
-
-    Types = 41,
-
-    TypeMembers = 42,
-
-    TypeBases = 43,
-
-    TypeVariants = 44,
-
-    TypeSelectors = 45,
-
-    TypeEnumerators = 46,
-
-    TypeDimensions = 47,
-
-    TypeParameters = 48,
-
-    TypeIdentities = 49,
-
-    IdentityStrings = 50,
-
-    TypeArguments = 51,
-
-    TypeNames = 52,
-
-    TypeBaseNames = 53,
-
-    TypeClasses = 54,
-
-    EnumeratorNames = 55,
-
-    GoRuntimeTypes = 56,
-
-    ExpressionBytes = 57,
-
-    Expressions = 58,
-
-    IndexedAddresses = 59,
-
-    Procedures = 60,
-
-    LocationLists = 61,
-
-    LocationEntries = 62,
-
-    EvaluationUnits = 63,
-
-    BaseTypes = 64,
-
-    ScopeRanges = 65,
-
-    Scopes = 66,
-
-    DataObjects = 67,
-
-    Constants = 68,
-
-    ConstantBytes = 69,
-
-    VariableFunctions = 70,
-
-    FunctionObjects = 71,
-
-    Captures = 72,
-
-    FunctionStarts = 73,
-
-    GoEntries = 74,
-
-    ObjectOffsets = 75,
-
-    DwarfProcedures = 76,
-
-    Globals = 77,
-
-    CallingFunctions = 78,
-
-    TailCalls = 79,
-
-    CallSites = 80,
-
-    SiteParameters = 81,
-
-    CallReturns = 82,
-
-    DictionaryIndices = 83,
-
-    PassedByValue = 84,
-
-    ComplexParts = 85,
-
-    DynamicLayouts = 86,
-
-    ResumeRanges = 87,
-
-    Resumes = 88,
-
-    ResumePoints = 89,
-
-    Held = 90,
-
-    NamedConstants = 91,
-
-    Vtables = 92,
-
-    Producers = 93,
-
-    EmbeddedViews = 94,
-
-    RuntimeDimensions = 95,
-
-    StubFrames = 96,
-
-    RestoredFrames = 97,
-
-    ProvedFrames = 98,
-
-    ProvedFunctions = 99,
-
-    ExtensionEntries = 100,
-
-    ExtensionBytes = 101,
-
-    CompactUnwind = 102,
+    Files,
+    LineAddresses,
+    LineRows,
+    LineExtras,
+    LineSequences,
+    LineRanges,
+    StatementIndex,
+    ControlBoundaries,
+    Paths,
+    Symbols,
+    SymbolNames,
+    SymbolExtents,
+    SymbolStorage,
+    UnsizedData,
+    Sections,
+    SectionRanges,
+    GotSlots,
+    Functions,
+    FunctionNames,
+    Generics,
+    FunctionInstances,
+    CodeInstances,
+    InstanceRanges,
+    CodeRanges,
+    RecommendedEntries,
+    InstructionStarts,
+    Unwind,
+    EhFrame,
+    DebugFrame,
+    EhFrameIndex,
+    DebugFrameIndex,
+    GoCode,
+    GoTable,
+    GoFrameSaves,
+    Facts,
+    ThreadLocals,
+    Packages,
+    Types,
+    TypeMembers,
+    TypeBases,
+    TypeVariants,
+    TypeSelectors,
+    TypeEnumerators,
+    TypeDimensions,
+    TypeParameters,
+    TypeIdentities,
+    IdentityStrings,
+    TypeArguments,
+    TypeNames,
+    TypeBaseNames,
+    TypeClasses,
+    EnumeratorNames,
+    GoRuntimeTypes,
+    ExpressionBytes,
+    Expressions,
+    IndexedAddresses,
+    Procedures,
+    LocationLists,
+    LocationEntries,
+    EvaluationUnits,
+    BaseTypes,
+    ScopeRanges,
+    Scopes,
+    DataObjects,
+    Constants,
+    ConstantBytes,
+    VariableFunctions,
+    FunctionObjects,
+    Captures,
+    FunctionStarts,
+    GoEntries,
+    ObjectOffsets,
+    DwarfProcedures,
+    Globals,
+    CallingFunctions,
+    TailCalls,
+    CallSites,
+    SiteParameters,
+    CallReturns,
+    DictionaryIndices,
+    PassedByValue,
+    ComplexParts,
+    DynamicLayouts,
+    ResumeRanges,
+    Resumes,
+    ResumePoints,
+    Held,
+    Declarations,
+    EmbeddedViews,
+    RuntimeDimensions,
+    StubFrames,
+    RestoredFrames,
+    ProvedFrames,
+    ProvedFunctions,
+    Extensions,
+    CompactUnwind,
 }
 
 impl TableKind {
-    pub const ALL: [Self; 102] = [
+    pub const ALL: [Self; 97] = [
         Self::Strings,
         Self::Files,
         Self::LineAddresses,
@@ -311,8 +205,6 @@ impl TableKind {
         Self::Facts,
         Self::ThreadLocals,
         Self::Packages,
-        Self::PackagedNames,
-        Self::LocalNames,
         Self::Types,
         Self::TypeMembers,
         Self::TypeBases,
@@ -363,17 +255,14 @@ impl TableKind {
         Self::Resumes,
         Self::ResumePoints,
         Self::Held,
-        Self::NamedConstants,
-        Self::Vtables,
-        Self::Producers,
+        Self::Declarations,
         Self::EmbeddedViews,
         Self::RuntimeDimensions,
         Self::StubFrames,
         Self::RestoredFrames,
         Self::ProvedFrames,
         Self::ProvedFunctions,
-        Self::ExtensionEntries,
-        Self::ExtensionBytes,
+        Self::Extensions,
         Self::CompactUnwind,
     ];
 
@@ -389,6 +278,8 @@ impl TableKind {
         Self::ALL.into_iter().find(|kind| *kind as u32 == number)
     }
 }
+
+const _: () = assert!(TableKind::CompactUnwind as usize == TableKind::COUNT);
 
 #[must_use]
 pub const fn aligned(offset: usize) -> Option<usize> {

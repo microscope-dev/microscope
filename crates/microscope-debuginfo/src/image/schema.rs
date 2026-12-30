@@ -9,8 +9,6 @@ use std::mem::offset_of;
 use std::sync::OnceLock;
 
 use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::declarations::{NamedConstantRecord, VtableRecord};
-use super::extensions::ExtensionEntryRecord;
 use super::facts::{FactsRecord, ThreadLocalRecord};
 use super::format::{self, TableKind};
 use super::functions::{
@@ -25,7 +23,6 @@ use super::locations::{
     BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
     LocationEntryRecord, LocationListRecord, ProcedureRecord,
 };
-use super::packages::{PackageRecord, PackagedRecord};
 use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord};
 use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
@@ -119,9 +116,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     record_schema!(TableKind::GoFrameSaves, FrameSaveRecord => [start, end, saved]),
     record_schema!(TableKind::Facts, FactsRecord => [embedded_reason, runtime_reason, embedded_table, runtime_table, flags, debug_reason, debug_file, address_start, address_end, dwarf_reason, dwarf, locals_reason]),
     record_schema!(TableKind::ThreadLocals, ThreadLocalRecord => [name, value, reason, place]),
-    record_schema!(TableKind::Packages, PackageRecord => [path, name]),
-    record_schema!(TableKind::PackagedNames, PackagedRecord => [package, local]),
-    names(TableKind::LocalNames),
+    bytes(TableKind::Packages),
     record_schema!(TableKind::Types, TypeRecord => [name, text, base_name, identity, target, parts.first, parts.count, bases.first, bases.count, variants.first, variants.count, discriminant, byte_size, value, bit_size, flags, kind, detail]),
     record_schema!(TableKind::TypeMembers, MemberRecord => [name, ty, offset, bit_size, declaration.file, declaration.line, declaration.column, layout, accessibility, flags]),
     record_schema!(TableKind::TypeBases, BaseRecord => [ty, offset, bit_size, layout, accessibility, virtual_base]),
@@ -172,17 +167,14 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     record_schema!(TableKind::Resumes, ResumeRecord => [instance, dispatch.first, dispatch.count, points.first, points.count, malformed]),
     record_schema!(TableKind::ResumePoints, ResumePointRecord => [state, address, resumption.first, resumption.count]),
     record_schema!(TableKind::Held, HeldRecord => [offset, state, ranges.first, ranges.count]),
-    record_schema!(TableKind::NamedConstants, NamedConstantRecord => [name, value, signed]),
-    record_schema!(TableKind::Vtables, VtableRecord => [address, ty]),
-    items(TableKind::Producers),
+    bytes(TableKind::Declarations),
     bytes(TableKind::EmbeddedViews),
     record_schema!(TableKind::RuntimeDimensions, RuntimeDimensionRecord => [lower.value, lower.kind, lower.byte_size, lower.signed, extent.value, extent.kind, extent.byte_size, extent.signed, stride.value, stride.kind, stride.byte_size, stride.signed, ends]),
     intervals(TableKind::StubFrames),
     intervals(TableKind::RestoredFrames),
     intervals(TableKind::ProvedFrames),
     intervals(TableKind::ProvedFunctions),
-    record_schema!(TableKind::ExtensionEntries, ExtensionEntryRecord => [tag, offset, length]),
-    bytes(TableKind::ExtensionBytes),
+    bytes(TableKind::Extensions),
     bytes(TableKind::CompactUnwind),
 ];
 
