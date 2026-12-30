@@ -253,8 +253,8 @@ fn variables_read_back_as_they_were_encoded() {
     let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
     let view = VariableView::new(&image);
 
-    assert_eq!(image.table::<ScopeRecord>().len(), 4);
-    assert_eq!(image.table::<CodeRange>().len(), 5);
+    assert_eq!(view.scope_count(), 4);
+    assert_eq!(view.range_count(), 5);
 
     for (index, expected) in input.objects.iter().enumerate() {
         let object = view.object(ObjectId(u32::try_from(index).unwrap()));
@@ -498,36 +498,28 @@ fn globals_read_back_with_their_names() {
 
 #[test]
 fn validation_rejects_variables_that_disagree() {
+    use super::variables::VariablesBlob;
+
+    let vars = |change: fn(&mut VariablesBlob)| tampered_rkyv(TableKind::Variables, change);
     assert_malformed(&[
         (
             "empty code",
-            tampered(TableKind::ScopeRanges, |r: &mut [CodeRange]| {
-                r[0].end = r[0].start;
-            }),
+            vars(|v| v.ranges[0].1 = v.ranges[0].0),
             "code is empty",
         ),
         (
             "code past the table",
-            tampered(TableKind::Scopes, |s: &mut [ScopeRecord]| {
-                s[0].ranges.count = 9.into();
-            }),
+            vars(|v| v.scopes[0].ranges_count = 9),
             "scope",
         ),
         (
             "an unknown kind",
-            tampered(TableKind::DataObjects, |o: &mut [ObjectRecord]| {
-                o[0].kind = 5;
-            }),
+            vars(|v| v.objects[0].kind = 5),
             "data object",
         ),
         (
             "a wrong prefix",
-            tampered(
-                TableKind::FunctionStarts,
-                |s: &mut [FunctionStartRecord]| {
-                    s[1].prefix_max_end = 0x100c.into();
-                },
-            ),
+            vars(|v| v.starts[1].prefix_max_end = 0x100c),
             "function starts",
         ),
     ]);

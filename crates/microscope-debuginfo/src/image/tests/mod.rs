@@ -28,10 +28,6 @@ use super::types::{
 };
 
 use super::unwind::{FdeMiss, FrameSaveRecord, UnwindRecord, UnwindView};
-use super::variables::{
-    CaptureRecord, CodeRange, ConstantRecord, DwarfProcedureRecord, FunctionStartRecord,
-    GlobalRecord, Keyed, ObjectRecord, ScopeRecord, VariableFunctionRecord,
-};
 
 use super::*;
 use microscope_core::{
@@ -309,90 +305,11 @@ fn the_schema_is_the_records_layout() {
         [value.bits, value.signed, reference, kind]
     );
     check!(TableKind::GoRuntimeTypes, RuntimeTypeRecord, [offset, ty]);
-    check!(TableKind::ScopeRanges, CodeRange, [start, end]);
-    check!(
-        TableKind::Scopes,
-        ScopeRecord,
-        [
-            ranges.first,
-            ranges.count,
-            instance,
-            go_instance,
-            lexical_depth,
-            frame_base,
-            frame_base_kind
-        ]
-    );
-    check!(
-        TableKind::DataObjects,
-        ObjectRecord,
-        [
-            name,
-            declaration.file,
-            declaration.line,
-            declaration.column,
-            scope,
-            ty,
-            escaped,
-            coroutine,
-            value,
-            malformed,
-            debug_info_offset,
-            kind,
-            value_kind,
-            flags
-        ]
-    );
-    check!(TableKind::Constants, ConstantRecord, [low, high, kind]);
-    check!(
-        TableKind::VariableFunctions,
-        VariableFunctionRecord,
-        [
-            ranges.first,
-            ranges.count,
-            objects.first,
-            objects.count,
-            name,
-            captures.first,
-            captures.count,
-            returned_name,
-            returned_type,
-            other_language,
-            language,
-            returns,
-            flags
-        ]
-    );
-    check!(
-        TableKind::Captures,
-        CaptureRecord,
-        [name, offset, ty, malformed]
-    );
-    check!(
-        TableKind::FunctionStarts,
-        FunctionStartRecord,
-        [start, end, prefix_max_end, function]
-    );
-    check!(
-        TableKind::DwarfProcedures,
-        DwarfProcedureRecord,
-        [offset, location, location_kind]
-    );
-    check!(
-        TableKind::Globals,
-        GlobalRecord,
-        [object, qualified_name, linkage_name, external]
-    );
-    for kind in [TableKind::GoEntries, TableKind::ObjectOffsets] {
-        assert_eq!(schema::record(kind), "Keyed");
-        check!(kind, Keyed, [key, value]);
-    }
 
     for kind in [
         TableKind::TypeParameters,
         TableKind::IdentityStrings,
         TableKind::TypeClasses,
-        TableKind::FunctionObjects,
     ] {
         assert_eq!(schema::record(kind), "Item");
         check!(kind, Item, [value]);
@@ -427,6 +344,7 @@ fn the_schema_is_the_records_layout() {
         TableKind::Facts,
         TableKind::Packages,
         TableKind::Locations,
+        TableKind::Variables,
         TableKind::Calls,
         TableKind::TypeFacts,
         TableKind::Resumes,
@@ -444,7 +362,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x1eaf_005f_eab5_1388,
+        0xc2ef_3f30_ac01_2d85,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1302,6 +1220,7 @@ fn bytecheck_rejects_corrupted_rkyv_tables() {
         TableKind::Calls,
         TableKind::Facts,
         TableKind::Locations,
+        TableKind::Variables,
     ] {
         let mut builder = Builder::new(TARGET);
         builder.bytes(kind, vec![0xff; 16]);

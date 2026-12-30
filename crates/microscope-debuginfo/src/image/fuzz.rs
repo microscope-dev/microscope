@@ -202,7 +202,7 @@ pub(super) fn read_locations(tables: LocationTables<'_>, expressions: usize, lis
 pub(super) fn read_variables(image: &Image) -> u64 {
     let view = VariableView::new(image);
     let mut read = 0_u64;
-    let objects = u32::try_from(image.table::<variables::ObjectRecord>().len()).unwrap_or(u32::MAX);
+    let objects = u32::try_from(view.object_count()).unwrap_or(u32::MAX);
     for index in 0..objects {
         let object = view.object(variables::ObjectId(index));
         read += object.name().len() as u64;
@@ -219,8 +219,7 @@ pub(super) fn read_variables(image: &Image) -> u64 {
         read += u64::from(object.declaration().is_some()) + object.kind() as u64;
     }
 
-    let functions =
-        u32::try_from(image.table::<variables::VariableFunctionRecord>().len()).unwrap_or(u32::MAX);
+    let functions = u32::try_from(view.function_count()).unwrap_or(u32::MAX);
     for index in 0..functions {
         let function = view.function(VariableFunctionId(index));
         read += function.objects().count() as u64;
@@ -231,7 +230,7 @@ pub(super) fn read_variables(image: &Image) -> u64 {
         read += u64::from(function.returns().is_some());
     }
 
-    for start in image.table::<variables::FunctionStartRecord>() {
+    for start in view.function_start_ranges() {
         for address in [start.start.get(), start.end.get() - 1, start.end.get()] {
             let address = ImageAddress::new(address);
             read += view

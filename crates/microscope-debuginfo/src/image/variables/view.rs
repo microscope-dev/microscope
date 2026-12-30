@@ -1,11 +1,10 @@
 use super::{
-    AddressRange, Arc, Capture, CaptureRecord, CodeInstanceId, CodeRange, ConstantRecord,
-    ConstantValue, DwarfProcedureRecord, FunctionStartRecord, GlobalEntry, GlobalRecord,
-    GoDeclaration, Image, ImageAddress, Item, Keyed, LocationListId, Metadata, MetadataAbsence,
-    NONE, ObjectRecord, ReturnConvention, ScopeRecord, SourceLocation, Span, StrId, Strings,
-    SystemV, TableKind, TypeId, TypeResolution, U32, VARIABLE_KINDS, ValueDescription,
-    VariableFunctionRecord, VariableKind, constant_kinds, function_at, function_flags, language_of,
-    object_flags, returns, some, valid_language, value_kinds,
+    AddressRange, Arc, ArchivedVariablesBlob, Capture, CodeInstanceId, ColumnNumber, ConstantValue,
+    GlobalEntry, GoDeclaration, Image, ImageAddress, LineNumber, LocationListId, Metadata,
+    MetadataAbsence, NONE, ObjectEntry, ReturnConvention, ScopeEntry, SourceFileId, SourceLocation,
+    StrId, Strings, SystemV, TableKind, TypeId, TypeResolution, VARIABLE_KINDS, ValueDescription,
+    VariableFunctionEntry, VariableKind, VariablesBlob, constant_kinds, function_at,
+    function_flags, language_of, object_flags, returns, some, valid_language, value_kinds,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -17,48 +16,61 @@ pub struct VariableFunctionId(pub u32);
 #[derive(Debug, Clone, Copy)]
 pub struct VariableView<'a> {
     strings: Strings<'a>,
-    ranges: &'a [CodeRange],
-    scopes: &'a [ScopeRecord],
-    objects: &'a [ObjectRecord],
-    constants: &'a [ConstantRecord],
-    constant_bytes: &'a [u8],
-    functions: &'a [VariableFunctionRecord],
-    function_objects: &'a [Item],
-    captures: &'a [CaptureRecord],
-    starts: &'a [FunctionStartRecord],
-    go_entries: &'a [Keyed],
-    offsets: &'a [Keyed],
-    procedures: &'a [DwarfProcedureRecord],
-    globals: &'a [GlobalRecord],
+    data: &'a VariablesBlob,
 }
 
-fn find(index: &[Keyed], key: u64) -> Option<u32> {
+fn find(index: &[(u64, u32)], key: u64) -> Option<u32> {
     index
-        .binary_search_by_key(&key, |entry| entry.key.get())
+        .binary_search_by_key(&key, |&(k, _)| k)
         .ok()
         .and_then(|found| index.get(found))
-        .map(|entry| entry.value.get())
+        .map(|&(_, value)| value)
+}
+
+fn slice_bounds(first: u32, count: u32, len: usize) -> bool {
+    (first as usize)
+        .checked_add(count as usize)
+        .is_some_and(|end| end <= len)
 }
 
 impl<'a> VariableView<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
+        let data = image
+            .caches()
+            .variables
+            .get_or_init(|| image.decode_rkyv(TableKind::Variables).unwrap_or_default());
         Self {
             strings: image.strings(),
-            ranges: image.table(),
-            scopes: image.table(),
-            objects: image.table(),
-            constants: image.table(),
-            constant_bytes: image.bytes(TableKind::ConstantBytes),
-            functions: image.table(),
-            function_objects: image.shared(TableKind::FunctionObjects),
-            captures: image.table(),
-            starts: image.table(),
-            go_entries: image.shared(TableKind::GoEntries),
-            offsets: image.shared(TableKind::ObjectOffsets),
-            procedures: image.table(),
-            globals: image.table(),
+            data,
         }
+    }
+
+    #[must_use]
+    pub const fn object_count(self) -> usize {
+        self.data.objects.len()
+    }
+
+    #[must_use]
+    pub const fn function_count(self) -> usize {
+        self.data.functions.len()
+    }
+
+    #[must_use]
+    pub const fn scope_count(self) -> usize {
+        self.data.scopes.len()
+    }
+
+    #[must_use]
+    pub const fn range_count(self) -> usize {
+        self.data.ranges.len()
+    }
+
+    pub fn function_start_ranges(self) -> impl Iterator<Item = AddressRange<ImageAddress>> + 'a {
+        self.data.starts.iter().map(|start| AddressRange {
+            start: ImageAddress::new(start.start),
+            end: ImageAddress::new(start.end),
+        })
     }
 
     #[expect(
@@ -67,17 +79,17 @@ impl<'a> VariableView<'a> {
                   object id, and object validation checks every object's scope"
     )]
     #[must_use]
-    pub const fn object(self, id: ObjectId) -> Object<'a> {
+    pub fn object(self, id: ObjectId) -> Object<'a> {
         debug_assert!(
-            (id.0 as usize) < self.objects.len(),
+            (id.0 as usize) < self.data.objects.len(),
             "an object id is outside its table"
         );
-        let record = &self.objects[id.0 as usize];
+        let record = &self.data.objects[id.0 as usize];
         Object {
             view: self,
             id,
             record,
-            scope: &self.scopes[record.scope.get() as usize],
+            scope: &self.data.scopes[record.scope as usize],
         }
     }
 
@@ -86,21 +98,21 @@ impl<'a> VariableView<'a> {
         reason = "callers pass ids from indexes whose validation checks every function id"
     )]
     #[must_use]
-    pub const fn function(self, id: VariableFunctionId) -> VariableFunction<'a> {
+    pub fn function(self, id: VariableFunctionId) -> VariableFunction<'a> {
         debug_assert!(
-            (id.0 as usize) < self.functions.len(),
+            (id.0 as usize) < self.data.functions.len(),
             "a function id is outside its table"
         );
         VariableFunction {
             view: self,
             id,
-            record: &self.functions[id.0 as usize],
+            record: &self.data.functions[id.0 as usize],
         }
     }
 
     #[must_use]
     pub fn function_at(self, address: ImageAddress) -> Option<VariableFunction<'a>> {
-        function_at(self.starts, address, |id| {
+        function_at(&self.data.starts, address, |id| {
             self.function(VariableFunctionId(id)).contains(address)
         })
         .map(|id| self.function(VariableFunctionId(id)))
@@ -108,21 +120,22 @@ impl<'a> VariableView<'a> {
 
     #[must_use]
     pub fn go_function(self, address: ImageAddress) -> Option<VariableFunction<'a>> {
-        find(self.go_entries, address.get()).map(|id| self.function(VariableFunctionId(id)))
+        find(&self.data.go_entries, address.get()).map(|id| self.function(VariableFunctionId(id)))
     }
 
     #[must_use]
     pub fn object_at_offset(self, offset: u64) -> Option<Object<'a>> {
-        find(self.offsets, offset).map(|id| self.object(ObjectId(id)))
+        find(&self.data.offsets, offset).map(|id| self.object(ObjectId(id)))
     }
 
     #[must_use]
     pub fn procedure(self, offset: u64) -> Option<Metadata<LocationListId>> {
         let found = self
+            .data
             .procedures
-            .binary_search_by_key(&offset, |procedure| procedure.offset.get())
+            .binary_search_by_key(&offset, |procedure| procedure.offset)
             .ok()?;
-        let procedure = self.procedures.get(found)?;
+        let procedure = self.data.procedures.get(found)?;
         Some(self.location(procedure.location_kind, procedure.location))
     }
 
@@ -133,56 +146,66 @@ impl<'a> VariableView<'a> {
 
     #[must_use]
     pub fn global_entry(self, index: usize) -> Option<GlobalEntry<'a>> {
-        let record = self.globals.get(index)?;
+        let record = self.data.globals.get(index)?;
         Some(GlobalEntry {
-            object: self.object(ObjectId(record.object.get())),
-            qualified_name: self.strings.get(StrId(record.qualified_name.get())),
+            object: self.object(ObjectId(record.object)),
+            qualified_name: self.strings.get(StrId(record.qualified_name)),
             linkage_name: some(record.linkage_name).map(|name| self.strings.get(StrId(name))),
-            external: record.external != 0,
+            external: record.external,
         })
     }
 
     #[must_use]
     pub const fn global_count(self) -> usize {
-        self.globals.len()
+        self.data.globals.len()
     }
 
     #[must_use]
     pub fn globals(self) -> impl ExactSizeIterator<Item = Object<'a>> + 'a {
-        self.globals
+        self.data
+            .globals
             .iter()
-            .map(move |record| self.object(ObjectId(record.object.get())))
+            .map(move |record| self.object(ObjectId(record.object)))
     }
 
-    fn text(self, id: U32) -> Arc<str> {
-        self.strings.get(StrId(id.get())).into()
+    fn text(self, id: u32) -> Arc<str> {
+        self.strings.get(StrId(id)).into()
     }
 
-    fn resolution(self, ty: U32, malformed: bool) -> TypeResolution {
+    fn resolution(self, ty: u32, malformed: bool) -> TypeResolution {
         if malformed {
             TypeResolution::Malformed(self.text(ty))
         } else {
-            TypeResolution::Resolved(TypeId::new(ty.get()))
+            TypeResolution::Resolved(TypeId::new(ty))
         }
     }
 
-    fn location(self, kind: u8, value: U32) -> Metadata<LocationListId> {
+    fn location(self, kind: u8, value: u32) -> Metadata<LocationListId> {
         decode_location(self.strings, kind, value)
     }
 
-    fn constant(self, id: U32) -> Option<ConstantValue> {
-        let record = self.constants.get(id.get() as usize)?;
-        let value = u128::from(record.low.get()) | (u128::from(record.high.get()) << 64);
+    fn constant(self, id: u32) -> Option<ConstantValue> {
+        let record = self.data.constants.get(id as usize)?;
+        let value = u128::from(record.low) | (u128::from(record.high) << 64);
         Some(match record.kind {
             constant_kinds::UNSIGNED => ConstantValue::Unsigned(value),
             constant_kinds::SIGNED => ConstantValue::Signed(value.cast_signed()),
             constant_kinds::FIXED => ConstantValue::Fixed(value),
-            _ => ConstantValue::Bytes(self.constant_bytes.get(block(record)?)?.into()),
+            _ => ConstantValue::Bytes(
+                self.data
+                    .constant_bytes
+                    .get(block(record.low, record.high)?)?
+                    .into(),
+            ),
         })
     }
 
-    fn ranges(self, ranges: Span<CodeRange>) -> &'a [CodeRange] {
-        ranges.rows(self.ranges)
+    fn ranges(self, first: u32, count: u32) -> &'a [(u64, u64)] {
+        let start = first as usize;
+        self.data
+            .ranges
+            .get(start..start + count as usize)
+            .unwrap_or_default()
     }
 }
 
@@ -190,8 +213,8 @@ impl<'a> VariableView<'a> {
 pub struct Object<'a> {
     view: VariableView<'a>,
     id: ObjectId,
-    record: &'a ObjectRecord,
-    scope: &'a ScopeRecord,
+    record: &'a ObjectEntry,
+    scope: &'a ScopeEntry,
 }
 
 impl<'a> Object<'a> {
@@ -202,7 +225,7 @@ impl<'a> Object<'a> {
 
     #[must_use]
     pub fn name(self) -> &'a str {
-        self.view.strings.get(StrId(self.record.name.get()))
+        self.view.strings.get(StrId(self.record.name))
     }
 
     #[expect(
@@ -216,14 +239,25 @@ impl<'a> Object<'a> {
 
     #[must_use]
     pub fn declaration(self) -> Option<SourceLocation> {
-        self.record.declaration.get()
+        if self.record.decl_file == NONE {
+            return None;
+        }
+        Some(SourceLocation {
+            file: SourceFileId::new(self.record.decl_file),
+            line: LineNumber::new(self.record.decl_line)?,
+            column: ColumnNumber::new(self.record.decl_column),
+        })
     }
 
+    #[must_use]
     pub fn ranges(self) -> impl ExactSizeIterator<Item = AddressRange<ImageAddress>> + 'a {
         self.view
-            .ranges(self.scope.ranges)
+            .ranges(self.scope.ranges_first, self.scope.ranges_count)
             .iter()
-            .map(CodeRange::get)
+            .map(|&(start, end)| AddressRange {
+                start: ImageAddress::new(start),
+                end: ImageAddress::new(end),
+            })
     }
 
     #[must_use]
@@ -248,7 +282,7 @@ impl<'a> Object<'a> {
 
     #[must_use]
     pub const fn lexical_depth(self) -> u32 {
-        self.scope.lexical_depth.get()
+        self.scope.lexical_depth
     }
 
     #[must_use]
@@ -261,8 +295,7 @@ impl<'a> Object<'a> {
 
     #[must_use]
     pub fn type_id(self) -> Option<TypeId> {
-        (self.record.flags & object_flags::TYPE_MALFORMED == 0)
-            .then(|| TypeId::new(self.record.ty.get()))
+        (self.record.flags & object_flags::TYPE_MALFORMED == 0).then(|| TypeId::new(self.record.ty))
     }
 
     pub fn escaped(self) -> Option<TypeId> {
@@ -296,7 +329,7 @@ impl<'a> Object<'a> {
     #[must_use]
     pub fn location(self) -> Option<LocationListId> {
         (self.record.value_kind == value_kinds::LOCATION)
-            .then(|| LocationListId(self.record.value.get()))
+            .then_some(LocationListId(self.record.value))
     }
 
     #[must_use]
@@ -307,7 +340,7 @@ impl<'a> Object<'a> {
 
     #[must_use]
     pub fn malformed(self) -> Option<Arc<str>> {
-        (self.record.malformed.get() != NONE).then(|| self.view.text(self.record.malformed))
+        (self.record.malformed != NONE).then(|| self.view.text(self.record.malformed))
     }
 
     #[must_use]
@@ -315,7 +348,7 @@ impl<'a> Object<'a> {
         if self.record.flags & object_flags::OFFSET == 0 {
             None
         } else {
-            Some(self.record.debug_info_offset.get())
+            Some(self.record.debug_info_offset)
         }
     }
 }
@@ -324,7 +357,7 @@ impl<'a> Object<'a> {
 pub struct VariableFunction<'a> {
     view: VariableView<'a>,
     id: VariableFunctionId,
-    record: &'a VariableFunctionRecord,
+    record: &'a VariableFunctionEntry,
 }
 
 impl<'a> VariableFunction<'a> {
@@ -336,19 +369,29 @@ impl<'a> VariableFunction<'a> {
     #[must_use]
     pub fn contains(self, address: ImageAddress) -> bool {
         self.view
-            .ranges(self.record.ranges)
+            .ranges(self.record.ranges_first, self.record.ranges_count)
             .iter()
-            .any(|range| range.get().contains(address))
+            .any(|&(start, end)| {
+                AddressRange {
+                    start: ImageAddress::new(start),
+                    end: ImageAddress::new(end),
+                }
+                .contains(address)
+            })
     }
 
     #[must_use]
     pub fn objects(self) -> impl ExactSizeIterator<Item = Object<'a>> + 'a {
         let view = self.view;
-        self.record
-            .objects
-            .rows(self.view.function_objects)
+        let start = self.record.objects_first as usize;
+        let end = start + self.record.objects_count as usize;
+        self.view
+            .data
+            .function_objects
+            .get(start..end)
+            .unwrap_or_default()
             .iter()
-            .map(move |item| view.object(ObjectId(item.value.get())))
+            .map(move |&item| view.object(ObjectId(item)))
     }
 
     #[must_use]
@@ -358,18 +401,22 @@ impl<'a> VariableFunction<'a> {
 
     pub fn captures(self) -> Result<Vec<Capture>, Arc<str>> {
         if self.record.flags & function_flags::CAPTURES_MALFORMED != 0 {
-            return Err(self.view.text(self.record.captures.first().into()));
+            return Err(self.view.text(self.record.captures_first));
         }
 
+        let start = self.record.captures_first as usize;
+        let end = start + self.record.captures_count as usize;
         Ok(self
-            .record
+            .view
+            .data
             .captures
-            .rows(self.view.captures)
+            .get(start..end)
+            .unwrap_or_default()
             .iter()
             .map(|capture| Capture {
                 name: self.view.text(capture.name),
-                offset: capture.offset.get(),
-                type_info: self.view.resolution(capture.ty, capture.malformed != 0),
+                offset: capture.offset,
+                type_info: self.view.resolution(capture.ty, capture.malformed),
             })
             .collect())
     }
@@ -387,7 +434,7 @@ impl<'a> VariableFunction<'a> {
                         record.returned_type,
                         record.flags & function_flags::RETURNED_MALFORMED != 0,
                     ),
-                    language: language_of(record.language, record.other_language.get()),
+                    language: language_of(record.language, record.other_language),
                     rewritten: record.flags & function_flags::REWRITTEN != 0,
                 });
                 if record.returns == returns::AAPCS64 {
@@ -401,38 +448,29 @@ impl<'a> VariableFunction<'a> {
     }
 }
 
-fn block(record: &ConstantRecord) -> Option<std::ops::Range<usize>> {
-    let first = usize::try_from(record.low.get()).ok()?;
-    let length = usize::try_from(record.high.get()).ok()?;
+fn block(low: u64, high: u64) -> Option<std::ops::Range<usize>> {
+    let first = usize::try_from(low).ok()?;
+    let length = usize::try_from(high).ok()?;
     Some(first..first.checked_add(length)?)
 }
 
-pub(in crate::image) fn decode_location(
-    strings: Strings<'_>,
-    kind: u8,
-    value: U32,
-) -> Metadata<LocationListId> {
+fn decode_location(strings: Strings<'_>, kind: u8, value: u32) -> Metadata<LocationListId> {
     match kind {
-        value_kinds::LOCATION => Metadata::Value(LocationListId(value.get())),
+        value_kinds::LOCATION => Metadata::Value(LocationListId(value)),
         value_kinds::NO_LOCATION => Metadata::Absent(MetadataAbsence::NoLocation),
         value_kinds::NO_FRAME_BASE => Metadata::Absent(MetadataAbsence::NoFrameBase),
         value_kinds::NOT_APPLICABLE => Metadata::Absent(MetadataAbsence::NotApplicable),
-        _ => Metadata::Malformed(strings.get(StrId(value.get())).into()),
+        _ => Metadata::Malformed(strings.get(StrId(value)).into()),
     }
 }
 
-pub(in crate::image) fn valid_location(
-    kind: u8,
-    value: U32,
-    lists: usize,
-    strings: Strings<'_>,
-) -> bool {
+fn valid_location(kind: u8, value: u32, lists: usize, strings: Strings<'_>) -> bool {
     match kind {
-        value_kinds::LOCATION => (value.get() as usize) < lists,
+        value_kinds::LOCATION => (value as usize) < lists,
         value_kinds::NO_LOCATION | value_kinds::NO_FRAME_BASE | value_kinds::NOT_APPLICABLE => {
-            value.get() == 0
+            value == 0
         }
-        value_kinds::MALFORMED => strings.contains(StrId(value.get())),
+        value_kinds::MALFORMED => strings.contains(StrId(value)),
         _ => false,
     }
 }
@@ -446,39 +484,49 @@ struct Bounds<'a> {
 }
 
 impl Bounds<'_> {
-    fn string(&self, id: U32) -> bool {
-        self.strings.contains(StrId(id.get()))
+    fn string(&self, id: u32) -> bool {
+        self.strings.contains(StrId(id))
     }
 
-    fn optional_string(&self, id: U32) -> bool {
-        id.get() == NONE || self.string(id)
+    fn optional_string(&self, id: u32) -> bool {
+        id == NONE || self.string(id)
     }
 
-    const fn optional_type(&self, id: U32) -> bool {
-        id.get() == NONE || (id.get() as usize) < self.types
+    const fn optional_type(&self, id: u32) -> bool {
+        id == NONE || (id as usize) < self.types
     }
 
-    const fn optional_instance(&self, id: U32) -> bool {
-        id.get() == NONE || (id.get() as usize) < self.instances
+    const fn optional_instance(&self, id: u32) -> bool {
+        id == NONE || (id as usize) < self.instances
     }
 
-    fn resolution(&self, ty: U32, malformed: bool) -> bool {
+    fn resolution(&self, ty: u32, malformed: bool) -> bool {
         if malformed {
             self.string(ty)
         } else {
-            (ty.get() as usize) < self.types
+            (ty as usize) < self.types
         }
     }
 
-    fn location(&self, kind: u8, value: U32) -> bool {
+    fn location(&self, kind: u8, value: u32) -> bool {
         valid_location(kind, value, self.lists, self.strings)
+    }
+
+    const fn declaration(&self, file: u32, line: u64, column: u64) -> bool {
+        if file == NONE {
+            line == 0 && column == 0
+        } else {
+            (file as usize) < self.files && line != 0
+        }
     }
 }
 
 pub(in crate::image) fn validate(image: &Image) -> Result<(), String> {
-    let view = VariableView::new(image);
+    let Some(blob) = image.access_rkyv::<VariablesBlob>(TableKind::Variables)? else {
+        return Ok(());
+    };
     let bounds = Bounds {
-        strings: view.strings,
+        strings: image.strings(),
         types: image.table::<crate::image::types::TypeRecord>().len(),
         instances: image
             .table::<crate::image::functions::InstanceRecord>()
@@ -487,55 +535,66 @@ pub(in crate::image) fn validate(image: &Image) -> Result<(), String> {
         files: image.table::<crate::image::lines::FileRecord>().len(),
     };
 
-    validate_objects(view, &bounds)?;
-    validate_functions(view, &bounds)?;
-    validate_indexes(view, &bounds)
+    validate_objects(blob, &bounds)?;
+    validate_functions(blob, &bounds)?;
+    validate_indexes(blob, &bounds)
 }
 
-fn validate_objects(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(), String> {
-    if !view
+fn validate_objects(blob: &ArchivedVariablesBlob, bounds: &Bounds<'_>) -> Result<(), String> {
+    if !blob
         .ranges
         .iter()
-        .all(|range| range.start.get() < range.end.get())
+        .all(|range| range.0.to_native() < range.1.to_native())
     {
         return Err("a scope's code is empty".into());
     }
 
-    if !view.scopes.iter().all(|scope| {
-        scope.ranges.within(view.ranges.len())
-            && bounds.optional_instance(scope.instance)
-            && bounds.optional_instance(scope.go_instance)
+    if !blob.scopes.iter().all(|scope| {
+        slice_bounds(
+            scope.ranges_first.to_native(),
+            scope.ranges_count.to_native(),
+            blob.ranges.len(),
+        ) && bounds.optional_instance(scope.instance.to_native())
+            && bounds.optional_instance(scope.go_instance.to_native())
             && scope.frame_base_kind != value_kinds::CONSTANT
-            && bounds.location(scope.frame_base_kind, scope.frame_base)
+            && bounds.location(scope.frame_base_kind, scope.frame_base.to_native())
     }) {
         return Err("a scope is malformed".into());
     }
 
-    if !view.constants.iter().all(|constant| match constant.kind {
+    if !blob.constants.iter().all(|constant| match constant.kind {
         constant_kinds::UNSIGNED | constant_kinds::SIGNED | constant_kinds::FIXED => true,
-        constant_kinds::BYTES => {
-            block(constant).is_some_and(|block| block.end <= view.constant_bytes.len())
-        }
+        constant_kinds::BYTES => block(constant.low.to_native(), constant.high.to_native())
+            .is_some_and(|block| block.end <= blob.constant_bytes.len()),
         _ => false,
     }) {
         return Err("a constant is malformed".into());
     }
 
-    if !view.objects.iter().all(|object| {
-        bounds.string(object.name)
-            && object.declaration.valid(bounds.files)
-            && (object.scope.get() as usize) < view.scopes.len()
+    if !blob.objects.iter().all(|object| {
+        let decl_file = object.decl_file.to_native();
+        bounds.string(object.name.to_native())
+            && bounds.declaration(
+                decl_file,
+                object.decl_line.to_native(),
+                object.decl_column.to_native(),
+            )
+            && (object.scope.to_native() as usize) < blob.scopes.len()
             && usize::from(object.kind) < VARIABLE_KINDS.len()
             && object.flags & !object_flags::ALL == 0
-            && bounds.resolution(object.ty, object.flags & object_flags::TYPE_MALFORMED != 0)
-            && bounds.optional_type(object.escaped)
-            && bounds.optional_type(object.coroutine)
-            && bounds.optional_string(object.malformed)
-            && (object.flags & object_flags::OFFSET != 0 || object.debug_info_offset.get() == 0)
-            && (object.flags & object_flags::GO_DECLARED == 0 || object.declaration.get().is_some())
+            && bounds.resolution(
+                object.ty.to_native(),
+                object.flags & object_flags::TYPE_MALFORMED != 0,
+            )
+            && bounds.optional_type(object.escaped.to_native())
+            && bounds.optional_type(object.coroutine.to_native())
+            && bounds.optional_string(object.malformed.to_native())
+            && (object.flags & object_flags::OFFSET != 0
+                || object.debug_info_offset.to_native() == 0)
+            && (object.flags & object_flags::GO_DECLARED == 0 || decl_file != NONE)
             && match object.value_kind {
-                value_kinds::CONSTANT => (object.value.get() as usize) < view.constants.len(),
-                kind => bounds.location(kind, object.value),
+                value_kinds::CONSTANT => (object.value.to_native() as usize) < blob.constants.len(),
+                kind => bounds.location(kind, object.value.to_native()),
             }
     }) {
         return Err("a data object is malformed".into());
@@ -544,61 +603,70 @@ fn validate_objects(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(), S
     Ok(())
 }
 
-fn validate_functions(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(), String> {
-    if !view.captures.iter().all(|capture| {
-        bounds.string(capture.name)
-            && capture.malformed <= 1
-            && bounds.resolution(capture.ty, capture.malformed != 0)
+fn validate_functions(blob: &ArchivedVariablesBlob, bounds: &Bounds<'_>) -> Result<(), String> {
+    if !blob.captures.iter().all(|capture| {
+        bounds.string(capture.name.to_native())
+            && bounds.resolution(capture.ty.to_native(), capture.malformed)
     }) {
         return Err("a capture is malformed".into());
     }
 
-    let objects = view.objects.len();
+    let objects = blob.objects.len();
 
-    if !view
+    if !blob
         .function_objects
         .iter()
-        .all(|item| (item.value.get() as usize) < objects)
+        .all(|item| (item.to_native() as usize) < objects)
     {
         return Err("a list names no data object".into());
     }
 
-    if !view.globals.iter().all(|global| {
-        (global.object.get() as usize) < objects
-            && bounds.string(global.qualified_name)
-            && bounds.optional_string(global.linkage_name)
-            && global.external <= 1
+    if !blob.globals.iter().all(|global| {
+        (global.object.to_native() as usize) < objects
+            && bounds.string(global.qualified_name.to_native())
+            && bounds.optional_string(global.linkage_name.to_native())
     }) {
         return Err("a global is malformed".into());
     }
 
-    if !view.functions.iter().all(|function| {
-        function.ranges.within(view.ranges.len())
-            && function.objects.within(view.function_objects.len())
-            && bounds.optional_string(function.name)
+    if !blob.functions.iter().all(|function| {
+        slice_bounds(
+            function.ranges_first.to_native(),
+            function.ranges_count.to_native(),
+            blob.ranges.len(),
+        ) && slice_bounds(
+            function.objects_first.to_native(),
+            function.objects_count.to_native(),
+            blob.function_objects.len(),
+        ) && bounds.optional_string(function.name.to_native())
             && function.flags & !function_flags::ALL == 0
             && if function.flags & function_flags::CAPTURES_MALFORMED == 0 {
-                function.captures.within(view.captures.len())
+                slice_bounds(
+                    function.captures_first.to_native(),
+                    function.captures_count.to_native(),
+                    blob.captures.len(),
+                )
             } else {
-                bounds.string(function.captures.first().into()) && function.captures.count() == 0
+                bounds.string(function.captures_first.to_native())
+                    && function.captures_count.to_native() == 0
             }
             && match function.returns {
                 returns::UNKNOWN | returns::GO_REGISTERS => {
-                    function.returned_name.get() == NONE
-                        && function.returned_type.get() == NONE
+                    function.returned_name.to_native() == NONE
+                        && function.returned_type.to_native() == NONE
                         && function.language == 0
-                        && function.other_language.get() == 0
+                        && function.other_language.to_native() == 0
                         && function.flags
                             & (function_flags::RETURNED_MALFORMED | function_flags::REWRITTEN)
                             == 0
                 }
                 returns::SYSTEM_V | returns::AAPCS64 => {
-                    bounds.string(function.returned_name)
+                    bounds.string(function.returned_name.to_native())
                         && bounds.resolution(
-                            function.returned_type,
+                            function.returned_type.to_native(),
                             function.flags & function_flags::RETURNED_MALFORMED != 0,
                         )
-                        && valid_language(function.language, function.other_language.get())
+                        && valid_language(function.language, function.other_language.to_native())
                 }
                 _ => false,
             }
@@ -609,17 +677,20 @@ fn validate_functions(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(),
     Ok(())
 }
 
-fn validate_indexes(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(), String> {
-    let functions = view.functions.len();
+fn validate_indexes(blob: &ArchivedVariablesBlob, bounds: &Bounds<'_>) -> Result<(), String> {
+    let functions = blob.functions.len();
     let mut prefix_max_end = 0;
     let mut previous = None;
 
-    for start in view.starts {
-        prefix_max_end = prefix_max_end.max(start.end.get());
-        let key = (start.start.get(), start.function.get());
-        if start.start.get() >= start.end.get()
-            || start.prefix_max_end.get() != prefix_max_end
-            || (start.function.get() as usize) >= functions
+    for start in blob.starts.iter() {
+        let lo = start.start.to_native();
+        let hi = start.end.to_native();
+        let function = start.function.to_native();
+        prefix_max_end = prefix_max_end.max(hi);
+        let key = (lo, function);
+        if lo >= hi
+            || start.prefix_max_end.to_native() != prefix_max_end
+            || (function as usize) >= functions
             || previous.is_some_and(|previous| previous > key)
         {
             return Err("the function starts are malformed".into());
@@ -628,23 +699,23 @@ fn validate_indexes(view: VariableView<'_>, bounds: &Bounds<'_>) -> Result<(), S
         previous = Some(key);
     }
 
-    let keyed = |index: &[Keyed], length: usize| {
-        index.is_sorted_by(|earlier, later| earlier.key.get() < later.key.get())
+    let keyed = |index: &[rkyv::Archived<(u64, u32)>], length: usize| {
+        index.is_sorted_by(|earlier, later| earlier.0.to_native() < later.0.to_native())
             && index
                 .iter()
-                .all(|entry| (entry.value.get() as usize) < length)
+                .all(|entry| (entry.1.to_native() as usize) < length)
     };
 
-    if !keyed(view.go_entries, functions) || !keyed(view.offsets, view.objects.len()) {
+    if !keyed(&blob.go_entries, functions) || !keyed(&blob.offsets, blob.objects.len()) {
         return Err("an index of variables is malformed".into());
     }
 
-    if !view
+    if !blob
         .procedures
-        .is_sorted_by(|earlier, later| earlier.offset.get() < later.offset.get())
-        || !view.procedures.iter().all(|procedure| {
+        .is_sorted_by(|earlier, later| earlier.offset.to_native() < later.offset.to_native())
+        || !blob.procedures.iter().all(|procedure| {
             procedure.location_kind != value_kinds::CONSTANT
-                && bounds.location(procedure.location_kind, procedure.location)
+                && bounds.location(procedure.location_kind, procedure.location.to_native())
         })
     {
         return Err("a DWARF procedure is malformed".into());

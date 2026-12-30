@@ -24,10 +24,6 @@ use super::types::{
     VariantRecord,
 };
 use super::unwind::{FrameSaveRecord, UnwindRecord};
-use super::variables::{
-    CaptureRecord, CodeRange, ConstantRecord, DwarfProcedureRecord, FunctionStartRecord,
-    GlobalRecord, Keyed, ObjectRecord, ScopeRecord, VariableFunctionRecord,
-};
 
 pub(super) type Field = (&'static str, usize, usize);
 
@@ -125,19 +121,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     names(TableKind::EnumeratorNames),
     record_schema!(TableKind::GoRuntimeTypes, RuntimeTypeRecord => [offset, ty]),
     bytes(TableKind::Locations),
-    record_schema!(TableKind::ScopeRanges, CodeRange => [start, end]),
-    record_schema!(TableKind::Scopes, ScopeRecord => [ranges.first, ranges.count, instance, go_instance, lexical_depth, frame_base, frame_base_kind]),
-    record_schema!(TableKind::DataObjects, ObjectRecord => [name, declaration.file, declaration.line, declaration.column, scope, ty, escaped, coroutine, value, malformed, debug_info_offset, kind, value_kind, flags]),
-    record_schema!(TableKind::Constants, ConstantRecord => [low, high, kind]),
-    bytes(TableKind::ConstantBytes),
-    record_schema!(TableKind::VariableFunctions, VariableFunctionRecord => [ranges.first, ranges.count, objects.first, objects.count, name, captures.first, captures.count, returned_name, returned_type, other_language, language, returns, flags]),
-    items(TableKind::FunctionObjects),
-    record_schema!(TableKind::Captures, CaptureRecord => [name, offset, ty, malformed]),
-    record_schema!(TableKind::FunctionStarts, FunctionStartRecord => [start, end, prefix_max_end, function]),
-    keyed(TableKind::GoEntries),
-    keyed(TableKind::ObjectOffsets),
-    record_schema!(TableKind::DwarfProcedures, DwarfProcedureRecord => [offset, location, location_kind]),
-    record_schema!(TableKind::Globals, GlobalRecord => [object, qualified_name, linkage_name, external]),
+    bytes(TableKind::Variables),
     bytes(TableKind::Calls),
     bytes(TableKind::TypeFacts),
     bytes(TableKind::Resumes),
@@ -151,10 +135,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     bytes(TableKind::Extensions),
     bytes(TableKind::CompactUnwind),
 ];
-
-const fn keyed(kind: TableKind) -> TableSchema {
-    record_schema!(kind, Keyed => [key, value])
-}
 
 const fn items(kind: TableKind) -> TableSchema {
     record_schema!(kind, Item => [value])

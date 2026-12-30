@@ -189,6 +189,7 @@ struct ImageCaches {
     calls: OnceLock<calls::CallsBlob>,
     facts: OnceLock<facts::FactsBlob>,
     locations: OnceLock<locations::LocationsBlob>,
+    variables: OnceLock<variables::VariablesBlob>,
 }
 
 #[derive(Debug)]
