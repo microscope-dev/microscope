@@ -243,60 +243,7 @@ pub(super) fn copy_expression(
     unit: &gimli::Unit<Reader<'_>>,
     expression: gimli::Expression<Reader<'_>>,
 ) -> std::result::Result<crate::image::locations::ExpressionId, DwarfError> {
-    let encoding = unit.encoding();
-    let mut addresses = indexed_addresses(dwarf, unit, &expression)?;
-    let bytes: Cow<'_, [u8]> = expression.0.to_slice()?;
-    let mut pending = calls(unit, &bytes, encoding, expression.0.endian())?;
-    let mut procedures = Vec::<(u64, Option<LocationListId>)>::new();
-
-    while let Some(offset) = pending.pop() {
-        if procedures.iter().any(|(known, _)| *known == offset) {
-            continue;
-        }
-
-        if procedures.len() == MAX_PROCEDURES {
-            return Err(DwarfError::MalformedVariable(
-                "an expression calls too many procedures".into(),
-            ));
-        }
-
-        let Some(entry_offset) =
-            gimli::DebugInfoOffset(usize::try_from(offset).map_err(|_| DwarfError::InvalidRange)?)
-                .to_unit_offset(&unit.header)
-        else {
-            continue;
-        };
-
-        let entry = unit.entry(entry_offset)?;
-        let location = entry
-            .attr_value(gimli::DW_AT_location)
-            .map(|value| copy_location_with(dwarf, pool, unit_index, unit, value, copy_operations))
-            .transpose()?;
-
-        if let Some(location) = location {
-            let tables = pool.tables();
-            for (_, called) in tables.list(location).entries() {
-                addresses.extend(called.addresses());
-                pending.extend(calls(
-                    unit,
-                    called.bytes(),
-                    encoding,
-                    expression.0.endian(),
-                )?);
-            }
-        }
-
-        procedures.push((offset, location));
-    }
-
-    pool.expression(
-        &bytes,
-        u32::try_from(unit_index).map_err(|_| DwarfError::InvalidRange)?,
-        encoding,
-        &addresses,
-        &procedures,
-    )
-    .map_err(too_large)
+    copy_expression_inner(dwarf, pool, unit_index, unit, expression, true)
 }
 
 fn copy_operations(
@@ -306,14 +253,73 @@ fn copy_operations(
     unit: &gimli::Unit<Reader<'_>>,
     expression: gimli::Expression<Reader<'_>>,
 ) -> std::result::Result<crate::image::locations::ExpressionId, DwarfError> {
-    let addresses = indexed_addresses(dwarf, unit, &expression)?;
+    copy_expression_inner(dwarf, pool, unit_index, unit, expression, false)
+}
+
+fn copy_expression_inner(
+    dwarf: &DwarfSet<'_>,
+    pool: &mut LocationsBuilder,
+    unit_index: usize,
+    unit: &gimli::Unit<Reader<'_>>,
+    expression: gimli::Expression<Reader<'_>>,
+    follow_calls: bool,
+) -> std::result::Result<crate::image::locations::ExpressionId, DwarfError> {
+    let encoding = unit.encoding();
+    let mut addresses = indexed_addresses(dwarf, unit, &expression)?;
     let bytes: Cow<'_, [u8]> = expression.0.to_slice()?;
+    let mut procedures = Vec::<(u64, Option<LocationListId>)>::new();
+
+    if follow_calls {
+        let mut pending = calls(unit, &bytes, encoding, expression.0.endian())?;
+        while let Some(offset) = pending.pop() {
+            if procedures.iter().any(|(known, _)| *known == offset) {
+                continue;
+            }
+
+            if procedures.len() == MAX_PROCEDURES {
+                return Err(DwarfError::MalformedVariable(
+                    "an expression calls too many procedures".into(),
+                ));
+            }
+
+            let Some(entry_offset) = gimli::DebugInfoOffset(
+                usize::try_from(offset).map_err(|_| DwarfError::InvalidRange)?,
+            )
+            .to_unit_offset(&unit.header) else {
+                continue;
+            };
+
+            let entry = unit.entry(entry_offset)?;
+            let location = entry
+                .attr_value(gimli::DW_AT_location)
+                .map(|value| {
+                    copy_location_with(dwarf, pool, unit_index, unit, value, copy_operations)
+                })
+                .transpose()?;
+
+            if let Some(location) = location {
+                let tables = pool.tables();
+                for (_, called) in tables.list(location).entries() {
+                    addresses.extend(called.addresses());
+                    pending.extend(calls(
+                        unit,
+                        called.bytes(),
+                        encoding,
+                        expression.0.endian(),
+                    )?);
+                }
+            }
+
+            procedures.push((offset, location));
+        }
+    }
+
     pool.expression(
         &bytes,
         u32::try_from(unit_index).map_err(|_| DwarfError::InvalidRange)?,
-        unit.encoding(),
+        encoding,
         &addresses,
-        &[],
+        &procedures,
     )
     .map_err(too_large)
 }

@@ -1,11 +1,11 @@
 use super::{
     AggregateMemberDeclaration, AggregateMemberPath, Arc, BaseClass, BaseClassVirtuality,
     BaseTypeEncoding, Built, DW_AT_GO_DICT_INDEX, DieKey, DynamicAggregateChild,
-    DynamicAggregateLayoutKey, EnumerationOrigin, IntegerValue, MAX_RECORD_CHILDREN, PoisonError,
-    Reader, RecordKind, RecordMember, RecordMemberLayout, ReferenceKind, SourceLanguage,
-    TypeArenaBuilder, TypeEntry, TypeId, TypeInfo, TypeKind, TypeReference, Units, Variant,
-    VariantDiscriminant, VariantMetadataBudget, VariantMetadataError, VariantSelection,
-    VariantSelector, VariantStorageKind, copy_expression, copy_name, copy_variant_selection,
+    DynamicAggregateLayoutKey, EnumerationOrigin, IntegerValue, MAX_RECORD_CHILDREN, Reader,
+    RecordKind, RecordMember, RecordMemberLayout, ReferenceKind, SourceLanguage, TypeArenaBuilder,
+    TypeEntry, TypeId, TypeInfo, TypeKind, TypeReference, Units, Variant, VariantDiscriminant,
+    VariantMetadataBudget, VariantMetadataError, VariantSelection, VariantSelector,
+    VariantStorageKind, copy_expression, copy_name, copy_variant_selection,
     die_reference_with_signatures, go_embedded, is_scope_only_child, malformed,
     named_type_relationship, opaque, origin_chain, resolved, strict_flag, string_with_origins,
     type_modifier, type_with_origins, validate_variant_selections, zig_error_union_type_names,
@@ -672,7 +672,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
         let unit = crate::debug_info::dwarf::variables::unit_at(self.units, unit_index);
         let expression = copy_expression(
             self.dwarf,
-            &mut self.pool.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut self.lock_pool(),
             unit_index,
             unit,
             expression,

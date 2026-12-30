@@ -18,12 +18,14 @@ use super::types::{
     TypeEntry,
 };
 
-use super::{Metadata, ValueDescription, WalkContext, Walked, dedup, die, row, walk_unit};
+use super::{
+    Metadata, ValueDescription, WalkContext, Walked, dedup, die, lock_unpoisoned,
+    remap_function_types, remap_object_types, row, walk_unit,
+};
 use crate::debug_info::dwarf::budget::Meter;
 use crate::debug_info::dwarf::{DieKey, DieMap, DwarfError, is_type_unit};
 use crate::image::lines::Files;
 use crate::image::locations::ExpressionId;
-use crate::image::variables::TypeResolution;
 use microscope_core::{SourceFileId, SourceLocation, TypeArgument, TypeId, TypeReference};
 
 pub(super) struct Pooled {
@@ -81,12 +83,6 @@ impl Renumbered<'_> {
         TypeReference {
             image: reference.image,
             id: self.id(reference.id),
-        }
-    }
-
-    fn resolution(&self, resolution: &mut TypeResolution) {
-        if let TypeResolution::Resolved(id) = resolution {
-            *id = self.id(*id);
         }
     }
 }
@@ -169,11 +165,7 @@ impl TypeArenaBuilder<'_, '_> {
     }
 
     pub(super) fn build_mark(&self) -> BuildMark {
-        let (expressions, lists) = self
-            .pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .counts();
+        let (expressions, lists) = self.lock_pool().counts();
         BuildMark {
             spent: self.budget.spent(),
             expressions,
@@ -714,13 +706,7 @@ fn absorb_walked(
     };
 
     for object in unit.objects.iter_mut() {
-        types.resolution(&mut object.type_info);
-        for id in [&mut object.escaped, &mut object.coroutine]
-            .into_iter()
-            .flatten()
-        {
-            *id = types.id(*id);
-        }
+        remap_object_types(object, |id| types.id(id));
 
         if let Some(declaration) = &mut object.declaration {
             file(declaration)?;
@@ -742,21 +728,7 @@ fn absorb_walked(
             for object in &mut function.objects {
                 *object += row(objects);
             }
-
-            if let Ok(captures) = &mut function.captures {
-                for capture in captures {
-                    types.resolution(&mut capture.type_info);
-                }
-            }
-
-            if let Some(
-                super::returns::ReturnConvention::SystemV(convention)
-                | super::returns::ReturnConvention::Aapcs64(convention),
-            ) = &mut function.returns
-            {
-                types.resolution(&mut convention.ty);
-            }
-
+            remap_function_types(&mut function, |id| types.id(id));
             function
         }));
     into.calls.absorb(std::mem::take(&mut unit.calls), pooled);
@@ -926,7 +898,7 @@ impl Merge<'_, '_, '_> {
             return;
         };
 
-        let pool = &mut *self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let pool = &mut *lock_unpoisoned(self.pool);
         if u32::try_from(
             pool.largest_table()
                 .saturating_add(unit.pool.largest_table()),
@@ -1052,12 +1024,7 @@ pub(super) fn walk_units_apart<'data>(
     );
     let frozen = types.frozen();
     debug_assert!(walked.calls.is_empty(), "only the walk records calls");
-    let checkpoint = Checkpoint::take(
-        walked,
-        types,
-        files,
-        &pool.lock().unwrap_or_else(PoisonError::into_inner),
-    );
+    let checkpoint = Checkpoint::take(walked, types, files, &lock_unpoisoned(pool));
     let merge = Merge {
         cx,
         walked,
@@ -1094,7 +1061,7 @@ pub(super) fn walk_units_apart<'data>(
         merge.walked,
         merge.types,
         merge.files,
-        &mut merge.pool.lock().unwrap_or_else(PoisonError::into_inner),
+        &mut lock_unpoisoned(merge.pool),
     );
     false
 }

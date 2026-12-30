@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use foldhash::HashSet;
 use rayon::prelude::*;
 
-use super::types::{BuiltTypes, TypeEntry, TypeResolution};
+use super::types::{BuiltTypes, TypeEntry};
 use microscope_core::type_identity::ANONYMOUS_NAMESPACE;
 use microscope_core::{
     BaseClass, RecordMember, TypeArgument, TypeId, TypeInfo, TypeKind, TypeReference,
@@ -31,12 +31,6 @@ impl Remap {
             let beyond = id.get() - super::row(self.ids.len());
             TypeId::new(super::row(self.retained) + beyond)
         })
-    }
-
-    pub(super) fn resolution(&self, resolution: &mut TypeResolution) {
-        if let TypeResolution::Resolved(id) = resolution {
-            *id = self.id(*id);
-        }
     }
 
     fn reference(&self, reference: TypeReference) -> TypeReference {

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
+use super::lock_unpoisoned;
+
 pub trait Add<W> {
     fn add(&mut self, walk: Option<W>) -> bool;
 }
@@ -71,10 +73,7 @@ impl<'g, W, A: Add<W>> InOrder<'g, W, A> {
                 walk(group, units)
             };
 
-            self.finished
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(walks);
+            lock_unpoisoned(&self.finished).extend(walks);
             self.add_ready();
         }
     }
@@ -82,12 +81,7 @@ impl<'g, W, A: Add<W>> InOrder<'g, W, A> {
     fn abandon(&self) {
         self.abandoned.store(true, Ordering::Relaxed);
 
-        drop(
-            self.window
-                .added
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        drop(lock_unpoisoned(&self.window.added));
         self.window.progress.notify_all();
     }
 
@@ -103,12 +97,7 @@ impl<'g, W, A: Add<W>> InOrder<'g, W, A> {
         while let Ok(mut adding) = self.adding.try_lock() {
             loop {
                 let next = adding.next;
-                let Some(walk) = self
-                    .finished
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&next)
-                else {
+                let Some(walk) = lock_unpoisoned(&self.finished).remove(&next) else {
                     break;
                 };
 
@@ -121,12 +110,7 @@ impl<'g, W, A: Add<W>> InOrder<'g, W, A> {
             let next = adding.next;
             self.window.advance(next);
             drop(adding);
-            if !self
-                .finished
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(&next)
-            {
+            if !lock_unpoisoned(&self.finished).contains_key(&next) {
                 break;
             }
         }
@@ -151,7 +135,7 @@ struct Window {
 
 impl Window {
     fn enter(&self, group: usize, abandoned: &AtomicBool) {
-        let mut added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut added = lock_unpoisoned(&self.added);
         while group >= added.saturating_add(self.ahead) && !abandoned.load(Ordering::Relaxed) {
             added = self
                 .progress
@@ -163,7 +147,7 @@ impl Window {
     }
 
     fn advance(&self, next: usize) {
-        *self.added.lock().unwrap_or_else(PoisonError::into_inner) = next;
+        *lock_unpoisoned(&self.added) = next;
         self.progress.notify_all();
     }
 }

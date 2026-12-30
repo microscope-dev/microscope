@@ -6,7 +6,7 @@
 use crate::debug_info::dwarf::DwarfSet;
 use crate::image::lines::Files;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use rayon::prelude::*;
@@ -638,6 +638,10 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
         }))
     }
 
+    pub(super) fn lock_pool(&self) -> std::sync::MutexGuard<'_, super::location::LocationsBuilder> {
+        super::lock_unpoisoned(self.pool)
+    }
+
     pub(super) fn children(
         &self,
         unit_index: usize,
@@ -832,29 +836,41 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
         reference
     }
 
+    fn read_die(
+        &self,
+        key: DieKey,
+    ) -> std::result::Result<buffers::SpareEntry<'a, 'data>, Arc<str>> {
+        let units: &'a Units<'data> = self.units;
+        let unit = units
+            .get(key.unit)
+            .ok_or_else(|| Arc::from("type reference is outside loaded units"))?;
+        let buffers: &'a DieBuffers<'data> = self.die_buffers;
+        let offset = gimli::UnitOffset(key.offset);
+        unit.entries_raw(Some(offset))
+            .and_then(|raw| buffers.read(raw, offset))
+            .map_err(malformed)
+    }
+
     fn canonical_type_key(&self, key: DieKey) -> std::result::Result<DieKey, Arc<str>> {
         let mut current = key;
         let mut visited = Seen::default();
 
         while visited.insert(current) {
-            let unit = self
-                .units
-                .get(current.unit)
-                .ok_or_else(|| Arc::from("type reference is outside loaded units"))?;
             if !self
                 .context
                 .die_offsets
                 .get(current.unit)
                 .is_some_and(|offsets| offsets.contains(current.offset))
             {
-                return Err("type reference does not identify a DIE".into());
+                return Err(if self.units.get(current.unit).is_none() {
+                    "type reference is outside loaded units"
+                } else {
+                    "type reference does not identify a DIE"
+                }
+                .into());
             }
 
-            let offset = gimli::UnitOffset(current.offset);
-            let entry = unit
-                .entries_raw(Some(offset))
-                .and_then(|raw| self.die_buffers.read(raw, offset))
-                .map_err(|error| Arc::from(error.to_string()))?;
+            let entry = self.read_die(current)?;
             if !is_type_die_tag(entry.tag()) {
                 return Err(format!("DW_AT_type target has non-type tag {:?}", entry.tag()).into());
             }
@@ -882,7 +898,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
                 self.units,
                 self.type_signatures,
             )
-            .map_err(|error| Arc::from(error.to_string()))?
+            .map_err(malformed)?
             .ok_or_else(|| Arc::from("type declaration signature has no definition"))?;
         }
 
@@ -894,12 +910,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
         let unit = units
             .get(key.unit)
             .ok_or("type reference is outside loaded units")?;
-        let buffers: &'a DieBuffers<'data> = self.die_buffers;
-        let offset = gimli::UnitOffset(key.offset);
-        let entry = unit
-            .entries_raw(Some(offset))
-            .and_then(|raw| buffers.read(raw, offset))
-            .map_err(malformed)?;
+        let entry = self.read_die(key)?;
         let reference = TypeReference {
             image: self.image,
             id,
