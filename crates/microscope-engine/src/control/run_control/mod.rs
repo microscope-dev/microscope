@@ -391,7 +391,7 @@ fn install_plan<P: LiveTraceOps>(
     execution: ExecutionId,
 ) -> Result<()> {
     if let ActiveKind::RuntimeStep { runtime, kind, .. } = kind {
-        return super::inspector::addons::install_native_entry(ctrl, *runtime, *kind, execution);
+        return super::inspector::steps::install_native_entry(ctrl, *runtime, *kind, execution);
     }
     let ActiveKind::Step { start, .. } = kind else {
         return Ok(());
@@ -487,7 +487,7 @@ pub fn begin_pause<P: LiveTraceOps>(
     validate_process(inferior, requested_process)?;
     let execution_id = inferior.run.execution().ok_or(Error::AlreadyStopped)?.id;
 
-    if super::inspector::interrupts::interrupt_javascript(ctrl) {
+    if super::inspector::pauses::interrupt_javascript(ctrl) {
         return Ok(execution_id);
     }
     if super::runtime_agents::interrupt_agents(ctrl) {

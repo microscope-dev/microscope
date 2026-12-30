@@ -376,7 +376,7 @@ pub(super) fn return_to_runtime<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
 
     let thread = debug_thread_id(pid);
     let through =
-        super::inspector::addons::returns_through(ctrl, pid).map(|runtime| (runtime, None));
+        super::inspector::steps::returns_through(ctrl, pid).map(|runtime| (runtime, None));
     let Some((runtime, frame)) = through.or_else(|| {
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()

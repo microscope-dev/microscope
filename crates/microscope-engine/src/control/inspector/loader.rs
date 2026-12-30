@@ -386,26 +386,13 @@ impl Place {
 pub(super) fn answered<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     runtime: RuntimeId,
+    session: &Session,
     id: RequestId,
     result: std::result::Result<Value, CdpError>,
 ) {
-    let Some(inspectors) = ctrl
-        .session
-        .inferior_mut()
-        .map(|inferior| &mut inferior.runtimes.inspectors)
+    let Some((target, isolate)) =
+        super::inspectors_mut(ctrl).and_then(|inspectors| inspectors.isolate(runtime, session))
     else {
-        return;
-    };
-    let session = inspectors
-        .records
-        .get(&runtime)
-        .and_then(|inspector| {
-            let mut isolates = inspector.status.isolates().iter();
-            isolates.find(|(_, isolate)| isolate.loader.awaits(id))
-        })
-        .map(|(session, _)| session.clone());
-    let Some(session) = session else { return };
-    let Some((target, isolate)) = inspectors.isolate(runtime, &session) else {
         return;
     };
     let Some(settled) = isolate.loader.answer(&target, id, result) else {
@@ -414,7 +401,7 @@ pub(super) fn answered<P: LiveTraceOps>(
 
     arming::sync_inspector(ctrl, runtime);
     if settled.holds_release {
-        super::release_isolate(ctrl, runtime, &session);
+        super::release_isolate(ctrl, runtime, session);
     }
 }
 
@@ -425,9 +412,8 @@ pub(super) fn paused<P: LiveTraceOps>(
     session: &Session,
     hits: &mut Vec<Arc<str>>,
 ) -> bool {
-    ctrl.session
-        .inferior_mut()
-        .and_then(|inferior| inferior.runtimes.inspectors.isolate(runtime, session))
+    super::inspectors_mut(ctrl)
+        .and_then(|inspectors| inspectors.isolate(runtime, session))
         .is_some_and(|(target, isolate)| {
             (isolate.loader).paused(&target, &mut isolate.withdrawn, hits)
         })

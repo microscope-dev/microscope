@@ -667,7 +667,7 @@ fn interrupt_answered_by_breakpoint_or_waiting_across_internal_stop() {
     );
     s.resume();
     s.actions();
-    super::interrupts::interrupt_expired(
+    super::pauses::interrupt_expired(
         &mut s.harness.controller,
         Instant::now() + Duration::from_secs(1),
     )
@@ -702,9 +702,9 @@ fn unanswered_interrupt_deadlines_absorb_late_and_listing_pauses() {
         s.begin_pause();
         assert_eq!(s.sent_names(), [cdp::PAUSE]);
         assert!(s.actions().is_empty());
-        super::interrupts::interrupt_expired(&mut s.harness.controller, before).expect("early");
+        super::pauses::interrupt_expired(&mut s.harness.controller, before).expect("early");
         assert!(s.actions().is_empty());
-        super::interrupts::interrupt_expired(
+        super::pauses::interrupt_expired(
             &mut s.harness.controller,
             Instant::now() + Duration::from_secs(1),
         )
@@ -757,7 +757,7 @@ fn unanswered_interrupt_deadlines_absorb_late_and_listing_pauses() {
     s.emit_paused(&[], paused_with_scopes(&[], &["scope"]));
     let listing = s.sent();
     assert_eq!(listing.len(), 1);
-    super::interrupts::interrupt_expired(
+    super::pauses::interrupt_expired(
         &mut s.harness.controller,
         Instant::now() + Duration::from_secs(1),
     )

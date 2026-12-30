@@ -8,8 +8,10 @@ use std::time::{Duration, Instant};
 use crate::ThreadId as Pid;
 use serde_json::Value;
 
-use super::{InspectorMessage, PauseRequest, send};
-use crate::control::cdp::{Incoming, RequestId, Session};
+use super::{
+    InspectorMessage, PauseRequest, bound_runtime, send, send_empty, with_native_inspector,
+};
+use crate::control::cdp::{Connection, Incoming, RequestId, Session};
 use crate::control::node_launch::Ownership;
 use crate::control::trap::TrapEvent;
 use crate::control::{ActiveExecution, ActiveKind, BreakpointOwner, Controller, Edit};
@@ -111,20 +113,13 @@ pub(super) fn capture_inspector_ownership<P: LiveTraceOps>(ctrl: &mut Controller
         if !created && launched {
             continue;
         }
-        let identity = crate::inspect::runtimes::with_runtime_stop(
-            &ctrl.target_view(),
-            &ctrl.process_view(inferior),
+        let identity = with_native_inspector(
+            ctrl,
+            inferior,
             &bound,
             inferior.memory_thread(),
-            |stop| {
-                bound
-                    .model
-                    .native_inspector()
-                    .ok_or_else(|| {
-                        Arc::<str>::from("the runtime cannot identify its native inspector agent")
-                    })?
-                    .inspector_agent(stop)
-            },
+            "the runtime cannot identify its native inspector agent",
+            |stop, native| native.inspector_agent(stop),
         );
         let Ok(Some((agent, id))) = identity else {
             continue;
@@ -180,11 +175,8 @@ pub(in crate::control) fn begin_inspector_cleanup<P: LiveTraceOps>(
             ));
         }
     };
-    let bound =
-        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or_else(|| Error::RuntimeAgent("the created inspector's image is gone".into()))?;
+    let bound = bound_runtime(ctrl, inferior, runtime)
+        .ok_or_else(|| Error::RuntimeAgent("the created inspector's image is gone".into()))?;
     let inspector = inferior
         .runtimes
         .inspectors
@@ -277,19 +269,8 @@ fn start_inspector_cleanup<P: LiveTraceOps>(
     if !matches!(cleanup.phase, Phase::Starting) {
         release_for_cleanup(inspector)?;
         let link = inspector.status.link().ok_or(Error::NotRunning)?;
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).map_err(|error| {
-            Error::RuntimeAgent(format!("cannot identify inspector cleanup: {error}").into())
-        })?;
-        let params = serde_json::json!({"microscopeCleanup": nonce});
-        let id = send(
-            &link.connection,
-            &Session::main(),
-            "Runtime.getIsolateId",
-            params.clone(),
-        )
-        .map_err(|error| Error::RuntimeAgent(error.to_string().into()))?;
-        cleanup.message = serde_json::json!({"id": id.number(), "method": "Runtime.getIsolateId", "params": params}).to_string().into_bytes();
+        let (id, message) = send_cleanup_probe(&link.connection)?;
+        cleanup.message = message;
         if let Some(dispatch) = cleanup.dispatch {
             ctrl.ptrace.install_breakpoint(
                 inferior.memory_thread(),
@@ -315,9 +296,32 @@ fn start_inspector_cleanup<P: LiveTraceOps>(
     for thread in inferior.threads.values_mut() {
         thread.reason = None;
     }
-    super::quiescence::install_inspector_startup_hooks(ctrl)?;
+    install_inspector_startup_hooks(ctrl)?;
     super::super::run_control::advance_execution(ctrl)?;
     Ok(true)
+}
+
+fn send_cleanup_probe(connection: &Connection) -> Result<(RequestId, Vec<u8>)> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|error| {
+        Error::RuntimeAgent(format!("cannot identify inspector cleanup: {error}").into())
+    })?;
+    let params = serde_json::json!({"microscopeCleanup": nonce});
+    let id = send(
+        connection,
+        &Session::main(),
+        "Runtime.getIsolateId",
+        params.clone(),
+    )
+    .map_err(|error| Error::RuntimeAgent(error.to_string().into()))?;
+    let message = serde_json::json!({
+        "id": id.number(),
+        "method": "Runtime.getIsolateId",
+        "params": params,
+    })
+    .to_string()
+    .into_bytes();
+    Ok((id, message))
 }
 fn release_for_cleanup(inspector: &mut super::Inspector) -> Result<()> {
     if inspector.status.link().is_none() {
@@ -348,7 +352,7 @@ fn release_for_cleanup(inspector: &mut super::Inspector) -> Result<()> {
         }
         isolate.paused = None;
         isolate.deferred = None;
-        isolate.search = super::functions::Search::default();
+        isolate.search = super::arming::Search::default();
         isolate.pause = PauseRequest::None;
         isolate.resuming = false;
     }
@@ -368,30 +372,19 @@ pub(super) fn note_inspector_cleanup_hook<P: LiveTraceOps>(
     let registers = ctrl.ptrace.registers(pid)?;
     let phase = match &cleanup.phase {
         Phase::Waiting if Some(address) == cleanup.dispatch => {
-            let bound = crate::inspect::runtimes::runtimes(
-                &ctrl.target_view(),
-                &ctrl.process_view(inferior),
-            )
-            .into_iter()
-            .find(|bound| bound.id == cleanup.runtime)
-            .ok_or(Error::NotRunning)?;
-            let matches = crate::inspect::runtimes::with_runtime_stop(
-                &ctrl.target_view(),
-                &ctrl.process_view(inferior),
+            let bound = bound_runtime(ctrl, inferior, cleanup.runtime).ok_or(Error::NotRunning)?;
+            let matches = with_native_inspector(
+                ctrl,
+                inferior,
                 &bound,
                 pid,
-                |stop| {
-                    bound
-                        .model
-                        .native_inspector()
-                        .ok_or_else(|| {
-                            Arc::<str>::from("the runtime cannot read a native inspector message")
-                        })?
-                        .inspector_message_matches(
-                            stop,
-                            VirtualAddress::new(registers.arguments()[1]),
-                            &cleanup.message,
-                        )
+                "the runtime cannot read a native inspector message",
+                |stop, native| {
+                    native.inspector_message_matches(
+                        stop,
+                        VirtualAddress::new(registers.arguments()[1]),
+                        &cleanup.message,
+                    )
                 },
             )
             .map_err(Error::RuntimeAgent)?;
@@ -437,7 +430,7 @@ pub(in crate::control) fn apply_inspector_cleanup<P: LiveTraceOps>(ctrl: &mut Co
     }
 }
 fn progress_inspector_quiescence<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
-    super::quiescence::install_inspector_startup_hooks(ctrl)?;
+    install_inspector_startup_hooks(ctrl)?;
     let Some(cleanup) = ctrl
         .session
         .inferior()
@@ -450,7 +443,7 @@ fn progress_inspector_quiescence<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> R
     }
     let runtime = cleanup.runtime;
     let agent = cleanup.identity.as_ref().ok_or(Error::NotRunning)?.0;
-    if !super::quiescence::verify_inspector_startup(ctrl, runtime, agent)? {
+    if !verify_inspector_startup(ctrl, runtime, agent)? {
         return Ok(());
     }
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
@@ -461,26 +454,14 @@ fn progress_inspector_quiescence<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> R
         .get(&runtime)
         .ok_or(Error::NotRunning)?;
     let link = inspector.status.link().ok_or(Error::NotRunning)?;
+    let (_, message) = send_cleanup_probe(&link.connection)?;
     let cleanup = inferior
         .runtimes
         .inspectors
         .cleanup
         .as_mut()
         .ok_or(Error::NotRunning)?;
-    let mut nonce = [0; 16];
-    getrandom::fill(&mut nonce).map_err(|error| Error::RuntimeAgent(error.to_string().into()))?;
-    let params = serde_json::json!({"microscopeCleanup": nonce});
-    let id = send(
-        &link.connection,
-        &Session::main(),
-        "Runtime.getIsolateId",
-        params.clone(),
-    )
-    .map_err(|error| Error::RuntimeAgent(error.to_string().into()))?;
-    cleanup.message =
-        serde_json::json!({"id": id.number(), "method": "Runtime.getIsolateId", "params": params})
-            .to_string()
-            .into_bytes();
+    cleanup.message = message;
     cleanup.phase = Phase::Waiting;
     Ok(())
 }
@@ -498,30 +479,19 @@ fn redirect_inspector_cleanup<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Resu
     else {
         return Ok(());
     };
-    if !super::quiescence::inspector_startup_verified(ctrl, cleanup.runtime) {
+    if !inspector_startup_verified(ctrl, cleanup.runtime) {
         return Err(Error::RuntimeAgent(
             "Node's inspector startup postings changed before native close".into(),
         ));
     }
-    let bound =
-        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .into_iter()
-            .find(|bound| bound.id == cleanup.runtime)
-            .ok_or(Error::NotRunning)?;
-    let identity = crate::inspect::runtimes::with_runtime_stop(
-        &ctrl.target_view(),
-        &ctrl.process_view(inferior),
+    let bound = bound_runtime(ctrl, inferior, cleanup.runtime).ok_or(Error::NotRunning)?;
+    let identity = with_native_inspector(
+        ctrl,
+        inferior,
         &bound,
         pid,
-        |stop| {
-            bound
-                .model
-                .native_inspector()
-                .ok_or_else(|| {
-                    Arc::<str>::from("the runtime cannot identify its native inspector agent")
-                })?
-                .inspector_agent(stop)
-        },
+        "the runtime cannot identify its native inspector agent",
+        |stop, native| native.inspector_agent(stop),
     )
     .map_err(Error::RuntimeAgent)?;
     if identity != cleanup.identity {
@@ -586,29 +556,14 @@ pub(in crate::control) fn inspector_cleanup_barrier<P: LiveTraceOps>(
     };
     let problem = match &cleanup.phase {
         Phase::Done => {
-            let bound = crate::inspect::runtimes::runtimes(
-                &ctrl.target_view(),
-                &ctrl.process_view(inferior),
-            )
-            .into_iter()
-            .find(|bound| bound.id == cleanup.runtime)
-            .ok_or(Error::NotRunning)?;
-            match crate::inspect::runtimes::with_runtime_stop(
-                &ctrl.target_view(),
-                &ctrl.process_view(inferior),
+            let bound = bound_runtime(ctrl, inferior, cleanup.runtime).ok_or(Error::NotRunning)?;
+            match with_native_inspector(
+                ctrl,
+                inferior,
                 &bound,
                 inferior.memory_thread(),
-                |stop| {
-                    bound
-                        .model
-                        .native_inspector()
-                        .ok_or_else(|| {
-                            Arc::<str>::from(
-                                "the runtime cannot identify its native inspector agent",
-                            )
-                        })?
-                        .inspector_agent(stop)
-                },
+                "the runtime cannot identify its native inspector agent",
+                |stop, native| native.inspector_agent(stop),
             ) {
                 Ok(Some(identity))
                     if cleanup.stop.is_none() && Some(&identity) == cleanup.identity.as_ref() =>
@@ -672,12 +627,7 @@ pub(in crate::control) fn inspector_cleanup_timeout<P: LiveTraceOps>(
 }
 fn handle_cleanup_event(link: &super::Link, session: &Session, method: &str, params: &Value) {
     if method == inspector_protocol::PAUSED {
-        let _ = send(
-            &link.connection,
-            session,
-            inspector_protocol::RESUME,
-            serde_json::json!({}),
-        );
+        let _ = send_empty(&link.connection, session, inspector_protocol::RESUME);
     } else if method == inspector_protocol::WORKER_ATTACHED
         && let Some(id) = params.get("sessionId").and_then(Value::as_str)
     {
@@ -688,12 +638,7 @@ fn handle_cleanup_event(link: &super::Link, session: &Session, method: &str, par
             "Debugger.setSkipAllPauses",
             serde_json::json!({"skip": true}),
         );
-        let _ = send(
-            &link.connection,
-            &worker,
-            inspector_protocol::RELEASE,
-            serde_json::json!({}),
-        );
+        let _ = send_empty(&link.connection, &worker, inspector_protocol::RELEASE);
     }
 }
 
@@ -780,4 +725,315 @@ pub(super) fn inspector_cleanup_message<P: LiveTraceOps>(
         _ => {}
     }
     Ok(())
+}
+
+/// Proves `Node.js` inspector startup has quiesced via three native breakpoint checkpoints
+/// (`after_wait` when the watchdog wakes to post, `before_wait` when it parks again, and the
+/// outer `check` return) so teardown cannot race startup postings.
+#[derive(Debug)]
+pub(super) struct Startup {
+    sites: [VirtualAddress; 3],
+    posting: Option<Pid>,
+    posted: bool,
+    drain: Option<Drain>,
+}
+
+#[derive(Debug, Default)]
+struct Drain {
+    check: Option<Call>,
+    returned: bool,
+    verified: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Call {
+    pid: Pid,
+    return_stack: u64,
+    returns_to: VirtualAddress,
+}
+
+impl Call {
+    fn returned(self, pid: Pid, address: VirtualAddress, current_stack: u64) -> bool {
+        pid == self.pid && address == self.returns_to && current_stack == self.return_stack
+    }
+}
+
+impl Startup {
+    pub(super) fn sites(&self) -> Vec<VirtualAddress> {
+        let mut sites = self.sites[..2].to_vec();
+        if let Some(drain) = &self.drain {
+            sites.extend_from_slice(&self.sites[2..]);
+            sites.extend(drain.check.map(|call| call.returns_to));
+        }
+        sites
+    }
+
+    fn begin_drain(&mut self) {
+        self.drain = Some(Drain::default());
+    }
+
+    fn verified(&self) -> bool {
+        self.posted && self.drain.as_ref().is_some_and(|drain| drain.verified)
+    }
+
+    fn observe(&mut self, address: VirtualAddress, current_stack: u64, call: Call) -> bool {
+        let [before, after, check] = self.sites;
+        let pid = call.pid;
+        if address == after {
+            self.posting = Some(pid);
+            self.posted = false;
+            if let Some(drain) = self.drain.as_mut() {
+                *drain = Drain::default();
+            }
+            record!("{pid} begins inspector startup postings");
+            return false;
+        }
+        if address == before {
+            if self.posting == Some(pid) {
+                self.posted = true;
+                record!("{pid} completed inspector startup postings");
+            }
+            return false;
+        }
+        let Some(drain) = self.drain.as_mut() else {
+            return false;
+        };
+        if drain
+            .check
+            .is_some_and(|frame| frame.returned(pid, address, current_stack))
+        {
+            drain.check = None;
+            drain.returned = true;
+            record!("{pid} completed the outer check-phase native drain");
+            true
+        } else if address == check && self.posted && drain.check.is_none() && !drain.returned {
+            drain.check = Some(call);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) fn prepare_inspector_startup<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    bound: &crate::control::runtimes::BoundRuntime,
+) -> Result<()> {
+    let addresses = bound
+        .model
+        .native_inspector()
+        .and_then(crate::runtime_model::NativeInspectorRuntime::inspector_startup_hooks)
+        .ok_or_else(|| {
+            Error::RuntimeAgent("Node's inspector startup quiescence cannot be proven".into())
+        })?;
+    let sites = addresses
+        .map(|address| bound.module.virtual_address(address))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let sites: [VirtualAddress; 3] = sites
+        .try_into()
+        .map_err(|_| Error::internal("three inspector startup checkpoints"))?;
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    for &site in &sites[..2] {
+        ctrl.ptrace.install_breakpoint(
+            inferior.memory_thread(),
+            &mut inferior.traps.breakpoints,
+            site,
+            BreakpointOwner::InspectorHook,
+        )?;
+        inferior.runtimes.inspectors.startup_planted.insert(site);
+    }
+    inferior.runtimes.inspectors.startup.insert(
+        bound.id,
+        Startup {
+            sites,
+            posting: None,
+            posted: false,
+            drain: None,
+        },
+    );
+    Ok(())
+}
+
+fn install_inspector_startup_hooks<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    for address in inferior
+        .runtimes
+        .inspectors
+        .startup
+        .values()
+        .flat_map(Startup::sites)
+    {
+        ctrl.ptrace.install_breakpoint(
+            inferior.memory_thread(),
+            &mut inferior.traps.breakpoints,
+            address,
+            BreakpointOwner::InspectorHook,
+        )?;
+        inferior.runtimes.inspectors.startup_planted.insert(address);
+    }
+    Ok(())
+}
+
+pub(super) fn note_inspector_startup_hook<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    address: VirtualAddress,
+) -> Result<bool> {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return Ok(false);
+    };
+    let Some(runtime) = inferior
+        .runtimes
+        .inspectors
+        .startup
+        .iter()
+        .find_map(|(runtime, startup)| startup.sites().contains(&address).then_some(*runtime))
+    else {
+        return Ok(false);
+    };
+    if pid != inferior.main_thread
+        && inferior
+            .runtimes
+            .inspectors
+            .startup
+            .get(&runtime)
+            .is_some_and(|startup| address == startup.sites[2])
+    {
+        return Ok(true);
+    }
+    let registers = ctrl.ptrace.registers(pid)?;
+    let current_stack = registers.stack_pointer();
+    let pending = registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
+    let call = Call {
+        pid,
+        return_stack: pending.stack,
+        returns_to: pending.returns_to,
+    };
+    let startup = ctrl
+        .session
+        .inferior_mut()
+        .ok_or(Error::NotRunning)?
+        .runtimes
+        .inspectors
+        .startup
+        .get_mut(&runtime)
+        .ok_or(Error::NotRunning)?;
+    if startup.observe(address, current_stack, call) {
+        super::super::internal_stops::queue_internal_edit(ctrl, Edit::InspectorCleanup)?;
+    }
+    Ok(true)
+}
+
+fn inspector_startup_verified<P: LiveTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId) -> bool {
+    ctrl.session.inferior().is_some_and(|inferior| {
+        inferior
+            .runtimes
+            .inspectors
+            .startup
+            .get(&runtime)
+            .is_none_or(Startup::verified)
+    })
+}
+
+fn verify_inspector_startup<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    agent: VirtualAddress,
+) -> Result<bool> {
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let Some(startup) = inferior.runtimes.inspectors.startup.get(&runtime) else {
+        return Ok(true);
+    };
+    if !startup.posted || !startup.drain.as_ref().is_some_and(|drain| drain.returned) {
+        return Ok(false);
+    }
+    let bound = bound_runtime(ctrl, inferior, runtime).ok_or(Error::NotRunning)?;
+    let pending = with_native_inspector(
+        ctrl,
+        inferior,
+        &bound,
+        inferior.memory_thread(),
+        "the runtime cannot prove inspector startup quiescence",
+        |stop, native| native.inspector_startup_pending(stop, agent),
+    )
+    .map_err(Error::RuntimeAgent)?;
+    let drain = ctrl
+        .session
+        .inferior_mut()
+        .ok_or(Error::NotRunning)?
+        .runtimes
+        .inspectors
+        .startup
+        .get_mut(&runtime)
+        .and_then(|startup| startup.drain.as_mut())
+        .ok_or(Error::NotRunning)?;
+    drain.verified = !pending;
+    drain.returned = !pending;
+    if !pending {
+        record!("inspector startup async is clear after the outer interrupt drain");
+    }
+    Ok(!pending)
+}
+
+#[cfg(test)]
+mod quiescence_tests {
+    use super::*;
+
+    fn startup() -> Startup {
+        Startup {
+            sites: [1, 2, 3].map(VirtualAddress::new),
+            posting: None,
+            posted: false,
+            drain: Some(Drain::default()),
+        }
+    }
+
+    fn call(pid: i32, stack: u64) -> Call {
+        Call {
+            pid: Pid::new(u64::from(pid.unsigned_abs())),
+            return_stack: stack + 8,
+            returns_to: VirtualAddress::new(4),
+        }
+    }
+
+    #[test]
+    fn startup_needs_a_completed_posting_cycle_before_a_whole_outer_check() {
+        let mut startup = startup();
+        assert!(!startup.observe(VirtualAddress::new(1), 200, call(10, 200)));
+        assert!(
+            !startup.posted,
+            "the watchdog's initial wait is not completion"
+        );
+        assert!(!startup.observe(VirtualAddress::new(3), 100, call(11, 100)));
+        startup.observe(VirtualAddress::new(2), 200, call(10, 200));
+        startup.observe(VirtualAddress::new(1), 200, call(12, 200));
+        assert!(
+            !startup.posted,
+            "a different thread cannot complete the posting"
+        );
+        startup.observe(VirtualAddress::new(1), 200, call(10, 200));
+        assert!(startup.posted);
+        assert!(startup.observe(VirtualAddress::new(3), 100, call(11, 100)));
+        assert!(!startup.observe(VirtualAddress::new(3), 80, call(11, 80)));
+        assert!(!startup.observe(VirtualAddress::new(4), 88, call(11, 88)));
+        assert!(!startup.observe(VirtualAddress::new(4), 108, call(12, 108)));
+        assert!(!startup.drain.as_ref().unwrap().returned);
+        assert!(startup.observe(VirtualAddress::new(4), 108, call(11, 108)));
+        assert!(startup.drain.as_ref().unwrap().returned);
+        assert!(
+            !startup.verified(),
+            "the pending flag still needs an all-stop read"
+        );
+        startup.drain.as_mut().unwrap().verified = true;
+        assert!(startup.verified());
+        startup.observe(VirtualAddress::new(2), 200, call(10, 200));
+        assert!(
+            !startup.verified(),
+            "a new posting invalidates the drain proof"
+        );
+        startup.observe(VirtualAddress::new(1), 200, call(10, 200));
+        assert!(startup.posted);
+        assert!(!startup.verified());
+    }
 }
