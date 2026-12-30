@@ -186,8 +186,12 @@ pub(super) fn park_and_ptrace_detach(pid: i32, forward_sig: i32) {
     if !u32::try_from(pid).is_ok_and(sys::is_process_ptraced) {
         return;
     }
+    wait_stopped_and_ptrace_detach(pid, forward_sig, false);
+}
+
+fn wait_stopped_and_ptrace_detach(pid: i32, forward_sig: i32, already_signaled: bool) {
     let sigstop = Signal::MACOS_SIGSTOP.number();
-    if sys::kill_process(pid, sigstop).is_ok() {
+    if already_signaled || sys::kill_process(pid, sigstop).is_ok() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
         while std::time::Instant::now() < deadline {
             match sys::waitpid_stopped(pid) {
@@ -340,9 +344,9 @@ impl ProcessState {
         let pid_i32 = i32::try_from(self.pid).unwrap_or(0);
         let forward_sig = signal.map_or(0, Signal::number);
         let _ = self.task.release_preload();
-        self.sibling_guards.clear();
-        self.suspend = None;
         if let Some(exc_port) = self.exc_port.take() {
+            self.sibling_guards.clear();
+            self.suspend = None;
             self.exc_send_right = None;
             let saved = self.saved_exc_ports.take();
             detach_with_owned_exc_port(pid_i32, &self.task, saved.as_ref(), &exc_port, forward_sig);
@@ -350,19 +354,32 @@ impl ProcessState {
         }
 
         // 4. Otherwise a waiter thread owns `exc_port`. Restore exception ports
-        //    first, swallow/release any held Mach exceptions, then park in BSD
-        //    `SSTOP` via `waitpid` before `PT_DETACH`.
+        //    first, then queue `SIGSTOP` *before* releasing `suspend` and held
+        //    Mach exceptions so a thread stopped near exit enters BSD `SSTOP`
+        //    on its return-to-user AST instead of exiting under `P_LTRACED`
+        //    (where our `waitpid` would reap its status and XNU would reparent
+        //    the zombie to its real parent with exit code 0).
         if let Some(saved) = self.saved_exc_ports.take() {
             restore_exception_ports(&self.task, &saved);
         }
 
+        let ptraced = u32::try_from(pid_i32).is_ok_and(sys::is_process_ptraced);
+        let pre_signaled =
+            ptraced && sys::kill_process(pid_i32, Signal::MACOS_SIGSTOP.number()).is_ok();
+
+        self.sibling_guards.clear();
+        self.suspend = None;
         let held = std::mem::take(&mut self.held);
+        let mut had_bsd_signal = false;
         for (_, stop) in held {
+            had_bsd_signal |= stop.is_bsd_signal;
             let bsd = stop.is_bsd_signal.then_some((pid_i32, 0));
             let _ = stop.exc.reply(REPLY_HANDLED, None, bsd);
         }
 
-        park_and_ptrace_detach(pid_i32, forward_sig);
+        if ptraced {
+            wait_stopped_and_ptrace_detach(pid_i32, forward_sig, pre_signaled && !had_bsd_signal);
+        }
     }
 
     pub(super) fn refresh_threads_locked(&mut self) -> (Vec<ThreadId>, Vec<ThreadId>) {
