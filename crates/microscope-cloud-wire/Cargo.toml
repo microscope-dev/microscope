@@ -8,6 +8,11 @@ repository = "https://github.com/microscope-dev/microscope"
 readme = "../../README.md"
 publish = false
 
+[features]
+default = ["tls"]
+tls = ["dep:ureq"]
+test-alg = []
+
 [dependencies]
 anyhow.workspace = true
 aws-lc-rs.workspace = true
@@ -18,7 +23,7 @@ microscope-sanitize.workspace = true
 rustls.workspace = true
 serde = { workspace = true, features = ["rc"] }
 thiserror.workspace = true
-ureq.workspace = true
+ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

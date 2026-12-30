@@ -21,10 +21,12 @@ use aws_lc_rs::digest::{SHA256, digest};
 
 pub mod args;
 pub mod select;
+#[cfg(feature = "tls")]
 pub mod tls;
 pub mod wire;
 
 pub use args::{AgentArgs, AgentCommand};
+#[cfg(feature = "tls")]
 pub use tls::{tls_config, tls13_crypto_provider};
 pub use wire::{
     AgentKind, BootId, Cloud, ENROLL_KEY_LEN, EnrollKey, EnrollKeyError, EnrollRequest, ErrorBody,
