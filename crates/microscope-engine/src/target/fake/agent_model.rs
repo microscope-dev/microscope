@@ -84,7 +84,7 @@ struct Kernel {
 struct Run {
     harness: WatchHarness,
     kernel: Kernel,
-    calls: Vec<String>,
+    calls: Vec<Action>,
 }
 
 impl Run {
@@ -98,27 +98,25 @@ impl Run {
 
     fn take_calls(&mut self) {
         for call in self.harness.trace().take_actions() {
-            let mut words = call.split(' ');
-            let verb = words.next().unwrap_or_default();
-            let pid = words
-                .next()
-                .and_then(|pid| pid.parse().ok())
-                .map(|id: i32| Pid::new(u64::from(id.unsigned_abs())));
-            match (verb, pid) {
-                ("continue" | "continue_to_syscall", Some(pid)) => {
+            match call {
+                Action::Continue { pid, .. }
+                | Action::ContinueShutdown(pid)
+                | Action::ContinueToSyscall(pid) => {
                     self.kernel.running.insert(pid);
                 }
-                ("step", Some(pid)) => {
+                Action::Step(pid) => {
                     self.kernel.running.insert(pid);
                     self.kernel.stepping.insert(pid);
                 }
-                ("request_stop", Some(pid)) => {
+                Action::RequestStop(pid) => {
                     self.kernel.stop_requested.insert(pid);
                 }
-                ("interrupt", Some(pid)) => {
+                Action::Interrupt(pid) => {
                     self.kernel.interrupted.insert(pid);
                 }
-                ("read" | "write" | "write_word", _) => continue,
+                Action::ReadDebugReg { .. }
+                | Action::WriteDebugReg { .. }
+                | Action::WriteWord { .. } => continue,
                 _ => {}
             }
             self.calls.push(call);

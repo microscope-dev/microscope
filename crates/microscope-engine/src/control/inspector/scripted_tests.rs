@@ -435,7 +435,7 @@ impl Scripted {
     }
 
     fn actions(&self) -> Vec<String> {
-        self.harness.trace().take_actions()
+        self.harness.trace().take_action_strings()
     }
 
     pub(super) fn main(&self) -> crate::ThreadId {

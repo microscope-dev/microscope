@@ -296,7 +296,7 @@ impl Node {
         let actions = self
             .harness
             .trace()
-            .take_actions()
+            .take_action_strings()
             .into_iter()
             .filter(|action| !action.starts_with("read") && !action.starts_with("write"))
             .collect::<Vec<_>>();
