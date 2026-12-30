@@ -17,8 +17,8 @@ use crate::{LoadBias, ModuleId, ModuleImage, RuntimeId, VirtualAddress};
 use super::signals::SignalPolicies;
 use super::{
     BreakpointSite, MainProgram, RuntimeModule, WatchState, assignments, breakpoints, code_copies,
-    exceptions, holdings, indirect, inspector, interpreted_watches, language_exceptions, managed,
-    node_launch, python_launch, runtime_agents, runtimes, stack_watches,
+    exceptions, holdings, indirect, inspector, language_exceptions, managed, node_launch,
+    python_launch, runtime_agents, runtimes, watchpoints,
 };
 use crate::target::traits::ModuleMapping;
 
@@ -142,9 +142,16 @@ pub struct ProcessTraps {
     pub(crate) former_sites: BTreeMap<VirtualAddress, crate::arch::SavedTrap>,
     pub(crate) loader_site: Option<VirtualAddress>,
     pub(crate) watch: WatchState,
-    pub(super) stack_moves: stack_watches::StackMoves,
-    pub(super) interpreted_moves: interpreted_watches::InterpretedMoves,
+    pub(super) stack_moves: watchpoints::StackMoves,
+    pub(super) interpreted_moves: watchpoints::InterpretedMoves,
     pub(super) managed: managed::ManagedSites,
+}
+
+impl ProcessTraps {
+    pub(super) fn watch_set_aside(&self, record: &super::WatchRecord) -> bool {
+        self.stack_moves.sets_aside(record.task)
+            || self.interpreted_moves.sets_aside(&record.watchpoint.scope)
+    }
 }
 
 /// Session-persistent stepping configuration (`runtime`, `step_skips`).

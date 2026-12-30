@@ -135,8 +135,7 @@ pub fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()
     drop(phase);
     sync_loader_breakpoint(ctrl)?;
     super::language_exceptions::sync_runtime_hooks(ctrl)?;
-    super::stack_watches::sync_stack_movers(ctrl)?;
-    super::interpreted_watches::sync_interpreted_movers(ctrl)?;
+    super::watchpoints::sync_movers(ctrl)?;
     super::inspector::sync_inspector_hooks(ctrl)?;
     let has_pending_indirect = ctrl
         .session

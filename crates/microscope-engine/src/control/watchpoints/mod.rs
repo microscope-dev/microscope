@@ -1,3 +1,5 @@
+mod movable;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -17,25 +19,172 @@ use crate::runtime_model::InterpretedSlot;
 
 use crate::unwind::{CallerProvider, CallerResult, DEFAULT_MAX_FRAMES, FrameContext};
 use crate::{
-    AddressRange, Error, ImageAddress, InspectedValue, MemoryReadCompletion, Result, StackFrameId,
-    UnwindTermination, VariableValueSource, VirtualAddress,
+    AddressRange, Error, ImageAddress, InspectedValue, MemoryReadCompletion, Result, RuntimeId,
+    StackFrameId, UnwindTermination, VariableValueSource, VirtualAddress,
 };
 
 use super::debug_registers::{DebugRegisterPlan, SlotAccess};
 use super::frames::{StackRoot, frame_lookup_address};
 use super::memory::read_logical_memory;
+use super::runtimes::BoundRuntime;
 use super::{
     Controller, Inferior, NativeThreadState, TargetError, WatchRecord, backend_error, debug_pid,
     debug_thread_id, validate_image_current,
 };
 use crate::target::traits::{ControlOps, LiveTraceOps, TargetRead, is_vanished_tracee};
 
+pub(super) use movable::{
+    InterpretedMoves, StackMoves, TaskWatch, follow_interpreted, follow_stacks, note_movable_watch,
+    sync_movers,
+};
+
 type Observation = (Option<Arc<[u8]>>, Option<Arc<str>>);
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one target resolved, planned, and recorded"
-)]
+pub(super) fn bound_runtime<P: TargetRead>(
+    ctrl: &Controller<P>,
+    inferior: &Inferior,
+    runtime: RuntimeId,
+) -> Option<BoundRuntime> {
+    crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+        .into_iter()
+        .find(|bound| bound.id == runtime)
+}
+
+pub(super) fn coverage_from_chunks(
+    chunks: &[debug_registers::Chunk],
+) -> Arc<[AddressRange<VirtualAddress>]> {
+    chunks
+        .iter()
+        .map(|chunk| AddressRange {
+            start: VirtualAddress::new(chunk.address),
+            end: VirtualAddress::new(chunk.end()),
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+pub(super) fn plan_watchpoint_rearm(
+    plan: &DebugRegisterPlan,
+    id: WatchpointId,
+    address: VirtualAddress,
+    byte_size: u64,
+    access: WatchAccess,
+    enabled: bool,
+) -> Option<(Option<DebugRegisterPlan>, Vec<debug_registers::Chunk>)> {
+    let chunks = debug_registers::split_range(address.get(), byte_size).ok()?;
+    if !enabled {
+        return Some((None, chunks));
+    }
+    let next = plan
+        .with_watchpoint(id, &chunks, slot_access(access))
+        .ok()?;
+    Some((Some(next), chunks))
+}
+
+pub(super) fn apply_relocation(
+    record: &mut WatchRecord,
+    address: VirtualAddress,
+    chunks: &[debug_registers::Chunk],
+    code: Option<VirtualAddress>,
+) -> bool {
+    let moved = address != record.watchpoint.address;
+    record.watchpoint.address = address;
+    record.watchpoint.coverage = coverage_from_chunks(chunks);
+    if let Some(code) = code {
+        record.code = Some(code);
+    }
+    moved
+}
+
+pub(super) fn invalidate_matching<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    reason: WatchpointInvalidation,
+    predicate: impl Fn(WatchpointId, &WatchRecord) -> bool,
+) -> Result<()> {
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let invalidated = inferior
+        .traps
+        .watch
+        .watchpoints
+        .iter()
+        .filter(|(id, record)| predicate(**id, record))
+        .map(|(_, record)| InvalidatedWatchpoint {
+            watchpoint: record.watchpoint.clone(),
+            reason,
+        })
+        .collect::<Vec<_>>();
+    remove_invalidated_watchpoints(ctrl, invalidated)
+}
+
+pub(super) fn invalidate_entries<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    entries: &[(WatchpointId, WatchpointInvalidation)],
+) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let invalidated = entries
+        .iter()
+        .filter_map(|(id, reason)| {
+            inferior
+                .traps
+                .watch
+                .watchpoints
+                .get(id)
+                .map(|record| InvalidatedWatchpoint {
+                    watchpoint: record.watchpoint.clone(),
+                    reason: *reason,
+                })
+        })
+        .collect::<Vec<_>>();
+    remove_invalidated_watchpoints(ctrl, invalidated)
+}
+
+pub(super) fn refresh_baselines_for<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    ids: impl IntoIterator<Item = WatchpointId>,
+) -> Result<()> {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return Ok(());
+    };
+    let observed = ids
+        .into_iter()
+        .filter_map(|id| {
+            inferior
+                .traps
+                .watch
+                .watchpoints
+                .get(&id)
+                .map(|record| (id, record))
+        })
+        .map(|(id, record)| observe_record(ctrl, record).map(|observed| (id, observed)))
+        .collect::<Result<Vec<_>>>()?;
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    for (id, (bytes, value)) in observed {
+        if let Some(record) = inferior.traps.watch.watchpoints.get_mut(&id) {
+            record.observed = bytes;
+            record.value = value;
+        }
+    }
+    Ok(())
+}
+
+fn split_watch_range(
+    inferior: &Inferior,
+    address: VirtualAddress,
+    byte_size: u64,
+) -> Result<Vec<debug_registers::Chunk>> {
+    debug_registers::split_range(address.get(), byte_size).map_err(|error| {
+        watch_range_error(
+            address,
+            byte_size,
+            error,
+            inferior.traps.watch.plan.free_slots(),
+        )
+    })
+}
+
 pub fn add_watchpoint<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     spec: WatchpointSpec,
@@ -83,7 +232,7 @@ pub fn add_watchpoint<P: LiveTraceOps>(
         ),
     };
 
-    let task = super::stack_watches::task_watch(ctrl, inferior, &scope, address)?;
+    let task = movable::task_watch(ctrl, inferior, &scope, address)?;
     if inferior.traps.interpreted_moves.sets_aside(&scope) {
         return Err(Error::WatchTargetUnsupported(
             "the runtime is collecting on the frame's thread, which moves its objects; \
@@ -91,14 +240,7 @@ pub fn add_watchpoint<P: LiveTraceOps>(
                 .into(),
         ));
     }
-    let chunks = debug_registers::split_range(address.get(), byte_size).map_err(|error| {
-        watch_range_error(
-            address,
-            byte_size,
-            error,
-            inferior.traps.watch.plan.free_slots(),
-        )
-    })?;
+    let chunks = split_watch_range(inferior, address, byte_size)?;
     let id = WatchpointId::new(ctrl.traps.next_watchpoint_id);
     let next_id = ctrl
         .traps
@@ -123,14 +265,7 @@ pub fn add_watchpoint<P: LiveTraceOps>(
         byte_size,
         type_info,
         scope,
-        coverage: chunks
-            .iter()
-            .map(|chunk| AddressRange {
-                start: VirtualAddress::new(chunk.address),
-                end: VirtualAddress::new(chunk.end()),
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        coverage: coverage_from_chunks(&chunks),
         hit_condition: options.hit_condition,
         condition: options.condition,
         hit_count: 0,
@@ -157,9 +292,7 @@ pub fn add_watchpoint<P: LiveTraceOps>(
     ctrl.traps.next_watchpoint_id = next_id;
     publish_watchpoints_changed(ctrl);
 
-    if let Err(error) = super::stack_watches::sync_stack_movers(ctrl)
-        .and_then(|()| super::interpreted_watches::sync_interpreted_movers(ctrl))
-    {
+    if let Err(error) = sync_movers(ctrl) {
         let _ = remove_watchpoint(ctrl, id);
         return Err(error);
     }
@@ -307,21 +440,8 @@ pub fn set_watchpoint_enabled<P: LiveTraceOps>(
     let watchpoint = &record.watchpoint;
     let (plan, observed) = if enabled {
         let slot_access = slot_access(watchpoint.access);
-        let chunks = debug_registers::split_range(watchpoint.address.get(), watchpoint.byte_size)
-            .map_err(|error| {
-            watch_range_error(
-                watchpoint.address,
-                watchpoint.byte_size,
-                error,
-                inferior.traps.watch.plan.free_slots(),
-            )
-        })?;
-        let plan = if inferior.traps.stack_moves.sets_aside(record.task)
-            || inferior
-                .traps
-                .interpreted_moves
-                .sets_aside(&record.watchpoint.scope)
-        {
+        let chunks = split_watch_range(inferior, watchpoint.address, watchpoint.byte_size)?;
+        let plan = if inferior.traps.watch_set_aside(record) {
             None
         } else {
             Some(planned_with(
@@ -374,8 +494,7 @@ pub fn remove_watchpoint<P: LiveTraceOps>(
         .and_then(|inferior| inferior.traps.watch.watchpoints.remove(&id))
         .ok_or_else(|| Error::internal("removed watchpoint was recorded"))?;
     publish_watchpoints_changed(ctrl);
-    super::stack_watches::sync_stack_movers(ctrl)?;
-    super::interpreted_watches::sync_interpreted_movers(ctrl)?;
+    sync_movers(ctrl)?;
     Ok(record.watchpoint)
 }
 pub fn remove_all_watchpoints<P: LiveTraceOps>(
@@ -400,8 +519,7 @@ pub fn remove_all_watchpoints<P: LiveTraceOps>(
             .watchpoints,
     );
     publish_watchpoints_changed(ctrl);
-    super::stack_watches::sync_stack_movers(ctrl)?;
-    super::interpreted_watches::sync_interpreted_movers(ctrl)?;
+    sync_movers(ctrl)?;
 
     Ok(removed
         .into_values()
@@ -552,31 +670,18 @@ pub fn disarm_for_detach<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()
     first_error.map_or(Ok(()), Err)
 }
 pub fn refresh_watch_baselines<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
-    let Some(inferior) = ctrl.session.inferior() else {
-        return Ok(());
-    };
-
-    let observed = inferior
-        .traps
-        .watch
-        .watchpoints
-        .iter()
-        .map(|(&id, record)| observe_record(ctrl, record).map(|observed| (id, observed)))
-        .collect::<Result<Vec<_>>>()?;
-    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
-
-    for (id, (bytes, value)) in observed {
-        let record = inferior
+    let Some(ids) = ctrl.session.inferior().map(|inferior| {
+        inferior
             .traps
             .watch
             .watchpoints
-            .get_mut(&id)
-            .ok_or_else(|| Error::internal("watchpoint exists"))?;
-        record.observed = bytes;
-        record.value = value;
-    }
-
-    Ok(())
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+    }) else {
+        return Ok(());
+    };
+    refresh_baselines_for(ctrl, ids)
 }
 pub fn evaluate_watchpoints<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior() else {
@@ -718,8 +823,7 @@ pub fn remove_invalidated_watchpoints<P: LiveTraceOps>(
         invalidated: invalidated.into(),
     });
     publish_watchpoints_changed(ctrl);
-    super::stack_watches::sync_stack_movers(ctrl)?;
-    super::interpreted_watches::sync_interpreted_movers(ctrl)
+    sync_movers(ctrl)
 }
 pub fn discard_watchpoints<P: LiveTraceOps>(ctrl: &mut Controller<P>) {
     let Some(inferior) = ctrl.session.inferior_mut() else {
@@ -759,11 +863,7 @@ pub(super) fn observe<P: TargetRead>(
         return Ok((bytes, None));
     };
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
-    let Some(bound) =
-        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .into_iter()
-            .find(|bound| bound.id == *runtime)
-    else {
+    let Some(bound) = bound_runtime(ctrl, inferior, *runtime) else {
         return Ok((bytes, None));
     };
     let Some(word) = bytes
@@ -915,14 +1015,7 @@ fn watch_invalidation<P: TargetRead>(
                 .frame
                 .as_ref()
                 .ok_or_else(|| Error::internal("frame-scoped watchpoints carry scope evidence"))?;
-            super::stack_watches::task_watch_invalidation(
-                ctrl,
-                inferior,
-                record,
-                *task,
-                *activation,
-                evidence,
-            )?
+            movable::task_watch_invalidation(ctrl, inferior, record, *task, *activation, evidence)?
         }
         WatchScope::Interpreted { thread, .. } => {
             if debug_pid(*thread).is_ok_and(|pid| inferior.threads.contains_key(&pid)) {
@@ -965,11 +1058,7 @@ pub fn interpreted_watch_live<P: TargetRead>(
     let Ok(pid) = debug_pid(thread) else {
         return Ok(Some(false));
     };
-    let Some(bound) =
-        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-    else {
+    let Some(bound) = bound_runtime(ctrl, inferior, runtime) else {
         return Ok(Some(false));
     };
     let reader = if inferior.threads.contains_key(&pid) {
@@ -977,9 +1066,7 @@ pub fn interpreted_watch_live<P: TargetRead>(
     } else {
         inferior.memory_thread()
     };
-    if reader == pid
-        && super::interpreted_watches::stack_frame_left(ctrl, inferior, &bound, (pid, hit), frame)?
-    {
+    if reader == pid && movable::stack_frame_left(ctrl, inferior, &bound, (pid, hit), frame)? {
         return Ok(Some(false));
     }
 

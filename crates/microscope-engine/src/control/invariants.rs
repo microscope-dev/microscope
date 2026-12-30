@@ -453,11 +453,7 @@ impl Inferior {
                 .iter()
                 .flatten()
                 .any(|slot| slot.owners.contains(&id));
-            let set_aside = self.traps.stack_moves.sets_aside(record.task)
-                || self
-                    .traps
-                    .interpreted_moves
-                    .sets_aside(&record.watchpoint.scope);
+            let set_aside = self.traps.watch_set_aside(record);
             debug_assert_eq!(
                 planned,
                 record.watchpoint.enabled && !set_aside,

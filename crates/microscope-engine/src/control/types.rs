@@ -25,8 +25,8 @@ use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
 use super::{
-    SESSION_ACTIVE, awaits, backend_error, catchpoints, loops, new_task, returns, stack_watches,
-    sub_engines,
+    SESSION_ACTIVE, awaits, backend_error, catchpoints, loops, new_task, returns, sub_engines,
+    watchpoints,
 };
 
 /// Process-wide lease ensuring only one tracer thread runs `waitpid(-1)` at a time,
@@ -182,7 +182,7 @@ pub struct WatchRecord {
     pub(crate) value: Option<Arc<str>>,
     pub(crate) code: Option<VirtualAddress>,
 
-    pub(super) task: Option<stack_watches::TaskWatch>,
+    pub(super) task: Option<watchpoints::TaskWatch>,
 }
 
 pub use crate::target::events::{PendingSignal, SignalMetadata};

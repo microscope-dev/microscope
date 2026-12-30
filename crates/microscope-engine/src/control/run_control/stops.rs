@@ -315,8 +315,7 @@ fn note_internal_sites<P: LiveTraceOps>(
         super::super::libraries::queue_module_refresh(ctrl)?;
     }
 
-    super::super::stack_watches::note_stack_move(ctrl, pid, address)?;
-    super::super::interpreted_watches::note_interpreted_move(ctrl, pid, address)?;
+    super::super::watchpoints::note_movable_watch(ctrl, pid, address)?;
     super::super::indirect::note_resolver(ctrl, pid, address)?;
     super::super::inspector::note_inspector_hook(ctrl, pid, address)
 }

@@ -130,8 +130,8 @@ pub(super) fn apply_edit<P: LiveTraceOps>(ctrl: &mut Controller<P>, edit: Edit) 
         Edit::RefreshModules => {
             let _ = super::libraries::refresh_libraries(ctrl);
         }
-        Edit::FollowStacks => super::stack_watches::follow_stacks(ctrl),
-        Edit::FollowInterpreted => super::interpreted_watches::follow_interpreted(ctrl),
+        Edit::FollowStacks => super::watchpoints::follow_stacks(ctrl),
+        Edit::FollowInterpreted => super::watchpoints::follow_interpreted(ctrl),
         Edit::AgentReport {
             runtime,
             generation,

@@ -214,8 +214,7 @@ pub fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: Pid) ->
     let had_arming_reasons = !inferior.traps.managed.unarmed.is_empty();
     inferior.traps.managed = super::super::managed::ManagedSites::default();
     inferior.traps.stack_moves.clear();
-    inferior.traps.interpreted_moves =
-        super::super::interpreted_watches::InterpretedMoves::default();
+    inferior.traps.interpreted_moves.clear();
     inferior.steps.indirect = super::super::indirect::IndirectFunctions::default();
     inferior.runtimes.inspectors = super::super::inspector::Inspectors::default();
 
