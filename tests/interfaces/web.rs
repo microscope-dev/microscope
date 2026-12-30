@@ -1429,3 +1429,105 @@ fn web_without_args_and_profile_without_args_open_latest_local_run() {
     assert!(web_run.control.contains("/app/dashboards/local?token="));
     assert!(web_run.stop().success());
 }
+
+fn assert_go_slice_draw(scratch: &Path) {
+    let go_views = scratch.join("go-views");
+    std::fs::create_dir_all(&go_views).expect("create go views dir");
+    std::fs::write(
+        go_views.join("hours.views"),
+        "\
+microscope-views 1
+extend go **::Hours {
+    visualize \"bar-chart\" {
+        morning = self[0..6]
+        evening = self[20:]
+        mid = self[2..5]
+        empty = self[0..0]
+    }
+    visualize \"line-plot\" {
+        over = self[0..30]
+    }
+}
+",
+    )
+    .expect("write hours.views");
+    let web = Web::start_debug(&[
+        "--views-dir",
+        go_views.to_str().unwrap(),
+        &fixture("charts"),
+    ]);
+    let mut page = web.control();
+    let bp = page.ok(
+        "setBreakpoints",
+        json!({
+            "source": {"path": "main.go"},
+            "breakpoints": [{"line": 38}],
+        }),
+    );
+    assert_eq!(bp["breakpoints"][0]["verified"], true, "go bp: {bp}");
+    page.ok("configurationDone", json!({}));
+    let (_, frame) = page.top_frame();
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "hours", "renderer": "bar-chart"}),
+    );
+    let reply = page.answer(draw);
+    assert_eq!(reply["body"]["problem"], Value::Null, "{reply}");
+    let inputs = reply["body"]["inputs"].as_array().expect("go inputs");
+    assert_eq!(
+        (&inputs[0]["name"], &inputs[0]["path"]),
+        (&json!("morning"), &json!(""))
+    );
+    assert_eq!(
+        (
+            &inputs[1]["name"],
+            &inputs[1]["path"],
+            &inputs[1]["pathOffset"]
+        ),
+        (&json!("evening"), &json!(""), &json!(20))
+    );
+    assert_eq!(
+        (
+            &inputs[2]["name"],
+            &inputs[2]["path"],
+            &inputs[2]["pathOffset"]
+        ),
+        (&json!("mid"), &json!(""), &json!(2))
+    );
+    let raw = page.binaries.remove(&draw).expect("go binary frame");
+    let microscope_cli::dap::draw::HostValue::Record(values) =
+        microscope_cli::dap::draw::decode_value(&raw).expect("decode go inputs")
+    else {
+        panic!("expected record");
+    };
+    let count_of = |v: &microscope_cli::dap::draw::HostValue| match v {
+        microscope_cli::dap::draw::HostValue::Array { kind, bytes } => {
+            bytes.len() / kind.element_size()
+        }
+        other => panic!("expected array, got {other:?}"),
+    };
+    assert_eq!(count_of(&values[0].1), 6);
+    assert_eq!(count_of(&values[1].1), 4);
+    assert_eq!(count_of(&values[2].1), 3);
+    assert_eq!(count_of(&values[3].1), 0);
+
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "hours", "renderer": "line-plot"}),
+    );
+    let problem = page.answer(draw)["body"]["problem"]
+        .as_str()
+        .expect("go over problem")
+        .to_owned();
+    assert!(
+        problem.contains("30") && problem.contains("24"),
+        "{problem}"
+    );
+    assert!(web.stop().success());
+}
+
+#[test]
+fn visualize_rules_slice_arrays_in_go() {
+    let scratch = ScratchDir::new("visualize-slices");
+    assert_go_slice_draw(scratch.path());
+}

@@ -82,6 +82,10 @@ async fn step_in_targets_and_step_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "batched cross-platform DAP execution test"
+)]
 async fn instruction_steps_pause_and_fatal_exception_info() {
     // 1. Instruction-granularity stepping on cross-platform `basic`.
     let mut dap = InProcessDap::start("instruction step");

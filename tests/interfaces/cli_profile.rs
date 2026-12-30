@@ -1,4 +1,5 @@
-use std::process::{Command, Stdio};
+use std::fs;
+use std::process::{Command, Output, Stdio};
 
 use crate::cli::{assert_in_order, assert_success, fixture, microscope, microscope_command};
 use crate::support;
@@ -503,4 +504,168 @@ fn record_repeat_reports_early_stop_on_nonzero_exit() {
     );
     microscope::profiler::Profile::read(&profile_path)
         .expect("profile should still be written after early stop");
+}
+
+fn record_main(mut command: Command, name: &str) -> Output {
+    let scratch = support::ScratchDir::new("cli-pie");
+    let profile = scratch.path().join(name);
+    let recorded = command
+        .args(["record", "--function", "main", "--period", "1", "-o"])
+        .arg(&profile)
+        .arg("--")
+        .arg(fixture(&format!("build/test-programs/{name}")))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record");
+    if recorded.status.success() {
+        let profile = microscope::profiler::Profile::read(&profile)
+            .expect("read the profile")
+            .profile;
+        for stack in support::profile::accounted(&profile, 1) {
+            assert_eq!(
+                stack.functions.first().map(String::as_str),
+                Some("main"),
+                "{name}: {stack:?}"
+            );
+        }
+    }
+    recorded
+}
+
+/// mappings, and maps a static one aligned to more than a page twice.
+#[test]
+fn record_counts_calls_wherever_a_pie_is_loaded() {
+    for name in [
+        "basic-64k",
+        "tls-modules-musl-clang-static-pie",
+        "tls-modules-musl-clang-static-pie-64k",
+    ] {
+        let recorded = record_main(microscope_command(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+}
+
+#[test]
+fn record_counts_calls_without_ptrace_except_in_a_static_pie() {
+    let without_ptrace = || {
+        let mut command = Command::new(fixture("build/test-programs/refuse-ptrace"));
+        command
+            .arg(support::microscope_bin())
+            .env("MICROSCOPE_CONFIG", "");
+        command
+    };
+    for name in ["basic", "basic-64k"] {
+        let recorded = record_main(without_ptrace(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+
+    let refused = record_main(without_ptrace(), "tls-modules-musl-clang-static-pie");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{message}");
+    assert!(
+        message.contains("ptrace") && message.contains("--attach"),
+        "{message}"
+    );
+}
+
+#[test]
+fn record_repeat_honors_debug_dir_when_symbolizing_merged_runs() {
+    let scratch = support::ScratchDir::new("cli-record-repeat-debug-dir");
+    let scratch_dir = scratch
+        .path()
+        .canonicalize()
+        .expect("canonicalize scratch dir");
+    let program = scratch_dir.join("module-frames");
+    let library = scratch_dir.join("libmodule-frames.so");
+    let debug_dir = scratch_dir.join("extra-debug");
+    let mirrored = debug_dir.join(scratch_dir.strip_prefix("/").unwrap_or(&scratch_dir));
+    fs::create_dir_all(&mirrored).expect("create mirrored debug dir");
+    fs::copy(fixture("build/test-programs/split/module-frames"), &program)
+        .expect("copy module-frames");
+    fs::copy(
+        fixture("build/test-programs/split/libmodule-frames.so"),
+        &library,
+    )
+    .expect("copy stripped libmodule-frames.so");
+    fs::copy(
+        fixture("build/test-programs/split/.debug/libmodule-frames.so.debug"),
+        mirrored.join("libmodule-frames.so.debug"),
+    )
+    .expect("copy separate debug file");
+
+    let profile_without = scratch.path().join("without-debug-dir.usprof");
+    let without = microscope_command()
+        .args([
+            "record",
+            "--syscalls",
+            "off",
+            "--repeat",
+            "2",
+            "--function",
+            "module_callback",
+            "--period",
+            "1",
+            "--env",
+            &format!("LD_LIBRARY_PATH={}", scratch_dir.display()),
+            "-o",
+        ])
+        .arg(&profile_without)
+        .arg("--")
+        .arg(&program)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run record --repeat without --debug-dir");
+    assert!(
+        !without.status.success(),
+        "module-frames aborts at end: {without:?}"
+    );
+    let report_without = assert_success(microscope(&[
+        "profile",
+        "--lines",
+        &profile_without.to_string_lossy(),
+    ]));
+    assert!(
+        !report_without.contains("library.c"),
+        "without --debug-dir, stripped library should lack source lines:\n{report_without}"
+    );
+
+    let profile_with = scratch.path().join("with-debug-dir.usprof");
+    let with = microscope_command()
+        .args([
+            "record",
+            "--syscalls",
+            "off",
+            "--repeat",
+            "2",
+            "--function",
+            "module_callback",
+            "--period",
+            "1",
+            "--debug-dir",
+        ])
+        .arg(&debug_dir)
+        .args([
+            "--env",
+            &format!("LD_LIBRARY_PATH={}", scratch_dir.display()),
+            "-o",
+        ])
+        .arg(&profile_with)
+        .arg("--")
+        .arg(&program)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run record --repeat with --debug-dir");
+    assert!(
+        !with.status.success(),
+        "module-frames aborts at end: {with:?}"
+    );
+    let report_with = assert_success(microscope(&[
+        "profile",
+        "--lines",
+        &profile_with.to_string_lossy(),
+    ]));
+    assert!(
+        report_with.contains("library.c"),
+        "with --debug-dir, merged repeat profile should resolve library.c lines:\n{report_with}"
+    );
 }

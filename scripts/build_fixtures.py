@@ -1212,6 +1212,7 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "syscall-load.c", "syscall-load", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
         ("gcc", "syscall-exceptions.c", "syscall-exceptions", ("-O1", "-g", "-fno-omit-frame-pointer")),
         ("gcc", "profile-calls.c", "profile-calls", ("-O2", "-g", "-fno-omit-frame-pointer")),
+        ("gcc", "refuse-ptrace.c", "refuse-ptrace", ("-O2", "-g")),
         ("gcc", "profile-kernel.c", "profile-kernel", ("-O2", "-g", "-fno-omit-frame-pointer")),
         ("gcc", "profile-inline.c", "profile-inline", ("-O2", "-g", "-fno-omit-frame-pointer")),
         ("clang", "profile-inline.c", "profile-inline-clang-split", ("-O2", "-g", "-gsplit-dwarf", "-fdebug-compilation-dir=.", "-fno-omit-frame-pointer")),
