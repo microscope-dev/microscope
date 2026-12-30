@@ -302,7 +302,8 @@ struct AttachTarget {
 
 impl AttachTarget {
     fn spawn() -> Self {
-        let process = support::ExternalProcess::spawn(&Scenario::fixture("watch-attach"));
+        let process =
+            support::ExternalProcess::spawn_args(&Scenario::fixture("c-traps"), &["watch-attach"]);
         let watched = process
             .ready_line()
             .strip_prefix("READY 0x")
@@ -312,7 +313,8 @@ impl AttachTarget {
     }
 
     fn orphan_watchpoint(&self) {
-        let status = std::process::Command::new(Scenario::fixture("watch-orphaner"))
+        let status = std::process::Command::new(Scenario::fixture("c-traps"))
+            .arg("watch-orphaner")
             .arg(self.process.process_id().get().to_string())
             .arg(format!("{:x}", self.watched))
             .status()

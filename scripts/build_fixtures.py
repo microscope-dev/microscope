@@ -1200,7 +1200,7 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         wave_a.append(task(build_c, comp, C_DIR / "watch-locals.c", OUT / f"watch-locals-{comp}-o0", *D5_O0_FP_PT))
         wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o0", *D5_O0_FP))
         wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o2", "-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-    for name in ("hit-count-threads", "hit-count-spin", "hit-count-signals", "trap-jump", "watch-threads", "watch-steady", "watch-attach", "variables-threads"):
+    for name in ("hit-count-threads", "c-traps", "watch-threads", "watch-steady"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *D5_O0_FP_PT))
     for comp, src, name, fl in [
         ("gcc", "basic.c", "basic-relocated", (*O0_PIE, f"-ffile-prefix-map={ROOT}=/nonexistent/microscope")),
@@ -1305,7 +1305,6 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "watch-steady.c", "watch-steady-spin", (*D5_O0_FP_PT, "-DSPIN")),
         ("gcc", "watch-slot-thief.c", "watch-slot-thief-main", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=3")),
         ("gcc", "watch-slot-thief.c", "watch-slot-thief-worker", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=4", "-DSTOLEN_BY_WORKER")),
-        ("gcc", "watch-orphaner.c", "watch-orphaner", ("-O0", "-g")),
         ("gcc", "vdso.c", "vdso-gcc-o0", D5_O0_FP),
         ("gcc", "vdso.c", "vdso-gcc-o2", D5_O2_NOFP),
         ("clang", "vdso.c", "vdso-clang-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),

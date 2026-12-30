@@ -560,7 +560,7 @@ async fn concurrent_hits_are_each_counted_exactly_once() {
 
 #[tokio::test]
 async fn signals_during_internal_stops_are_reported_and_no_hit_is_lost() {
-    let mut scenario = Scenario::launch("hit-count-signals");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-signals");
     let contended = add(&scenario, "contended", "==1000000000").await;
     let finished = scenario.bp("finished").await;
 
@@ -594,7 +594,7 @@ async fn signals_during_internal_stops_are_reported_and_no_hit_is_lost() {
 
 #[tokio::test]
 async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
-    let mut scenario = Scenario::launch("hit-count-spin");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-spin");
     let spun = add(&scenario, "spun", "==1000000000").await;
 
     let running = scenario.start_running().await;
@@ -647,7 +647,7 @@ async fn continue_from(
 
 #[tokio::test]
 async fn repeated_pauses_among_skipped_hits_each_end_their_execution_in_one_stop() {
-    let mut scenario = Scenario::launch("hit-count-spin");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-spin");
     let spun = add(&scenario, "spun", "==1000000000").await;
     let handle = scenario.handle().clone();
     let mut events = handle.subscribe();
@@ -751,7 +751,10 @@ async fn repeated_pauses_among_skipped_hits_each_end_their_execution_in_one_stop
 
 #[tokio::test]
 async fn attached_processes_skip_hits_and_detach_mid_run_unharmed() {
-    let child = support::ExternalProcess::spawn_running(&Scenario::fixture("hit-count-spin"));
+    let child = support::ExternalProcess::spawn_running_args(
+        &Scenario::fixture("c-traps"),
+        &["hit-count-spin"],
+    );
     let tasks = format!("/proc/{}/task", child.process_id());
     support::wait_until("the fixture started its workers", || {
         std::fs::read_dir(&tasks).is_ok_and(|entries| entries.count() == 4)

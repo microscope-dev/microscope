@@ -505,8 +505,13 @@ async fn a_line_breakpoint_inside_an_inline_body_presents_the_inline_frame() {
 
 #[tokio::test]
 async fn variable_inspection_uses_the_selected_threads_stack() {
-    let mut scenario = Scenario::launch("variables-threads");
-    scenario.run_to_line("variables-threads.c", 23).await;
+    let mut scenario = Scenario::launch_mode("c-traps", "variables-threads");
+    scenario
+        .run_to_line(
+            "c-traps.c",
+            support::source_line("tests/fixtures/c/c-traps.c", "variables-threads: return"),
+        )
+        .await;
 
     let threads = scenario.snapshot().await.threads.clone();
     let mut values = BTreeSet::new();

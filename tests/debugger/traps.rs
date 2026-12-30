@@ -3,14 +3,14 @@ use microscope::{BreakpointHit, ExceptionDisposition, SignalPolicy, ThreadId};
 
 fn line(marker: &str) -> u64 {
     support::source_line(
-        "tests/fixtures/c/trap-jump.c",
+        "tests/fixtures/c/c-traps.c",
         &format!("trap-jump: {marker}"),
     )
 }
 
 fn source(marker: &str) -> BreakpointSpec {
     BreakpointSpec::Source {
-        path: "trap-jump.c".into(),
+        path: "c-traps.c".into(),
         line: microscope::LineNumber::new(line(marker)).expect("a line"),
     }
 }
@@ -23,7 +23,7 @@ fn hits(reason: &StopReason) -> Vec<BreakpointHit> {
 }
 
 async fn stopped_at_hit() -> (Scenario, ProcessId, ThreadId, microscope::Breakpoint) {
-    let mut scenario = Scenario::launch("trap-jump");
+    let mut scenario = Scenario::launch_mode("c-traps", "trap-jump");
     let breakpoint = scenario.add_breakpoint_spec(source("hit")).await;
     assert_eq!(hits(&scenario.run_to_stop().await).len(), 1);
     let InferiorState::Stopped {
