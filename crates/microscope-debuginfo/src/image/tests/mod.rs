@@ -35,6 +35,11 @@ fn reopen(bytes: &[u8]) -> Result<Image, ImageError> {
     Image::from_bytes(AlignedBytes::copy_of(bytes).unwrap(), Limits::default())
 }
 
+fn sample_image() -> Image {
+    let (tables, files) = sample();
+    reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap()
+}
+
 #[test]
 #[expect(clippy::too_many_lines, reason = "one check for each table")]
 fn the_schema_is_the_records_layout() {
@@ -273,8 +278,7 @@ fn an_image_reads_back_what_was_built() {
 
 #[test]
 fn symbols_read_back_with_their_preferences() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = SymbolView::new(&image);
     let infos = view.all().map(symbols::Symbol::info).collect::<Vec<_>>();
     assert_eq!(infos, sample_symbols());
@@ -307,8 +311,7 @@ fn symbols_read_back_with_their_preferences() {
 
 #[test]
 fn functions_read_back_with_their_indexes() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = FunctionView::new(&image);
     let functions = view
         .functions()
@@ -742,8 +745,7 @@ fn validation_rejects_functions_that_disagree() {
 
 #[test]
 fn proved_functions_read_back_by_where_they_begin() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = UnwindView::new(&image);
     for (address, start) in [
         (0x35ff, None),
@@ -763,8 +765,7 @@ fn proved_functions_read_back_by_where_they_begin() {
 
 #[test]
 fn unwinding_tables_read_back_as_their_lookups() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = UnwindView::new(&image);
     let sample = sample_unwind();
     assert_eq!(view.eh_frame(), &*sample.eh_frame);
@@ -942,8 +943,7 @@ fn a_name_index_keeps_every_name_whose_hash_collides() {
 
 #[test]
 fn types_read_back_with_their_indexes() {
-    let (tables, files) = sample();
-    let image = std::sync::Arc::new(reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap());
+    let image = std::sync::Arc::new(sample_image());
     let (nodes, classes) = sample_types();
     let table = TypeTable::new(std::sync::Arc::clone(&image), ModuleImageId::new(0));
     assert_eq!(table.nodes().cloned().collect::<Vec<_>>(), nodes);
@@ -1005,8 +1005,7 @@ fn validation_rejects_types_that_disagree() {
 
 #[test]
 fn packages_read_back_with_functions_by_local_name() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = PackageView::new(&image);
     assert_eq!(view.package_name("main"), Some("main"));
     assert_eq!(view.package_name("example.com/m/stack"), Some("stack"));
@@ -1098,8 +1097,7 @@ fn bytecheck_rejects_corrupted_rkyv_tables() {
 
 #[test]
 fn facts_read_back_with_thread_locals_by_name() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = FactsView::new(&image);
     assert_eq!(view.symbol_sources(), sample_sources());
     assert!(view.thread_local_storage());

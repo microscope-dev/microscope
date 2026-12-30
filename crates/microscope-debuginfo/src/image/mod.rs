@@ -111,11 +111,6 @@ impl<T> Span<T> {
     }
 
     #[must_use]
-    pub const fn cast<U>(self) -> Span<U> {
-        Span::new(self.first.get(), self.count.get())
-    }
-
-    #[must_use]
     #[expect(
         clippy::indexing_slicing,
         reason = "views call this only on spans of validated records, and each family's \
@@ -332,16 +327,6 @@ impl Image {
         rkyv::access::<T::Archived, rkyv::rancor::Error>(bytes)
             .map(Some)
             .map_err(|error| format!("{kind:?} is malformed: {error}"))
-    }
-
-    pub fn validate_rkyv<T>(&self, kind: TableKind) -> Result<(), String>
-    where
-        T: rkyv::Archive,
-        T::Archived: for<'b> rkyv::bytecheck::CheckBytes<
-                rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>,
-            >,
-    {
-        self.access_rkyv::<T>(kind).map(|_| ())
     }
 
     #[must_use]

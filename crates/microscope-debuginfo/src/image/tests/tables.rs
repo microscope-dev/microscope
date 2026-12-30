@@ -6,8 +6,7 @@ fn locations_read_back_as_they_were_pooled() {
     use super::locations::{ExpressionId, LocationListId, LocationTables};
 
     let mut pool = sample_locations();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let read = LocationTables::new(&image);
     let (expressions, lists) = (read.expression_count(), read.list_count());
     assert_eq!((expressions, lists), (3, 3));
@@ -249,8 +248,7 @@ fn variables_read_back_as_they_were_encoded() {
     };
 
     let input = super::sample::sample_variables();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = VariableView::new(&image);
 
     assert_eq!(view.scope_count(), 4);
@@ -483,8 +481,7 @@ proptest::proptest! {
 fn globals_read_back_with_their_names() {
     use super::variables::{ObjectId, VariableView};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = VariableView::new(&image);
     assert_eq!(view.global_count(), 1);
     let global = view.global_entry(0).unwrap();
@@ -530,8 +527,7 @@ fn calls_read_back_as_they_were_encoded() {
     use super::calls::{CallView, SiteId};
 
     let input = super::sample::sample_calls();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = CallView::new(&image);
 
     for (index, expected) in (0_u32..).zip(&input.functions) {
@@ -619,8 +615,7 @@ fn type_facts_read_back_by_their_keys() {
     use super::locations::ExpressionId;
     use super::type_facts::{LayoutChild, TypeFactsView};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = TypeFactsView::new(&image);
     let ty = microscope_core::TypeId::new;
     assert_eq!(
@@ -696,8 +691,7 @@ fn declarations_read_back_by_name_and_address() {
     use super::declarations::DeclarationView;
     use microscope_core::IntegerValue::{Signed, Unsigned};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = DeclarationView::new(&image);
     assert_eq!(view.constant("runtime._Grunning"), Some(Signed(-1)));
     assert_eq!(view.constant("max"), Some(Unsigned(u128::MAX)));
@@ -755,8 +749,7 @@ fn resumes_read_back_by_instance_and_state() {
     use super::resumes::ResumeView;
     use super::sample::sample_resumes;
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = ResumeView::new(&image);
     let given = sample_resumes();
     let instance = CodeInstanceId::new;

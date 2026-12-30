@@ -292,6 +292,48 @@ impl Names {
             .get(reference.id.index())
             .map_or("<bad type>", String::as_str)
     }
+
+    fn function(&self, id: microscope_core::FunctionId) -> &str {
+        self.functions
+            .get(id.index())
+            .map_or("<bad function>", String::as_str)
+    }
+
+    fn instance(&self, id: microscope_core::CodeInstanceId) -> &str {
+        self.instances
+            .get(id.index())
+            .map_or("<bad instance>", String::as_str)
+    }
+
+    fn symbol(&self, id: microscope_core::SymbolId) -> &str {
+        self.symbols
+            .get(id.index())
+            .map_or("<bad symbol>", String::as_str)
+    }
+
+    fn file(&self, id: microscope_core::SourceFileId) -> &str {
+        self.files
+            .get(id.index())
+            .map_or("<bad file>", String::as_str)
+    }
+
+    fn global(&self, id: microscope_core::GlobalVariableId) -> &str {
+        self.globals
+            .get(id.index())
+            .map_or("<bad global>", String::as_str)
+    }
+
+    fn section(&self, id: microscope_core::SectionId) -> &str {
+        self.sections
+            .get(id.index())
+            .map_or("<bad section>", String::as_str)
+    }
+}
+
+fn sorted_owned(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut values: Vec<String> = items.into_iter().collect();
+    values.sort_unstable();
+    values
 }
 
 const fn kind_tag(kind: &TypeKind) -> &'static str {
@@ -458,10 +500,6 @@ impl<'a> Dumper<'a> {
         Ok(())
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn functions(&mut self) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
@@ -471,12 +509,11 @@ impl<'a> Dumper<'a> {
         for function in image.functions() {
             let mut text = names.debug(&function);
             let _ = write!(text, " package {:?}", image.function_package(function.id()));
-            let mut instances = image
-                .instances_for_function(function.id())
-                .map(|instance| names.instances[instance.id().index()].clone())
-                .collect::<Vec<_>>();
-            instances.sort_unstable();
-            for instance in instances {
+            for instance in sorted_owned(
+                image
+                    .instances_for_function(function.id())
+                    .map(|instance| names.instance(instance.id()).to_owned()),
+            ) {
                 let _ = write!(text, "\n    {instance}");
             }
 
@@ -492,15 +529,11 @@ impl<'a> Dumper<'a> {
         self.sorted(lines)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn instance(&self, instance: crate::CodeInstance<'_>) -> String {
         let names = self.names;
         let mut text = format!(
             "{} {}",
-            names.instances[instance.id().index()],
+            names.instance(instance.id()),
             names.debug(&instance)
         );
         let entries = self
@@ -527,10 +560,6 @@ impl<'a> Dumper<'a> {
         Ok(())
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn types(&mut self) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
@@ -547,12 +576,12 @@ impl<'a> Dumper<'a> {
                     image
                         .coroutine(info.reference.id)
                         .map_or_else(String::new, |coroutine| {
-                            let mut functions = image
-                                .coroutine_functions(info.reference.id)
-                                .iter()
-                                .map(|function| names.functions[function.id().index()].clone())
-                                .collect::<Vec<_>>();
-                            functions.sort_unstable();
+                            let functions = sorted_owned(
+                                image
+                                    .coroutine_functions(info.reference.id)
+                                    .iter()
+                                    .map(|function| names.function(function.id()).to_owned()),
+                            );
                             format!("coroutine {} run by {functions:?}", names.debug(&coroutine))
                         })
                 ),
@@ -664,10 +693,6 @@ impl<'a> Dumper<'a> {
         addresses
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn addresses(&mut self) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
@@ -702,7 +727,7 @@ impl<'a> Dumper<'a> {
                     |symbol| {
                         format!(
                             "{}/{:?}/{:?}",
-                            names.symbols[symbol.symbol.index()],
+                            names.symbol(symbol.symbol),
                             symbol.kind,
                             symbol.provenance
                         )
@@ -714,7 +739,7 @@ impl<'a> Dumper<'a> {
                 chain
                     .instances
                     .iter()
-                    .map(|instance| names.instances[instance.index()].as_str())
+                    .map(|&instance| names.instance(instance))
                     .collect::<Vec<_>>()
                     .join(" > ")
             };
@@ -724,11 +749,10 @@ impl<'a> Dumper<'a> {
                 location
                     .function
                     .as_ref()
-                    .map_or("-", |function| names.functions[function.id.index()]
-                        .as_str()),
+                    .map_or("-", |function| names.function(function.id)),
                 location
                     .physical_instance
-                    .map_or("-", |instance| names.instances[instance.index()].as_str()),
+                    .map_or("-", |instance| names.instance(instance)),
                 match &location.inline_frames {
                     microscope_core::InlineFrameLookup::None => "-".to_owned(),
                     microscope_core::InlineFrameLookup::Unique(unique) => chain(unique),
@@ -741,7 +765,7 @@ impl<'a> Dumper<'a> {
                     || "-".to_owned(),
                     |source| format!(
                         "{}:{}:{}",
-                        names.files[source.file.index()],
+                        names.file(source.file),
                         source.line,
                         source.column.map_or(0, microscope_core::ColumnNumber::get)
                     )
@@ -750,8 +774,7 @@ impl<'a> Dumper<'a> {
                 description
                     .section
                     .as_ref()
-                    .map_or("-", |section| names.sections[section.section.index()]
-                        .as_str()),
+                    .map_or("-", |section| names.section(section.section)),
                 symbol(description.symbol.as_ref()),
                 image.code_role(at),
                 image.is_resume_code(at),
@@ -768,10 +791,6 @@ impl<'a> Dumper<'a> {
         Ok(())
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn breakpoints(&mut self) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
@@ -789,7 +808,7 @@ impl<'a> Dumper<'a> {
         let mut output = Vec::new();
 
         for file in image.source_files() {
-            let path = &names.files[file.id.index()];
+            let path = names.file(file.id);
             let all = image
                 .breakpoint_lines(file.id, FIRST_LINE..=LAST_LINE)
                 .map(LineNumber::get)
@@ -824,15 +843,7 @@ impl<'a> Dumper<'a> {
         self.sorted(output)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "every kind of name, one after another"
-    )]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
-    fn names(&mut self) -> std::io::Result<()> {
+    fn dump_function_names(&mut self) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
         self.heading("function names")?;
@@ -854,36 +865,37 @@ impl<'a> Dumper<'a> {
             }
         }
 
-        let mut lines = Vec::new();
+        let lines = function_names
+            .iter()
+            .map(|name| {
+                let single = image
+                    .function_named(name)
+                    .map(|function| names.function(function.id()).to_owned())
+                    .map_err(|error| error.to_string());
+                let all = sorted_owned(
+                    image
+                        .functions_named(name)
+                        .map(|function| names.function(function.id()).to_owned()),
+                );
+                let located = image
+                    .functions_located(name, None)
+                    .map(|found| {
+                        sorted_owned(
+                            found
+                                .iter()
+                                .map(|function| names.function(function.id()).to_owned()),
+                        )
+                    })
+                    .map_err(|error| error.to_string());
+                format!("{name:?}: {single:?} all {all:?} located {located:?}")
+            })
+            .collect();
+        self.sorted(lines)
+    }
 
-        for name in &function_names {
-            let single = image
-                .function_named(name)
-                .map(|function| names.functions[function.id().index()].clone())
-                .map_err(|error| error.to_string());
-            let mut all = image
-                .functions_named(name)
-                .map(|function| names.functions[function.id().index()].clone())
-                .collect::<Vec<_>>();
-            all.sort_unstable();
-            let located = image
-                .functions_located(name, None)
-                .map(|found| {
-                    let mut found = found
-                        .iter()
-                        .map(|function| names.functions[function.id().index()].clone())
-                        .collect::<Vec<_>>();
-                    found.sort_unstable();
-                    found
-                })
-                .map_err(|error| error.to_string());
-            lines.push(format!(
-                "{name:?}: {single:?} all {all:?} located {located:?}"
-            ));
-        }
-
-        self.sorted(lines)?;
-
+    fn dump_symbol_names(&mut self) -> std::io::Result<()> {
+        let image = self.image;
+        let names = self.names;
         self.heading("symbol names")?;
         let mut symbol_names = BTreeSet::new();
         for symbol in image.symbols() {
@@ -900,31 +912,38 @@ impl<'a> Dumper<'a> {
             }
         }
 
-        let mut lines = Vec::new();
+        let lines = symbol_names
+            .iter()
+            .map(|name| {
+                let single = image
+                    .symbol_named(name)
+                    .map(|symbol| names.symbol(symbol.id()).to_owned())
+                    .map_err(|error| error.to_string());
+                let exact = sorted_owned(
+                    image
+                        .symbols_named(name)
+                        .map(|symbol| names.symbol(symbol.id()).to_owned()),
+                );
+                let answering = sorted_owned(
+                    image
+                        .symbols_answering(name)
+                        .map(|symbol| names.symbol(symbol.id()).to_owned()),
+                );
+                format!(
+                    "{name:?}: {single:?} exact {exact:?} answering {answering:?} imported {}",
+                    image.imports_function(name)
+                )
+            })
+            .collect();
+        self.sorted(lines)
+    }
 
-        for name in &symbol_names {
-            let single = image
-                .symbol_named(name)
-                .map(|symbol| names.symbols[symbol.id().index()].clone())
-                .map_err(|error| error.to_string());
-            let mut exact = image
-                .symbols_named(name)
-                .map(|symbol| names.symbols[symbol.id().index()].clone())
-                .collect::<Vec<_>>();
-            exact.sort_unstable();
-            let mut answering = image
-                .symbols_answering(name)
-                .map(|symbol| names.symbols[symbol.id().index()].clone())
-                .collect::<Vec<_>>();
-            answering.sort_unstable();
-            lines.push(format!(
-                "{name:?}: {single:?} exact {exact:?} answering {answering:?} imported {}",
-                image.imports_function(name)
-            ));
-        }
+    fn names(&mut self) -> std::io::Result<()> {
+        self.dump_function_names()?;
+        self.dump_symbol_names()?;
 
-        self.sorted(lines)?;
-
+        let image = self.image;
+        let names = self.names;
         self.heading("global names")?;
         let mut selectors = BTreeSet::new();
 
@@ -939,7 +958,7 @@ impl<'a> Dumper<'a> {
         for selector in selectors {
             let found = image
                 .global_named(&selector)
-                .map(|global| names.globals[global.id.index()].clone())
+                .map(|global| names.global(global.id).to_owned())
                 .map_err(|error| names.canon(&error.to_string()));
             self.line(&format!("{selector:?}: {found:?}"))?;
         }
@@ -957,7 +976,7 @@ impl<'a> Dumper<'a> {
             {
                 let found = image
                     .source_file_matching(query)
-                    .map(|found| names.files[found.id.index()].clone())
+                    .map(|found| names.file(found.id).to_owned())
                     .map_err(|error| error.to_string());
                 lines.push(format!("{}: {found:?}", query.display()));
             }
@@ -967,10 +986,6 @@ impl<'a> Dumper<'a> {
         self.sorted(lines)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "names holds one entry for each row of this image's tables, which the ids index"
-    )]
     fn variables(&mut self, per_instance: usize) -> std::io::Result<()> {
         let image = self.image;
         let names = self.names;
@@ -1019,7 +1034,7 @@ impl<'a> Dumper<'a> {
                 .collect::<Vec<_>>();
             statement_addresses.dedup();
             addresses.extend(statement_addresses.into_iter().take(per_instance));
-            let mut text = names.instances[instance.id().index()].clone();
+            let mut text = names.instance(instance.id()).to_owned();
             let mut previous = String::new();
 
             for address in addresses {
@@ -1064,7 +1079,7 @@ impl<'a> Dumper<'a> {
                 .map_err(|error| error.to_string());
             self.line(&format!(
                 "{} {}",
-                names.globals[global.id.index()],
+                names.global(global.id),
                 names.debug(&found)
             ))?;
         }
