@@ -56,55 +56,33 @@ pub enum OnOff {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EventArg {
-    CpuClock,
-    Cycles,
-    Instructions,
-    BranchMisses,
-    CacheMisses,
-    PageFaults,
-    MinorFaults,
-    MajorFaults,
+    Sampled(microscope_engine::profiler::ProfileEvent),
     Topdown,
-    #[value(skip)]
-    Raw(u64),
 }
 
 /// Reads an event by its name, or in perf's `rNNNN` form.
 fn event(text: &str) -> Result<EventArg, String> {
-    use clap::ValueEnum as _;
-    use microscope_engine::profiler::ProfileEvent;
-
-    if let Some(ProfileEvent::Raw(config)) = ProfileEvent::from_name(text) {
-        return Ok(EventArg::Raw(config));
+    if text == "topdown" {
+        return Ok(EventArg::Topdown);
     }
-    EventArg::from_str(text, false).map_err(|_| {
-        let names: Vec<String> = EventArg::value_variants()
-            .iter()
-            .filter_map(EventArg::to_possible_value)
-            .map(|value| value.get_name().to_owned())
-            .collect();
-        format!("expected {}, or rNNNN", names.join(", "))
-    })
+    microscope_engine::profiler::ProfileEvent::from_name(text)
+        .map(EventArg::Sampled)
+        .ok_or_else(|| {
+            "expected cpu-clock, cycles, instructions, branch-misses, cache-misses, \
+             page-faults, minor-faults, major-faults, topdown, or rNNNN"
+                .to_owned()
+        })
 }
 
 impl EventArg {
     /// The event sampled, or none for `topdown`, which is only counted.
     const fn sampled(self) -> Option<microscope_engine::profiler::ProfileEvent> {
-        use microscope_engine::profiler::ProfileEvent;
-        Some(match self {
-            Self::CpuClock => ProfileEvent::CpuClock,
-            Self::Cycles => ProfileEvent::Cycles,
-            Self::Instructions => ProfileEvent::Instructions,
-            Self::BranchMisses => ProfileEvent::BranchMisses,
-            Self::CacheMisses => ProfileEvent::CacheMisses,
-            Self::PageFaults => ProfileEvent::PageFaults,
-            Self::MinorFaults => ProfileEvent::MinorFaults,
-            Self::MajorFaults => ProfileEvent::MajorFaults,
-            Self::Raw(config) => ProfileEvent::Raw(config),
-            Self::Topdown => return None,
-        })
+        match self {
+            Self::Sampled(event) => Some(event),
+            Self::Topdown => None,
+        }
     }
 }
 
@@ -118,19 +96,8 @@ impl std::str::FromStr for EnvVar {
     type Err = String;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let Some((key, value)) = raw.split_once('=') else {
-            return Err(format!("expected NAME=VALUE, found '{raw}'"));
-        };
-        if key.is_empty() {
-            return Err("environment variable name before '=' must not be empty".to_owned());
-        }
-        if key.contains('\0') || value.contains('\0') {
-            return Err("environment variable must not contain NUL bytes".to_owned());
-        }
-        Ok(Self {
-            key: OsString::from(key),
-            value: OsString::from(value),
-        })
+        let (key, value) = crate::args::parse_environment_variable(raw)?;
+        Ok(Self { key, value })
     }
 }
 
