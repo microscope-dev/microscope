@@ -1,0 +1,14 @@
+# Exclude auto-generated code, lockfiles, vendored libraries, and upstream/generated schemas
+# so `tokei` measures only hand-written code and tests.
+*.gen.*
+*.pb.rs
+*.pb.go
+*.lock
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+supply-chain/config.toml
+supply-chain/imports.lock
+tests/dap/schema/debugAdapterProtocol.json
+web/src/vendor/
+web/test/fixtures/captures/parity.json
