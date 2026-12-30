@@ -1,7 +1,7 @@
 import { createRouter, type RouterHistory } from "@solidjs/router";
 import { createSignal, onSettled, Show, untrack } from "solid-js";
 
-import { fetchPreferences } from "./account/api";
+import { fetchPreferences } from "./account/preferencesApi";
 import { onUnauthorized } from "./api";
 import { setPrefs } from "./prefs";
 import { createProducts, type Product, ProductsContext } from "./product";
