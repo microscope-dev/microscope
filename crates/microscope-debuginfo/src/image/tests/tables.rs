@@ -9,10 +9,7 @@ fn locations_read_back_as_they_were_pooled() {
     let (tables, files) = sample();
     let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
     let read = LocationTables::new(&image);
-    let (expressions, lists) = (
-        image.table::<ExpressionRecord>().len(),
-        image.table::<LocationListRecord>().len(),
-    );
+    let (expressions, lists) = (read.expression_count(), read.list_count());
     assert_eq!((expressions, lists), (3, 3));
     assert_eq!(
         read_locations(read, expressions, lists),
@@ -217,39 +214,28 @@ proptest::proptest! {
 
 #[test]
 fn validation_rejects_locations_that_disagree() {
+    use super::locations::LocationsBlob;
+
+    let loc = |change: fn(&mut LocationsBlob)| tampered_rkyv(TableKind::Locations, change);
     assert_malformed(&[
         (
-            "an unknown unit flag",
-            tampered(
-                TableKind::EvaluationUnits,
-                |u: &mut [EvaluationUnitRecord]| {
-                    u[0].flags |= 0x80;
-                },
-            ),
+            "an unknown base type code",
+            loc(|l| l.base_types[0].value_type = 0),
             "evaluation unit",
         ),
         (
             "base types out of order",
-            tampered(TableKind::BaseTypes, |b: &mut [BaseTypeRecord]| {
-                b.swap(0, 1);
-            }),
+            loc(|l| l.base_types.swap(0, 1)),
             "evaluation unit",
         ),
         (
             "an empty range",
-            tampered(
-                TableKind::LocationEntries,
-                |e: &mut [LocationEntryRecord]| {
-                    e[1].end = e[1].start;
-                },
-            ),
+            loc(|l| l.entries[1].end = l.entries[1].start),
             "location list",
         ),
         (
             "bytes past the pool",
-            tampered(TableKind::Expressions, |x: &mut [ExpressionRecord]| {
-                x[2].length = 5.into();
-            }),
+            loc(|l| l.expressions[2].bytes_len = 5),
             "expression",
         ),
     ]);

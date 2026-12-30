@@ -483,9 +483,7 @@ pub(in crate::image) fn validate(image: &Image) -> Result<(), String> {
         instances: image
             .table::<crate::image::functions::InstanceRecord>()
             .len(),
-        lists: image
-            .table::<crate::image::locations::LocationListRecord>()
-            .len(),
+        lists: crate::image::locations::counts(image)?.1,
         files: image.table::<crate::image::lines::FileRecord>().len(),
     };
 

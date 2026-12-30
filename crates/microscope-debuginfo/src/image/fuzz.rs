@@ -126,10 +126,11 @@ pub(super) fn read_everything(image: &Image) -> u64 {
 }
 
 fn read_families(image: &Image) -> u64 {
+    let locations = LocationTables::new(image);
     read_locations(
-        LocationTables::new(image),
-        image.table::<locations::ExpressionRecord>().len(),
-        image.table::<locations::LocationListRecord>().len(),
+        locations,
+        locations.expression_count(),
+        locations.list_count(),
     ) + read_variables(image)
         + read_calls(image)
         + read_type_facts(image)

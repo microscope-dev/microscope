@@ -17,10 +17,6 @@ use super::lines::{
     ControlBoundary, FileRecord, LineExtra, LineRange, LineRow, LineSequence, RowAddress,
     StatementKey,
 };
-use super::locations::{
-    BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
-    LocationEntryRecord, LocationListRecord, ProcedureRecord,
-};
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord};
 use super::types::{
     ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
@@ -128,14 +124,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     items(TableKind::TypeClasses),
     names(TableKind::EnumeratorNames),
     record_schema!(TableKind::GoRuntimeTypes, RuntimeTypeRecord => [offset, ty]),
-    bytes(TableKind::ExpressionBytes),
-    record_schema!(TableKind::Expressions, ExpressionRecord => [bytes, length, unit, addresses.first, addresses.count, procedures.first, procedures.count, version, address_size, dwarf64]),
-    record_schema!(TableKind::IndexedAddresses, IndexedAddressRecord => [index, address]),
-    record_schema!(TableKind::Procedures, ProcedureRecord => [offset, list]),
-    record_schema!(TableKind::LocationLists, LocationListRecord => [entries.first, entries.count]),
-    record_schema!(TableKind::LocationEntries, LocationEntryRecord => [start, end, expression, flags]),
-    record_schema!(TableKind::EvaluationUnits, EvaluationUnitRecord => [offset, base_types.first, base_types.count, language, flags]),
-    record_schema!(TableKind::BaseTypes, BaseTypeRecord => [offset, value_type]),
+    bytes(TableKind::Locations),
     record_schema!(TableKind::ScopeRanges, CodeRange => [start, end]),
     record_schema!(TableKind::Scopes, ScopeRecord => [ranges.first, ranges.count, instance, go_instance, lexical_depth, frame_base, frame_base_kind]),
     record_schema!(TableKind::DataObjects, ObjectRecord => [name, declaration.file, declaration.line, declaration.column, scope, ty, escaped, coroutine, value, malformed, debug_info_offset, kind, value_kind, flags]),

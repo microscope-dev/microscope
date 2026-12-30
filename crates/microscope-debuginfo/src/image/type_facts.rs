@@ -241,7 +241,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
     };
     let strings = image.strings();
     let types = image.table::<super::types::TypeRecord>().len();
-    let expressions = image.table::<super::locations::ExpressionRecord>().len();
+    let (expressions, _) = super::locations::counts(image)?;
     let valid_type = |ty: u32| ty != NONE && (ty as usize) < types;
 
     if !blob

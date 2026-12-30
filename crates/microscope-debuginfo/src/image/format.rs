@@ -119,14 +119,7 @@ pub enum TableKind {
     TypeClasses,
     EnumeratorNames,
     GoRuntimeTypes,
-    ExpressionBytes,
-    Expressions,
-    IndexedAddresses,
-    Procedures,
-    LocationLists,
-    LocationEntries,
-    EvaluationUnits,
-    BaseTypes,
+    Locations,
     ScopeRanges,
     Scopes,
     DataObjects,
@@ -155,7 +148,7 @@ pub enum TableKind {
 }
 
 impl TableKind {
-    pub const ALL: [Self; 86] = [
+    pub const ALL: [Self; 79] = [
         Self::Strings,
         Self::Files,
         Self::LineAddresses,
@@ -209,14 +202,7 @@ impl TableKind {
         Self::TypeClasses,
         Self::EnumeratorNames,
         Self::GoRuntimeTypes,
-        Self::ExpressionBytes,
-        Self::Expressions,
-        Self::IndexedAddresses,
-        Self::Procedures,
-        Self::LocationLists,
-        Self::LocationEntries,
-        Self::EvaluationUnits,
-        Self::BaseTypes,
+        Self::Locations,
         Self::ScopeRanges,
         Self::Scopes,
         Self::DataObjects,

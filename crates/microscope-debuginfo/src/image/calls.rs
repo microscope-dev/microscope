@@ -423,8 +423,7 @@ pub(super) fn validate(image: &Image) -> Result<(), String> {
     let Some(blob) = image.access_rkyv::<CallsBlob>(TableKind::Calls)? else {
         return Ok(());
     };
-    let lists = image.table::<super::locations::LocationListRecord>().len();
-    let expressions = image.table::<super::locations::ExpressionRecord>().len();
+    let (expressions, lists) = super::locations::counts(image)?;
     let strings = image.strings();
     let functions = blob.functions.len();
     let sites = blob.sites.len();

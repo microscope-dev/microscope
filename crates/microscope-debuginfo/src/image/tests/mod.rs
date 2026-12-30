@@ -12,10 +12,6 @@ use super::lines::{
     self, ControlBoundary, FileRecord, LineExtra, LineRange, LineRow, LineSequence, LineTables,
     RowAddress, StatementKey,
 };
-use super::locations::{
-    BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
-    LocationEntryRecord, LocationListRecord, ProcedureRecord,
-};
 use super::packages::PackageView;
 use super::sample::{
     ENCODING, SAMPLE_PACKAGES, TARGET, read_everything, read_locations, reseal, sample,
@@ -313,44 +309,6 @@ fn the_schema_is_the_records_layout() {
         [value.bits, value.signed, reference, kind]
     );
     check!(TableKind::GoRuntimeTypes, RuntimeTypeRecord, [offset, ty]);
-    check!(
-        TableKind::Expressions,
-        ExpressionRecord,
-        [
-            bytes,
-            length,
-            unit,
-            addresses.first,
-            addresses.count,
-            procedures.first,
-            procedures.count,
-            version,
-            address_size,
-            dwarf64
-        ]
-    );
-    check!(
-        TableKind::IndexedAddresses,
-        IndexedAddressRecord,
-        [index, address]
-    );
-    check!(TableKind::Procedures, ProcedureRecord, [offset, list]);
-    check!(
-        TableKind::LocationLists,
-        LocationListRecord,
-        [entries.first, entries.count]
-    );
-    check!(
-        TableKind::LocationEntries,
-        LocationEntryRecord,
-        [start, end, expression, flags]
-    );
-    check!(
-        TableKind::EvaluationUnits,
-        EvaluationUnitRecord,
-        [offset, base_types.first, base_types.count, language, flags]
-    );
-    check!(TableKind::BaseTypes, BaseTypeRecord, [offset, value_type]);
     check!(TableKind::ScopeRanges, CodeRange, [start, end]);
     check!(
         TableKind::Scopes,
@@ -468,6 +426,7 @@ fn the_schema_is_the_records_layout() {
     for kind in [
         TableKind::Facts,
         TableKind::Packages,
+        TableKind::Locations,
         TableKind::Calls,
         TableKind::TypeFacts,
         TableKind::Resumes,
@@ -485,7 +444,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0xac19_b219_3ba5_a1be,
+        0x1eaf_005f_eab5_1388,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1342,6 +1301,7 @@ fn bytecheck_rejects_corrupted_rkyv_tables() {
         TableKind::TypeFacts,
         TableKind::Calls,
         TableKind::Facts,
+        TableKind::Locations,
     ] {
         let mut builder = Builder::new(TARGET);
         builder.bytes(kind, vec![0xff; 16]);

@@ -188,6 +188,7 @@ struct ImageCaches {
     type_facts: OnceLock<type_facts::TypeFactsBlob>,
     calls: OnceLock<calls::CallsBlob>,
     facts: OnceLock<facts::FactsBlob>,
+    locations: OnceLock<locations::LocationsBlob>,
 }
 
 #[derive(Debug)]
@@ -488,8 +489,29 @@ impl<'a> Builder<'a> {
                 >,
             >,
     {
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(value)
-            .map_err(|error| ImageError::Malformed(error.to_string()))?;
+        self.rkyv_with_capacity(kind, value, 0)
+    }
+
+    pub fn rkyv_with_capacity<T>(
+        &mut self,
+        kind: TableKind,
+        value: &T,
+        capacity: usize,
+    ) -> Result<&mut Self, ImageError>
+    where
+        T: for<'b> rkyv::Serialize<
+                rkyv::api::high::HighSerializer<
+                    rkyv::util::AlignedVec,
+                    rkyv::ser::allocator::ArenaHandle<'b>,
+                    rkyv::rancor::Error,
+                >,
+            >,
+    {
+        let bytes = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(
+            value,
+            rkyv::util::AlignedVec::with_capacity(capacity),
+        )
+        .map_err(|error| ImageError::Malformed(error.to_string()))?;
         if !bytes.is_empty() {
             let length = bytes.len();
             self.add(kind, 1, length, TableBytes::Owned(Box::new(bytes)));
