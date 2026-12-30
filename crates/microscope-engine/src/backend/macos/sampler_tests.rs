@@ -11,14 +11,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
 
-use super::test_util::{compile_c, temp_dir};
+use super::test_util::compile_c;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    super::test_util::temp_dir("sampler", tag)
+}
 
 fn default_clock_options(rate: u32) -> RecordOptions {
     RecordOptions {

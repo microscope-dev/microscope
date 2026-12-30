@@ -10,7 +10,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::profiler::{
@@ -22,7 +21,9 @@ use crate::{
     VariableState,
 };
 
-use super::test_util::temp_dir;
+fn temp_dir(tag: &str) -> PathBuf {
+    super::test_util::temp_dir("runtime", tag)
+}
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
