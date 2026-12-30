@@ -1,18 +1,15 @@
 use std::collections::BTreeMap;
 
 use microscope_visualizer::{
-    Anchor, Circle, Context, Drawing, Image, Input, Line, Marks, Pixels, Rect, Result, Stroke,
-    Text,
-    text::{len, round},
-    ticks::{Axis, label},
+    Circle, Context, Drawing, Image, Input, Line, Marks, Pixels, Rect, Result, Stroke,
+    text::round,
+    ticks::Axis,
     value::{Value, exact, name_of, numbers},
 };
 
-use crate::histogram::shorten;
+use crate::chart::{ChartFrame, clamped_width, dot_legend, or_one, previous, shorten};
 
 const HEIGHT: f64 = 300.0;
-const LEFT: f64 = 56.0;
-const TOP: f64 = 22.0;
 const MOST_DOTS: usize = 10_000;
 const MOST_TRAILS: usize = 2_000;
 
@@ -74,59 +71,41 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     };
     let (x_axis, y_axis) = (axis(&points.x, x_ends), axis(&points.y, y_ends));
 
-    let width = f64::from(ctx.width.clamp(320, 1600));
-    let (right, bottom) = (width - 16.0, HEIGHT - 26.0);
-    let to_x = |v: f64| LEFT + x_axis.place(v) * (right - LEFT);
-    let to_y = |v: f64| bottom - y_axis.place(v) * (bottom - TOP);
+    let frame = ChartFrame::new(clamped_width(ctx), HEIGHT, 56.0, 16.0, 22.0, 26.0);
+    let to_x = |v: f64| frame.to_x(&x_axis, v);
+    let to_y = |v: f64| frame.to_y(&y_axis, v);
 
     let mut marks = Marks::new();
-    for &tick in &y_axis.ticks {
-        let y = to_y(tick);
-        marks.add(Line::new([LEFT, y], [right, y]).stroke(if tick == 0.0 {
-            theme.ink3
-        } else {
-            theme.line
-        }));
-        marks.add(
-            Text::new([LEFT - 6.0, y], label(tick))
-                .anchor(Anchor::Right)
-                .size(11.0)
-                .fill(theme.ink3),
-        );
-    }
-    for &tick in &x_axis.ticks {
-        let x = to_x(tick);
-        marks.add(Line::new([x, TOP], [x, bottom]).stroke(if tick == 0.0 {
-            theme.ink3
-        } else {
-            theme.line
-        }));
-        marks.add(
-            Text::new([x, bottom + 16.0], label(tick))
-                .anchor(Anchor::BaselineCenter)
-                .size(11.0)
-                .fill(theme.ink3),
-        );
-    }
+    frame.draw_y_grid(&mut marks, theme, &y_axis.ticks, to_y);
+    frame.draw_x_ticks(
+        &mut marks,
+        theme,
+        &x_axis.ticks,
+        to_x,
+        true,
+        frame.bottom + 16.0,
+    );
 
     let hue = |group: Option<usize>| group.map_or(theme.ink3, |g| theme.series(g));
     if n > MOST_DOTS {
         // Too many for dots: count them by pixel.
         let (columns, rows) = (
-            round(right - LEFT).max(1.0) as usize,
-            round(bottom - TOP).max(1.0) as usize,
+            round(frame.right - frame.left).max(1.0) as usize,
+            round(frame.bottom - frame.top).max(1.0) as usize,
         );
         let mut counts = vec![0u32; columns * rows];
         for (x, y) in usable.iter().filter_map(|&i| points.at(i)) {
-            let (c, r) = ((to_x(x) - LEFT).floor(), (to_y(y) - TOP).floor());
+            let (c, r) = (
+                (to_x(x) - frame.left).floor(),
+                (to_y(y) - frame.top).floor(),
+            );
             if !c.is_finite() || !r.is_finite() {
                 continue;
             }
             let (c, r) = (c as usize, r as usize);
             counts[r.min(rows - 1) * columns + c.min(columns - 1)] += 1;
         }
-        let most = f64::from(counts.iter().copied().max().unwrap_or(0)).ln_1p();
-        let most = if most == 0.0 { 1.0 } else { most };
+        let most = or_one(f64::from(counts.iter().copied().max().unwrap_or(0)).ln_1p());
         let [r, g, b] = theme.series(0).channels();
         let pixels: Vec<u8> = counts
             .iter()
@@ -145,18 +124,14 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             .collect();
         marks.add(
             Image::new(
-                Rect::new(LEFT..right, TOP..bottom),
+                Rect::new(frame.left..frame.right, frame.top..frame.bottom),
                 &Pixels::rgba(columns, pixels),
             )
             .tooltip("points"),
         );
     } else {
         if n <= MOST_TRAILS
-            && let Some(old) = ctx
-                .previous
-                .as_ref()
-                .and_then(|old| points_of(&old.raw()).ok())
-                .filter(|old| old.x.len() == n)
+            && let Some(old) = previous(ctx, points_of).filter(|old| old.x.len() == n)
         {
             for ((x0, y0), (x1, y1)) in (0..n)
                 .filter_map(|i| old.at(i).zip(points.at(i)))
@@ -198,23 +173,18 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let other = groups.of.iter().filter(|of| of.is_none()).count();
     let mut caption = vec![format!("n={n}")];
     if !groups.names.is_empty() {
-        let mut x = LEFT;
-        let keys = groups
-            .names
-            .iter()
-            .enumerate()
-            .map(|(g, name)| (name.as_str(), Some(g)))
-            .chain((other > 0).then_some(("other", None)));
-        for (name, group) in keys {
-            marks.add(Circle::new([x + 4.0, 10.0], 4.0).fill(hue(group)));
-            marks.add(
-                Text::new([x + 12.0, 10.0], name)
-                    .anchor(Anchor::Left)
-                    .size(11.0)
-                    .fill(theme.ink2),
-            );
-            x += 26.0 + len(name) as f64 * 6.5;
-        }
+        dot_legend(
+            &mut marks,
+            theme,
+            frame.left,
+            10.0,
+            groups
+                .names
+                .iter()
+                .enumerate()
+                .map(|(g, name)| (name.as_str(), hue(Some(g))))
+                .chain((other > 0).then_some(("other", hue(None)))),
+        );
         let named = groups
             .names
             .iter()
@@ -249,12 +219,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     if n > MOST_DOTS {
         caption.push("one image: darker pixels hold more points".to_owned());
     }
-    Ok(Drawing {
-        width: width as u32,
-        height: HEIGHT as u32,
-        caption: Some(caption.join(", ")),
-        marks,
-    })
+    Ok(frame.finish(marks, caption))
 }
 
 fn points_of<'a>(input: &Value<'a>) -> Result<Points<'a>> {

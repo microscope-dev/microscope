@@ -8,19 +8,18 @@ use microscope_visualizer::{
     value::Value,
 };
 
+use crate::chart::{clamped_width, palette_color, previous};
+
 const ROW: f64 = 18.0;
 const MOST_DEPTH: u32 = 48;
 
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let raw = input.raw();
     let tree = Tree::of(&raw, ctx)?;
-    let before = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| Tree::of(&old.raw(), ctx).ok())
+    let before = previous(ctx, |old| Tree::of(old, ctx))
         .map(|old| old.totals())
         .unwrap_or_default();
-    let width = f64::from(ctx.width.clamp(320, 1600));
+    let width = clamped_width(ctx);
     let (left, right) = (4.0, width - 4.0);
 
     let mut flame = Flame {
@@ -433,11 +432,6 @@ fn tint(name: &str, theme: &Theme) -> Color {
         .fold(2_166_136_261u32, |h, unit| {
             (h ^ u32::from(unit)).wrapping_mul(16_777_619)
         });
-    let palette = theme.series_palette();
-    let color = if palette.is_empty() {
-        theme.accent
-    } else {
-        palette[hash as usize % palette.len()]
-    };
+    let color = palette_color(theme, hash as usize);
     scale(0.55, theme.surface, color)
 }

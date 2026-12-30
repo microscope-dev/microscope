@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use microscope_visualizer::{
     Anchor, Color, Context, Drawing, Input, Line, Marks, Rect, Result, Stroke, Text,
-    text::{descending, fits, len, num, round, truncate},
-    ticks::{Axis, label, nice},
+    text::{descending, fits, len, num, truncate},
+    ticks::{Axis, nice},
     value::{Total, Value, entries, name_of},
 };
+
+use crate::chart::{ChartFrame, host_width, plural, previous};
 
 const MOST: usize = 40;
 const MOST_IN_ORDER: usize = 400;
@@ -46,10 +48,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             "values"
         }),
     )?;
-    let before: BTreeMap<String, f64> = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| bars_of(&old.raw(), None).ok())
+    let before: BTreeMap<String, f64> = previous(ctx, |old| bars_of(old, None))
         .map(|(bars, _)| bars.iter().map(|bar| (bar.key(keyed), bar.value)).collect())
         .unwrap_or_default();
 
@@ -96,7 +95,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
 
     let chart = Chart {
         axis: nice(lo, hi),
-        width: round(ctx.host().width.clamp(320.0, 1600.0)),
+        width: host_width(ctx, 1600.0),
         before,
         keyed,
         shown: &sorted,
@@ -111,11 +110,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     };
 
     let mut caption = vec![
-        format!(
-            "{} {}",
-            bars.len(),
-            if bars.len() == 1 { "entry" } else { "entries" }
-        ),
+        plural(bars.len(), "entry", "entries"),
         format!("total {}", Total::of(bars.iter().map(|bar| &bar.raw))),
     ];
     if let Some(most) = largest(bars.iter()) {
@@ -226,26 +221,19 @@ impl Chart<'_, '_> {
             .map(|bar| len(&bar.label) as f64 * 6.4 + 8.0)
             .fold(48.0, f64::max)
             .min(180.0);
-        let (left, right) = (label_width + 8.0, self.width - 72.0);
         let height = 30.0 + items.len() as f64 * ROW;
-        let to_x = |v: f64| left + self.axis.place(v) * (right - left);
+        let frame = ChartFrame::new(self.width, height, label_width + 8.0, 72.0, 4.0, 22.0);
+        let to_x = |v: f64| frame.to_x(&self.axis, v);
 
         let mut marks = Marks::new();
-        for &tick in &self.axis.ticks {
-            marks.add(
-                Line::new([to_x(tick), 4.0], [to_x(tick), height - 22.0]).stroke(if tick == 0.0 {
-                    theme.ink3
-                } else {
-                    theme.line
-                }),
-            );
-            marks.add(
-                Text::new([to_x(tick), height - 8.0], label(tick))
-                    .size(11.0)
-                    .anchor(Anchor::BaselineCenter)
-                    .fill(theme.ink3),
-            );
-        }
+        frame.draw_x_ticks(
+            &mut marks,
+            theme,
+            &self.axis.ticks,
+            to_x,
+            true,
+            height - 8.0,
+        );
 
         let zero = to_x(0.0);
         for (k, bar) in items.into_iter().enumerate() {
@@ -266,7 +254,7 @@ impl Chart<'_, '_> {
             );
             marks.add(
                 Text::new(
-                    [left - 8.0, y + 7.0],
+                    [frame.left - 8.0, y + 7.0],
                     truncate(&bar.label, fits(label_width, 6.4)),
                 )
                 .size(11.0)
@@ -295,8 +283,8 @@ impl Chart<'_, '_> {
             }
         }
         Drawing {
-            width: (self.width as u32).max(1),
-            height: (height.ceil() as u32).max(1),
+            width: (frame.width as u32).max(1),
+            height: (frame.height.ceil() as u32).max(1),
             caption: None,
             marks,
         }
@@ -310,35 +298,21 @@ impl Chart<'_, '_> {
         {
             last.label = "Other".to_owned();
         }
-        let (left, right, top, bottom) = (56.0, self.width - 12.0, 18.0, 236.0);
+        let frame = ChartFrame::new(self.width, 262.0, 56.0, 12.0, 18.0, 26.0);
         let rows = items.len() as f64;
-        let slot = (right - left) / rows.max(1.0);
+        let slot = (frame.right - frame.left) / rows.max(1.0);
         let thickness = (slot - 2.0).clamp(1.0, 24.0);
-        let to_y = |v: f64| bottom - self.axis.place(v) * (bottom - top);
+        let to_y = |v: f64| frame.to_y(&self.axis, v);
 
         let mut marks = Marks::new();
-        for &tick in &self.axis.ticks {
-            marks.add(
-                Line::new([left, to_y(tick)], [right, to_y(tick)]).stroke(if tick == 0.0 {
-                    theme.ink3
-                } else {
-                    theme.line
-                }),
-            );
-            marks.add(
-                Text::new([left - 6.0, to_y(tick)], label(tick))
-                    .size(11.0)
-                    .anchor(Anchor::Right)
-                    .fill(theme.ink3),
-            );
-        }
+        frame.draw_y_grid(&mut marks, theme, &self.axis.ticks, to_y);
 
-        let every = (rows / ((right - left) / 44.0).floor().max(1.0))
+        let every = (rows / ((frame.right - frame.left) / 44.0).floor().max(1.0))
             .ceil()
             .max(1.0);
         let zero = to_y(0.0);
         for (k, bar) in items.into_iter().enumerate() {
-            let x = left + k as f64 * slot + (slot - thickness) / 2.0;
+            let x = frame.left + k as f64 * slot + (slot - thickness) / 2.0;
             let end = if bar.value.is_finite() {
                 to_y(bar.value)
             } else {
@@ -356,7 +330,7 @@ impl Chart<'_, '_> {
             if k as f64 % every == 0.0 {
                 marks.add(
                     Text::new(
-                        [x + thickness / 2.0, bottom + 14.0],
+                        [x + thickness / 2.0, frame.bottom + 14.0],
                         truncate(&bar.label, fits(slot * every, 6.4)),
                     )
                     .size(11.0)
@@ -382,7 +356,7 @@ impl Chart<'_, '_> {
                 .unwrap_or(0) as f64;
             marks.add(
                 Text::new(
-                    [left + k * slot + slot / 2.0, to_y(most.value) - 5.0],
+                    [frame.left + k * slot + slot / 2.0, to_y(most.value) - 5.0],
                     most.text(),
                 )
                 .size(11.0)
@@ -392,7 +366,7 @@ impl Chart<'_, '_> {
             );
         }
         Drawing {
-            width: (self.width as u32).max(1),
+            width: (frame.width as u32).max(1),
             height: 262,
             caption: None,
             marks,

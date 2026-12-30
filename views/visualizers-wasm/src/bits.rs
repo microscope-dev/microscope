@@ -1,8 +1,9 @@
 use microscope_visualizer::{
     Anchor, Color, Context, Drawing, Group, Input, Marks, Rect, Result, Stroke, Text,
-    text::round,
     value::{Array, Kind, Value},
 };
+
+use crate::chart::{diff_caption, host_width, item_name, previous};
 
 const MOST: usize = 4_096;
 const CELL: f64 = 14.0;
@@ -35,26 +36,20 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         .unwrap_or("top-left");
     let labels: Option<Vec<String>> = match raw.get("labels") {
         Some(Value::Str(one)) => Some(vec![(*one).to_owned()]),
-        Some(many) => many.items().map(|items| {
-            items
-                .iter()
-                .map(|item| item.str("name").map_or_else(|| item.text(), str::to_owned))
-                .collect()
-        }),
+        Some(many) => many
+            .items()
+            .map(|items| items.iter().map(item_name).collect()),
         None => None,
     };
-    let before = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| words_of(&old.raw()).ok())
-        .filter(|old| old.words.len() == words.len() && old.bits == bits);
+    let before =
+        previous(ctx, words_of).filter(|old| old.words.len() == words.len() && old.bits == bits);
 
     let rows = bits.div_ceil(columns);
     let digits = bits.div_ceil(4) as usize;
     let grid_height = f64::from(rows) * CELL;
     let block_width = (f64::from(columns) * CELL).max(16.0 + digits as f64 * 7.2) + 20.0;
     let block_height = grid_height + 38.0;
-    let width = round(ctx.host().width.clamp(320.0, 1600.0));
+    let width = host_width(ctx, 1600.0);
     let across = (((width - 8.0) / block_width).floor() as usize).max(1);
     let single = values.count().is_none();
     let height = 6.0 + words.len().div_ceil(across) as f64 * block_height;
@@ -161,13 +156,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         );
     }
     if before.is_some() {
-        caption.push(match changes {
-            0 => "unchanged since the stop before".to_owned(),
-            n => format!(
-                "{n} {} changed since the stop before, outlined",
-                if n == 1 { "bit" } else { "bits" }
-            ),
-        });
+        caption.push(diff_caption(changes, "bit", "bits", ", outlined"));
     }
     Ok(Drawing {
         width: (width as u32).max(1),

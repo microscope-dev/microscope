@@ -1,13 +1,14 @@
 //! Flame, differential, tree, functions and comparison panels.
 
 use microscope_visualizer::{
-    Anchor, Color, Context, Drawing, Image, Input, Marks, Pixels, Rect, Result, Text,
+    Anchor, Color, Context, Drawing, Image, Input, Pixels, Rect, Result,
     text::{
-        clip, commas, duration_scale_ns, fixed, format_unit_value, is_bytes_unit, len, num,
-        precise, round,
+        clip, commas, duration_scale_ns, format_unit_value, is_bytes_unit, len, num, precise, round,
     },
-    value::{Column, Value},
+    value::Value,
 };
+
+use crate::chart::{Panel, col_num, delta_color, or_one, palette_color, percent_1dp, unit};
 
 struct Row<'a> {
     name: &'a str,
@@ -20,52 +21,29 @@ struct Row<'a> {
     baseline: f64,
 }
 
-struct Panel<'a> {
-    width: f64,
-    height: f64,
-    marks: Marks,
+struct ProfilePanel<'a> {
+    panel: Panel,
     ctx: &'a Context<'a>,
     step: f64,
     unit: &'a str,
 }
 
-impl Panel<'_> {
+impl ProfilePanel<'_> {
     fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Color, opacity: f64) {
-        if w > 0.0 && h >= 0.0 {
-            self.marks
-                .add(Rect::new(x..x + w, y..y + h).fill(fill).opacity(opacity));
-        }
+        self.panel.rounded_rect([x, y, w, h], fill, opacity, 0.0);
     }
 
     fn text(&mut self, x: f64, y: f64, label: &str, anchor: Anchor, fill: Color) {
-        if !label.is_empty() {
-            self.marks.add(
-                Text::new([x, y + self.step / 2.0], label)
-                    .size(11.0)
-                    .mono()
-                    .anchor(anchor)
-                    .fill(fill),
-            );
-        }
+        self.panel
+            .mono([x, y + self.step / 2.0], label, 11.0, anchor, fill);
     }
 
     fn hit(&mut self, y: f64, left: f64, right: f64, row: usize) {
-        let (top, end) = (y.max(0.0), (y + self.step).min(self.height));
-        if right > left && end > top {
-            self.marks
-                .add(Rect::new(left..right, top..end).shows_path(Some(format!("rows[{row}]"))));
-        }
+        self.panel.row_hit(y, self.step, left, right, row);
     }
 
     fn delta(&self, delta: f64) -> Color {
-        let t = &self.ctx.theme;
-        if delta > 0.0 {
-            t.bad
-        } else if delta < 0.0 {
-            t.good
-        } else {
-            t.ink2
-        }
+        delta_color(&self.ctx.theme, delta)
     }
 
     fn value(&self, n: f64) -> String {
@@ -101,9 +79,7 @@ fn extract_rows<'a>(raw: &Value<'a>) -> Vec<Row<'a>> {
                 table.column("inclusive"),
                 table.column("baseline"),
             );
-            let num_at = |col: Option<&Column<'a>>, i: usize| {
-                col.and_then(|c| c.data.cell(i).number()).unwrap_or(0.0)
-            };
+            let num_at = |col, i| col_num(col, i).unwrap_or(0.0);
             (0..table.row_count)
                 .map(|i| Row {
                     name: c_name
@@ -144,22 +120,13 @@ fn extract_rows<'a>(raw: &Value<'a>) -> Vec<Row<'a>> {
 
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let raw = input.raw();
-    let size = (
-        ctx.width,
-        raw.num("height").ok_or("no height")?.round() as u32,
-    );
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
-    let unit = raw
-        .get("units")
-        .and_then(|units| units.str("value"))
-        .unwrap_or("");
-    let mut p = Panel {
-        width,
-        height,
-        marks: Marks::new(),
+    let panel = Panel::new(ctx, &raw)?;
+    let height = panel.height;
+    let mut p = ProfilePanel {
+        panel,
         ctx,
         step: raw.num("step").unwrap_or(18.0),
-        unit,
+        unit: unit(&raw, "value"),
     };
     let rows = extract_rows(&raw);
     let whole = |name: &str| {
@@ -202,19 +169,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             }
         }
     };
-    Ok(Drawing {
-        width: size.0,
-        height: size.1,
-        caption: Some(caption),
-        marks: p.marks,
-    })
+    Ok(p.panel.finish(caption))
 }
 
-fn flame(p: &mut Panel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
+fn flame(p: &mut ProfilePanel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
     let theme = &p.ctx.theme;
-    let series = theme.series_palette();
-    let columns = p.width.ceil() as usize;
-    let lines = p.height.min(rows[rows.len() - 1].y + p.step).ceil() as usize;
+    let columns = p.panel.width.ceil() as usize;
+    let lines = p.panel.height.min(rows[rows.len() - 1].y + p.step).ceil() as usize;
     // Fill whole runs of pixels instead of shipping thousands of tiny shapes.
     let mut raster =
         (rows.len() > 1000 && columns > 0 && lines > 0 && columns * lines <= 16 * 1024 * 1024)
@@ -233,10 +194,8 @@ fn flame(p: &mut Panel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
         let delta = if diff { inclusive - baseline } else { 0.0 };
         let fill = if diff {
             p.delta(delta)
-        } else if series.is_empty() {
-            theme.accent
         } else {
-            series[hue(name, series.len())]
+            palette_color(theme, hue(name))
         };
         let opacity = match (diff, delta == 0.0) {
             (false, _) => 0.45,
@@ -275,7 +234,7 @@ fn flame(p: &mut Panel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
             let cost = if diff {
                 p.signed(delta)
             } else {
-                percent(inclusive, total)
+                percent_1dp(inclusive, total)
             };
             let full = if diff {
                 format!("{} → {}  {cost}", p.value(baseline), p.value(inclusive))
@@ -308,7 +267,7 @@ fn flame(p: &mut Panel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
     }
     if let Some(pixels) = raster {
         let grid = Pixels::rgba(columns, pixels);
-        p.marks.add(Image::new(
+        p.panel.marks.add(Image::new(
             Rect::new(0.0..columns as f64, 0.0..lines as f64),
             &grid,
         ));
@@ -320,7 +279,7 @@ fn flame(p: &mut Panel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
 }
 
 fn table(
-    p: &mut Panel<'_>,
+    p: &mut ProfilePanel<'_>,
     rows: &[Row<'_>],
     input: &Value<'_>,
     total: f64,
@@ -329,10 +288,10 @@ fn table(
 ) {
     let theme = &p.ctx.theme;
     let heat = theme.heat_palette();
-    let (width, step) = (p.width, p.step);
+    let (width, step) = (p.panel.width, p.step);
     let measure = |n: f64| {
         if width >= 400.0 {
-            format!("{} {}", p.value(n), percent(n, total))
+            format!("{} {}", p.value(n), percent_1dp(n, total))
         } else {
             p.value(n)
         }
@@ -372,7 +331,6 @@ fn table(
         0.0
     };
     let names = plot - radius * 2.0;
-    let or_one = |v: f64| if v == 0.0 { 1.0 } else { v };
     let (top, peak) = (
         input.num("top").unwrap_or(0.0),
         or_one(input.num("peakDelta").unwrap_or(0.0)),
@@ -425,8 +383,7 @@ fn table(
             );
             if tree && r.depth > 0.0 {
                 x += (r.depth * 12.0).min((names / 3.0).floor());
-                p.rect(x - 9.0, y, 1.0, step / 2.0, theme.ink2, 0.65);
-                p.rect(x - 9.0, y + step / 2.0, 6.0, 1.0, theme.ink2, 0.65);
+                p.panel.tree_branch(x - 9.0, y, step / 2.0, 6.0, theme.ink2);
             }
         }
         p.rect(plot, y + step - 1.0, reserve, 1.0, theme.line, 0.6);
@@ -464,17 +421,6 @@ fn table(
     }
 }
 
-fn percent(part: f64, whole: f64) -> String {
-    if whole == 0.0 {
-        return "—".to_owned();
-    }
-    match part / whole * 100.0 {
-        p if p > 0.0 && p < 0.1 => "<0.1%".to_owned(),
-        p if p > 99.9 && p < 100.0 => ">99.9%".to_owned(),
-        p => format!("{}%", num(fixed(p, 1).parse().unwrap_or(p))),
-    }
-}
-
 fn count(n: f64) -> String {
     if !n.is_finite() {
         "—".to_owned()
@@ -486,11 +432,11 @@ fn count(n: f64) -> String {
 }
 
 /// A frame keeps its color across zoom levels and changes in sibling order.
-fn hue(name: &str, count: usize) -> usize {
+fn hue(name: &str) -> usize {
     let hash = name
         .chars()
         .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c.into()));
-    (hash ^ hash >> 16) as usize % count
+    (hash ^ hash >> 16) as usize
 }
 
 /// Drops arguments, template parameters, return types and leading namespaces before cutting a name short.

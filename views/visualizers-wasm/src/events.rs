@@ -1,93 +1,53 @@
 //! Logs, traces, timeline and waterfall panels.
 
 use microscope_visualizer::{
-    Anchor, Color, Context, Drawing, Input, Marks, Rect, Result, Text,
-    text::{clip, duration, len, num, precise, truncate},
-    time::{digits, edges, iso, nanos},
+    Anchor, Color, Context, Drawing, Input, Result,
+    text::{clip, duration, len, num, precise},
+    time::{digits, iso, nanos},
     value::Value,
 };
 
-struct Panel<'a> {
-    width: f64,
-    marks: Marks,
-    ctx: &'a Context<'a>,
+use crate::chart::{LabelStyle, Panel, or_one};
+
+fn text(p: &mut Panel, x: f64, y: f64, room: f64, label: &str, style: LabelStyle) {
+    p.clipped([x, y], label, room, 0.61, style);
 }
 
-impl Panel<'_> {
-    fn rect(&mut self, [x, y, w, h]: [f64; 4], fill: Color, opacity: f64, radius: f64) {
-        if w > 0.0 && h >= 0.0 {
-            self.marks.add(
-                Rect::new(x..x + w, y..y + h)
-                    .rounded(radius)
-                    .fill(fill)
-                    .opacity(opacity),
-            );
-        }
-    }
-
-    /// Text cut to the room it has.
-    fn text(&mut self, x: f64, y: f64, room: f64, label: &str, font: Font) {
-        let limit = (room / (font.size * 0.61)).floor().min(1024.0);
-        if limit < 1.0 {
-            return;
-        }
-        self.marks.add(
-            Text::new([x, y], truncate(label, limit as usize))
-                .mono()
-                .anchor(font.anchor)
-                .size(font.size)
-                .weight(font.weight)
-                .fill(font.fill),
-        );
-    }
-
-    fn clock(&self, time: &Value<'_>, unit: &str, digits: usize) -> String {
-        epoch(time, unit).map_or_else(
-            || "—".to_owned(),
-            |ns| iso(self.ctx.zones().wall(ns).div_euclid(1_000_000))[11..11 + digits].to_owned(),
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Font {
-    fill: Color,
-    size: f64,
-    weight: u16,
-    anchor: Anchor,
+fn clock(ctx: &Context<'_>, time: &Value<'_>, unit: &str, digits: usize) -> String {
+    epoch(time, unit).map_or_else(
+        || "—".to_owned(),
+        |ns| iso(ctx.zones().wall(ns).div_euclid(1_000_000))[11..11 + digits].to_owned(),
+    )
 }
 
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let theme = &ctx.theme;
     let raw = input.raw();
-    let size = (
-        ctx.width,
-        raw.num("height").ok_or("no height")?.round() as u32,
-    );
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let mut p = Panel::new(ctx, &raw)?;
+    let (width, height) = (p.width, p.height);
     let projection = raw.str("projection").unwrap_or("");
     let rows = raw.get("rows").and_then(Value::items).unwrap_or_default();
-    let unit = |name: &str| raw.get("units").and_then(|units| units.str(name));
-    let (time_unit, cost_unit) = (unit("time").unwrap_or(""), unit("duration").unwrap_or(""));
-    let font = |fill: Color| Font {
+    let unit_opt = |name: &str| raw.get("units").and_then(|units| units.str(name));
+    let (time_unit, cost_unit) = (
+        unit_opt("time").unwrap_or(""),
+        unit_opt("duration").unwrap_or(""),
+    );
+    let font = |fill: Color| LabelStyle {
         fill,
         size: 11.0,
         weight: 400,
         anchor: Anchor::Left,
     };
-    let mut p = Panel {
-        width,
-        marks: Marks::new(),
-        ctx,
-    };
     if rows.is_empty() {
-        p.text(6.0, height / 2.0, width - 12.0, "No data", font(theme.ink2));
-        return Ok(Drawing {
-            width: size.0,
-            height: size.1,
-            caption: Some("No data".to_owned()),
-            marks: p.marks,
-        });
+        text(
+            &mut p,
+            6.0,
+            height / 2.0,
+            width - 12.0,
+            "No data",
+            font(theme.ink2),
+        );
+        return Ok(p.finish("No data"));
     }
 
     let (logs, traces) = (projection == "logs", projection == "traces");
@@ -115,7 +75,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         8 => 64.0,
         _ => 0.0,
     };
-    let service = if unit("service").is_some() && width >= 460.0 {
+    let service = if unit_opt("service").is_some() && width >= 460.0 {
         f64::min(160.0, width * 0.2)
     } else {
         0.0
@@ -141,20 +101,16 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     } else {
         caption += &format!(", {} elapsed", cost(Some(extent), cost_unit));
         if extent > 0.0 {
-            let (from, to) = edges(
+            p.shows_time(
                 rows[0].get("time").unwrap_or(&Value::Null),
                 rows[0].num("x").unwrap_or(0.0),
                 extent,
                 time_unit,
             );
-            if to > from {
-                p.marks
-                    .add(Rect::new(0.0..width, 0.0..height).shows_time(from..to));
-            }
         }
         let ticks = if width >= 480.0 { 4 } else { 2 };
         for i in 1..ticks {
-            p.rect(
+            p.rounded_rect(
                 [width * f64::from(i) / f64::from(ticks), 0.0, 1.0, height],
                 theme.line,
                 1.0,
@@ -177,29 +133,31 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 .map(Value::text)
                 .filter(|text| !text.is_empty())
         };
-        p.rect([0.0, y + step - 1.0, width, 1.0], theme.line, 0.65, 0.0);
+        p.rounded_rect([0.0, y + step - 1.0, width, 1.0], theme.line, 0.65, 0.0);
 
         if logs || traces {
             let mut x = 6.0;
             if timestamp > 0.0 {
-                let clock = p.clock(
+                let ts = clock(
+                    ctx,
                     row.get("time").unwrap_or(&Value::Null),
                     time_unit,
                     clock_digits,
                 );
-                p.text(x, mid, timestamp, &clock, font(theme.ink2));
+                text(&mut p, x, mid, timestamp, &ts, font(theme.ink2));
                 x += timestamp;
             }
             if logs {
-                x = level(&mut p, row, x, y, step);
+                x = level(&mut p, ctx, row, x, y, step);
             }
             if service > 0.0 {
-                p.text(
+                text(
+                    &mut p,
                     x,
                     mid,
                     service - 10.0,
                     &said("service"),
-                    Font {
+                    LabelStyle {
                         weight: 600,
                         ..font(theme.ink2)
                     },
@@ -208,23 +166,25 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             }
             if logs {
                 let link = row.str("link").filter(|_| width >= 340.0);
-                p.text(
+                text(
+                    &mut p,
                     x,
                     mid,
                     width - x - if link.is_some() { 106.0 } else { 6.0 },
                     &said("message"),
-                    Font {
+                    LabelStyle {
                         size: 12.0,
                         ..font(theme.ink)
                     },
                 );
                 if let Some(link) = link {
-                    p.text(
+                    text(
+                        &mut p,
                         width - 6.0,
                         mid,
                         94.0,
                         &format!("Trace …{link}"),
-                        Font {
+                        LabelStyle {
                             weight: 500,
                             anchor: Anchor::Right,
                             ..font(theme.accent)
@@ -249,41 +209,38 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                     } else {
                         id
                     };
-                    p.text(x, mid, end - x - 6.0, &short, font(theme.accent));
+                    text(&mut p, x, mid, end - x - 6.0, &short, font(theme.accent));
                     x += 78.0;
                 }
                 if let Some(label) = label {
-                    p.text(
+                    text(
+                        &mut p,
                         x,
                         mid,
                         end - x - 8.0,
                         &label,
-                        Font {
+                        LabelStyle {
                             size: 12.0,
                             ..font(theme.ink)
                         },
                     );
                 }
                 if let (true, Some(taken)) = (meter > 0.0, taken) {
-                    p.rect([end, mid - 3.0, meter, 6.0], theme.line, 0.7, 2.0);
-                    p.rect(
-                        [
-                            end,
-                            mid - 3.0,
-                            meter * (taken / if peak == 0.0 { 1.0 } else { peak }),
-                            6.0,
-                        ],
+                    p.rounded_rect([end, mid - 3.0, meter, 6.0], theme.line, 0.7, 2.0);
+                    p.rounded_rect(
+                        [end, mid - 3.0, meter * (taken / or_one(peak)), 6.0],
                         theme.accent,
                         0.85,
                         2.0,
                     );
                 }
-                p.text(
+                text(
+                    &mut p,
                     width - 6.0,
                     mid,
                     width - 12.0,
                     &cost,
-                    Font {
+                    LabelStyle {
                         weight: 600,
                         anchor: Anchor::Right,
                         ..font(theme.ink)
@@ -292,7 +249,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             }
         } else {
             // The label floats over the interval: no gutter may shift the shared time cursor.
-            let whole = if extent == 0.0 { 1.0 } else { extent };
+            let whole = or_one(extent);
             let taken = row.num("duration");
             left = width * row.num("x").unwrap_or(0.0) / whole;
             right = width.min(left + (width * taken.unwrap_or(0.0) / whole).max(1.0));
@@ -314,15 +271,14 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             } else {
                 theme.accent
             };
-            p.rect([left, y + 1.0, right - left, step - 2.0], color, 0.12, 0.0);
-            p.rect([left, y + step - 5.0, right - left, 4.0], color, 1.0, 0.0);
+            p.rounded_rect([left, y + 1.0, right - left, step - 2.0], color, 0.12, 0.0);
+            p.rounded_rect([left, y + step - 5.0, right - left, 4.0], color, 1.0, 0.0);
 
             let indent = (row.num("depth").unwrap_or(0.0) * 12.0)
                 .min((width / 5.0).floor())
                 .min(108.0);
             if indent > 0.0 {
-                p.rect([indent - 2.0, y, 1.0, 10.0], theme.ink2, 0.65, 0.0);
-                p.rect([indent - 2.0, y + 10.0, 6.0, 1.0], theme.ink2, 0.65, 0.0);
+                p.tree_branch(indent - 2.0, y, 10.0, 6.0, theme.ink2);
             }
             let state = if failed {
                 "ERROR "
@@ -343,12 +299,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             };
             let x = 6.0 + indent;
             let fill = if failed || retry { color } else { theme.ink };
-            p.text(
+            text(
+                &mut p,
                 x,
                 mid - 2.0,
                 width - x - reserve,
                 &format!("{state}{prefix}{label}"),
-                Font {
+                LabelStyle {
                     fill,
                     size: if width < 150.0 { 10.0 } else { 11.0 },
                     weight: if indent > 0.0 { 400 } else { 600 },
@@ -356,12 +313,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 },
             );
             if reserve > 0.0 {
-                p.text(
+                text(
+                    &mut p,
                     width - 6.0,
                     mid - 2.0,
                     reserve,
                     &cost,
-                    Font {
+                    LabelStyle {
                         weight: 500,
                         anchor: Anchor::Right,
                         ..font(theme.ink)
@@ -369,25 +327,14 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 );
             }
         }
-        let band_top = y.max(0.0);
-        let band_end = height.min(y + step);
-        if right > left && band_end > band_top {
-            p.marks.add(
-                Rect::new(left..right, band_top..band_end).shows_path(Some(format!("rows[{i}]"))),
-            );
-        }
+        p.row_hit(y, step, left, right, i);
     }
-    Ok(Drawing {
-        width: size.0,
-        height: size.1,
-        caption: Some(caption),
-        marks: p.marks,
-    })
+    Ok(p.finish(caption))
 }
 
 /// The severity badge. Returns where the row goes on.
-fn level(p: &mut Panel<'_>, row: &Value<'_>, x: f64, y: f64, step: f64) -> f64 {
-    let theme = &p.ctx.theme;
+fn level(p: &mut Panel, ctx: &Context<'_>, row: &Value<'_>, x: f64, y: f64, step: f64) -> f64 {
+    let theme = &ctx.theme;
     let width = p.width;
     let level = clip(
         &row.get("severity")
@@ -409,20 +356,21 @@ fn level(p: &mut Panel<'_>, row: &Value<'_>, x: f64, y: f64, step: f64) -> f64 {
     };
     let badge = if width < 160.0 { 23.0 } else { 46.0 };
     if failed {
-        p.rect([0.0, y, width, step - 1.0], theme.bad, 0.05, 0.0);
+        p.rounded_rect([0.0, y, width, step - 1.0], theme.bad, 0.05, 0.0);
     }
-    p.rect([x, y + 4.0, badge, step - 8.0], color, 0.12, 3.0);
+    p.rounded_rect([x, y + 4.0, badge, step - 8.0], color, 0.12, 3.0);
     let label = if badge == 23.0 {
         clip(&level, 3)
     } else {
         &level
     };
-    p.text(
+    text(
+        p,
         x + badge / 2.0,
         y + step / 2.0,
         badge - 4.0,
         label,
-        Font {
+        LabelStyle {
             fill: color,
             size: 10.0,
             weight: 600,

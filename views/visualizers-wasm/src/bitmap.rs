@@ -4,6 +4,8 @@ use microscope_visualizer::{
     value::{Kind, Value},
 };
 
+use crate::chart::{check_uniform_rows, diff_caption, mask_image, previous};
+
 const MOST_WIDTH: f64 = 1200.0;
 const MOST_HEIGHT: f64 = 640.0;
 const OUTLINE: f64 = 4.0;
@@ -21,10 +23,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let raw = input.raw();
     let bitmap = bitmap_of(&raw)?;
     let Bitmap { columns, rows, .. } = bitmap;
-    let before = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| bitmap_of(&old.raw()).ok())
+    let before = previous(ctx, bitmap_of)
         .filter(|old| old.columns == columns && old.rows == rows && old.format == bitmap.format);
 
     let room = ctx.host().width.clamp(160.0, MOST_WIDTH);
@@ -68,26 +67,15 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 ));
             } else {
                 let [r, g, b] = mark;
-                marks.add(Image::new(
-                    whole.clone(),
-                    &Pixels::rgba(
-                        columns,
-                        changed
-                            .iter()
-                            .flat_map(|&c| if c { [r, g, b, 96] } else { [0; 4] })
-                            .collect::<Vec<u8>>(),
-                    ),
-                ));
+                marks.add(mask_image(whole.clone(), columns, &changed, [r, g, b, 96]));
             }
         }
-        caption.push(match changes {
-            0 => "unchanged since the stop before".to_owned(),
-            n => format!(
-                "{n} {} changed since the stop before, {}",
-                if n == 1 { "pixel" } else { "pixels" },
-                if outlined { "outlined" } else { "tinted" }
-            ),
-        });
+        caption.push(diff_caption(
+            changes,
+            "pixel",
+            "pixels",
+            if outlined { ", outlined" } else { ", tinted" },
+        ));
     }
     marks.add(whole.fill(Color::NONE).stroke(ctx.theme.line));
     if width > room {
@@ -124,13 +112,7 @@ fn bitmap_of<'a>(input: &Value<'a>) -> Result<Bitmap<'a>> {
     };
     let (bytes, columns) = if let Some(lines) = nested {
         let lines = lines.iter().map(byte_row).collect::<Result<Vec<_>>>()?;
-        let width = lines[0].len();
-        if let Some((r, row)) = lines.iter().enumerate().find(|(_, row)| row.len() != width) {
-            return Err(format!(
-                "row {r} holds {}, and row 0 holds {width}",
-                row.len()
-            ));
-        }
+        let width = check_uniform_rows(&lines)?;
         if per > 0 && width % per != 0 {
             return Err(format!(
                 "a row of {width} bytes is not whole {format} pixels"
