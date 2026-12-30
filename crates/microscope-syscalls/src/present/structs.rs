@@ -175,6 +175,101 @@ pub(super) struct Decode<'a, 'b> {
     pub context: super::Context<'b>,
 }
 
+macro_rules! struct_field_val {
+    ($dec:expr, $b:expr, u8($off:expr)) => {
+        $dec.number($b.u8($off)?)
+    };
+    ($dec:expr, $b:expr, u16($off:expr)) => {
+        $dec.number($b.u16($off)?)
+    };
+    ($dec:expr, $b:expr, u32($off:expr)) => {
+        $dec.number($b.u32($off)?)
+    };
+    ($dec:expr, $b:expr, i32($off:expr)) => {
+        $dec.number($b.i32($off)?)
+    };
+    ($dec:expr, $b:expr, u64($off:expr)) => {
+        $dec.number($b.u64($off)?)
+    };
+    ($dec:expr, $b:expr, i64($off:expr)) => {
+        $dec.number($b.i64($off)?)
+    };
+    ($dec:expr, $b:expr, hex_u32($off:expr)) => {
+        $dec.number(format!("{:#x}", $b.u32($off)?))
+    };
+    ($dec:expr, $b:expr, hex_u64($off:expr)) => {
+        $dec.number(format!("{:#x}", $b.u64($off)?))
+    };
+    ($dec:expr, $b:expr, oct_u64($off:expr)) => {
+        $dec.number(format!("0{:o}", $b.u64($off)?))
+    };
+    ($dec:expr, $b:expr, addr($off:expr)) => {
+        $dec.address($b.u64($off)?)
+    };
+    ($dec:expr, $b:expr, mode_u16($off:expr)) => {
+        $dec.mode(u32::from($b.u16($off)?))
+    };
+    ($dec:expr, $b:expr, limit($off:expr)) => {
+        $dec.limit($b.u64($off)?)
+    };
+    ($dec:expr, $b:expr, timespec($off:expr)) => {
+        $dec.timespec($b, $off, "tv_nsec")?
+    };
+    ($dec:expr, $b:expr, timeval($off:expr)) => {
+        $dec.timespec($b, $off, "tv_usec")?
+    };
+    ($dec:expr, $b:expr, bits_u32($off:expr, $table:expr)) => {
+        $dec.constant(bits($table, u64::from($b.u32($off)?)))
+    };
+    ($dec:expr, $b:expr, cstr($off:expr, $len:expr)) => {{
+        let raw = $b.0.get($off..$off + $len)?;
+        let text = raw.split(|&c| c == 0).next().unwrap_or(raw);
+        $dec.out
+            .push(Kind::String, format!("{:?}", String::from_utf8_lossy(text)));
+    }};
+    ($dec:expr, $b:expr, custom($body:expr)) => {
+        $body
+    };
+}
+
+macro_rules! struct_fields {
+    (
+        $dec:ident, $b:ident {
+            $first_name:literal : $first_kind:ident ( $($first_args:tt)* )
+            $(, $name:literal : $kind:ident ( $($args:tt)* ) )*
+            $(,)?
+        }
+    ) => {{
+        $dec.punct("{");
+        $dec.field($first_name);
+        struct_field_val!($dec, $b, $first_kind($($first_args)*));
+        $(
+            $dec.punct(", ");
+            $dec.field($name);
+            struct_field_val!($dec, $b, $kind($($args)*));
+        )*
+        $dec.punct("}");
+    }};
+    (
+        $dec:ident, $b:ident {
+            $first_name:literal : $first_kind:ident ( $($first_args:tt)* )
+            $(, $name:literal : $kind:ident ( $($args:tt)* ) )*
+            , ..
+        }
+    ) => {{
+        $dec.punct("{");
+        $dec.field($first_name);
+        struct_field_val!($dec, $b, $first_kind($($first_args)*));
+        $(
+            $dec.punct(", ");
+            $dec.field($name);
+            struct_field_val!($dec, $b, $kind($($args)*));
+        )*
+        $dec.more();
+        $dec.punct("}");
+    }};
+}
+
 impl Decode<'_, '_> {
     fn punct(&mut self, text: &str) {
         self.out.push(Kind::Punctuation, text);
@@ -289,14 +384,12 @@ impl Decode<'_, '_> {
                     -2 => self.constant("RSEQ_CPU_ID_REGISTRATION_FAILED"),
                     cpu => self.number(cpu),
                 }
-
                 self.punct(", ");
                 self.field("rseq_cs");
                 match b.u64(8)? {
                     0 => self.constant("NULL".to_owned()),
                     address => self.number(format!("{address:#x}")),
                 }
-
                 self.punct(", ");
                 self.field("flags");
                 self.number(b.u32(16)?);
@@ -307,32 +400,21 @@ impl Decode<'_, '_> {
                         self.number(b.u32(at)?);
                     }
                 }
-
                 if length >= 32 {
                     self.punct(", ");
                     self.field("slice_ctrl");
-                    self.punct("{");
-                    self.field("request");
-                    self.number(b.u8(28)?);
-                    self.punct(", ");
-                    self.field("granted");
-                    self.number(b.u8(29)?);
-                    self.punct(", ");
-                    self.field("__reserved");
-                    self.number(b.u16(30)?);
-                    self.punct("}");
-                }
-
-                if length >= 32 {
+                    struct_fields!(self, b {
+                        "request": u8(28),
+                        "granted": u8(29),
+                        "__reserved": u16(30),
+                    });
                     self.punct(", ");
                     self.field("__reserved");
                     self.number(if length >= 33 { b.u8(32)? } else { 0 });
                 }
-
                 if length > 33 {
                     self.more();
                 }
-
                 self.punct("}");
             }
             Struct::Stat => {
@@ -341,8 +423,7 @@ impl Decode<'_, '_> {
                 let mode = b.u32(24)?;
                 self.mode(mode);
                 self.punct(", ");
-
-                let kind = b.u32(24)? & 0o170_000;
+                let kind = mode & 0o170_000;
                 if kind == 0o020_000 || kind == 0o060_000 {
                     self.field("st_rdev");
                     self.number(makedev(b.u64(40)?));
@@ -350,142 +431,66 @@ impl Decode<'_, '_> {
                     self.field("st_size");
                     self.number(b.i64(48)?);
                 }
-
                 self.more();
                 self.punct("}");
             }
-            Struct::Statx => {
-                self.punct("{");
-                self.field("stx_mask");
-                self.number(format!("{:#x}", b.u32(0)?));
-                self.punct(", ");
-                self.field("stx_attributes");
-                self.number(b.u64(8)?);
-                self.punct(", ");
-                self.field("stx_mode");
-                self.mode(u32::from(b.u16(28)?));
-                self.punct(", ");
-                self.field("stx_size");
-                self.number(b.u64(40)?);
-                self.more();
-                self.punct("}");
-            }
-            Struct::Statfs => {
-                self.punct("{");
-                self.field("f_type");
-                self.number(format!("{:#x}", b.u64(0)?));
-                self.punct(", ");
-                self.field("f_bsize");
-                self.number(b.u64(8)?);
-                self.punct(", ");
-                self.field("f_blocks");
-                self.number(b.u64(16)?);
-                self.punct(", ");
-                self.field("f_bfree");
-                self.number(b.u64(24)?);
-                self.punct(", ");
-                self.field("f_bavail");
-                self.number(b.u64(32)?);
-                self.more();
-                self.punct("}");
-            }
+            Struct::Statx => struct_fields!(self, b {
+                "stx_mask": hex_u32(0),
+                "stx_attributes": u64(8),
+                "stx_mode": mode_u16(28),
+                "stx_size": u64(40),
+                ..
+            }),
+            Struct::Statfs => struct_fields!(self, b {
+                "f_type": hex_u64(0),
+                "f_bsize": u64(8),
+                "f_blocks": u64(16),
+                "f_bfree": u64(24),
+                "f_bavail": u64(32),
+                ..
+            }),
             Struct::Timespec => self.timespec(b, 0, "tv_nsec")?,
             Struct::Timeval => self.timespec(b, 0, "tv_usec")?,
-            Struct::Itimerval | Struct::Itimerspec => {
-                let (fraction, step) = if structure == Struct::Itimerval {
-                    ("tv_usec", 16)
-                } else {
-                    ("tv_nsec", 16)
-                };
-
-                self.punct("{");
-                self.field("it_interval");
-                self.timespec(b, 0, fraction)?;
-                self.punct(", ");
-                self.field("it_value");
-                self.timespec(b, step, fraction)?;
-                self.punct("}");
-            }
-            Struct::Timezone => {
-                self.punct("{");
-                self.field("tz_minuteswest");
-                self.number(b.i32(0)?);
-                self.punct(", ");
-                self.field("tz_dsttime");
-                self.number(b.i32(4)?);
-                self.punct("}");
-            }
-            Struct::Rlimit => {
-                self.punct("{");
-                self.field("rlim_cur");
-                self.limit(b.u64(0)?);
-                self.punct(", ");
-                self.field("rlim_max");
-                self.limit(b.u64(8)?);
-                self.punct("}");
-            }
-            Struct::Rusage => {
-                self.punct("{");
-                self.field("ru_utime");
-                self.timespec(b, 0, "tv_usec")?;
-                self.punct(", ");
-                self.field("ru_stime");
-                self.timespec(b, 16, "tv_usec")?;
-                self.punct(", ");
-                self.field("ru_maxrss");
-                self.number(b.i64(32)?);
-                self.more();
-                self.punct("}");
-            }
-            Struct::Utsname => {
-                let field = |at: usize| {
-                    let raw = b.0.get(at..at + 65)?;
-                    let text = raw.split(|&c| c == 0).next().unwrap_or(raw);
-                    Some(format!("{:?}", String::from_utf8_lossy(text)))
-                };
-
-                self.punct("{");
-                self.field("sysname");
-                self.out.push(Kind::String, field(0)?);
-                self.punct(", ");
-                self.field("nodename");
-                self.out.push(Kind::String, field(65)?);
-                self.more();
-
-                self.punct("}");
-            }
-            Struct::Sysinfo => {
-                self.punct("{");
-                self.field("uptime");
-                self.number(b.i64(0)?);
-                self.punct(", ");
-                self.field("totalram");
-                self.number(b.u64(32)?);
-                self.punct(", ");
-                self.field("freeram");
-                self.number(b.u64(40)?);
-                self.punct(", ");
-                self.field("procs");
-                self.number(b.u16(80)?);
-                self.more();
-                self.punct("}");
-            }
-            Struct::Tms => {
-                self.punct("{");
-                for (position, name) in ["tms_utime", "tms_stime", "tms_cutime", "tms_cstime"]
-                    .iter()
-                    .enumerate()
-                {
-                    if position > 0 {
-                        self.punct(", ");
-                    }
-
-                    self.field(name);
-                    self.number(b.i64(position * 8)?);
-                }
-
-                self.punct("}");
-            }
+            Struct::Itimerval => struct_fields!(self, b {
+                "it_interval": timeval(0),
+                "it_value": timeval(16),
+            }),
+            Struct::Itimerspec => struct_fields!(self, b {
+                "it_interval": timespec(0),
+                "it_value": timespec(16),
+            }),
+            Struct::Timezone => struct_fields!(self, b {
+                "tz_minuteswest": i32(0),
+                "tz_dsttime": i32(4),
+            }),
+            Struct::Rlimit => struct_fields!(self, b {
+                "rlim_cur": limit(0),
+                "rlim_max": limit(8),
+            }),
+            Struct::Rusage => struct_fields!(self, b {
+                "ru_utime": timeval(0),
+                "ru_stime": timeval(16),
+                "ru_maxrss": i64(32),
+                ..
+            }),
+            Struct::Utsname => struct_fields!(self, b {
+                "sysname": cstr(0, 65),
+                "nodename": cstr(65, 65),
+                ..
+            }),
+            Struct::Sysinfo => struct_fields!(self, b {
+                "uptime": i64(0),
+                "totalram": u64(32),
+                "freeram": u64(40),
+                "procs": u16(80),
+                ..
+            }),
+            Struct::Tms => struct_fields!(self, b {
+                "tms_utime": i64(0),
+                "tms_stime": i64(8),
+                "tms_cutime": i64(16),
+                "tms_cstime": i64(24),
+            }),
             Struct::Sigaction => {
                 let handler = b.u64(0)?;
                 let flags = b.u64(8)?;
@@ -496,7 +501,6 @@ impl Decode<'_, '_> {
                     1 => self.constant("SIG_IGN"),
                     _ => self.address(handler),
                 }
-
                 self.punct(", ");
                 self.field("sa_mask");
                 self.constant(sigset(b.0.get(24..32)?));
@@ -508,31 +512,17 @@ impl Decode<'_, '_> {
                     self.field("sa_restorer");
                     self.address(b.u64(16)?);
                 }
-
                 self.punct("}");
             }
             Struct::Sigset => self.constant(sigset(b.0)),
-            Struct::Msghdr => {
-                self.punct("{");
-                self.field("msg_name");
-                self.address(b.u64(0)?);
-                self.punct(", ");
-                self.field("msg_namelen");
-                self.number(b.u32(8)?);
-                self.punct(", ");
-                self.field("msg_iov");
-                self.address(b.u64(16)?);
-                self.punct(", ");
-                self.field("msg_iovlen");
-                self.number(b.u64(24)?);
-                self.punct(", ");
-                self.field("msg_controllen");
-                self.number(b.u64(40)?);
-                self.punct(", ");
-                self.field("msg_flags");
-                self.constant(bits(MSG_FLAGS_FIELD, u64::from(b.u32(48)?)));
-                self.punct("}");
-            }
+            Struct::Msghdr => struct_fields!(self, b {
+                "msg_name": addr(0),
+                "msg_namelen": u32(8),
+                "msg_iov": addr(16),
+                "msg_iovlen": u64(24),
+                "msg_controllen": u64(40),
+                "msg_flags": bits_u32(48, MSG_FLAGS_FIELD),
+            }),
             Struct::Sockaddr => {
                 let length = match self.spec.args.get(self.index).copied() {
                     Some(Arg::Mem {
@@ -566,12 +556,10 @@ impl Decode<'_, '_> {
             }
             Struct::Fds2 => {
                 let process = self.event.process;
-
                 let made = super::Context {
                     before: false,
                     ..self.context
                 };
-
                 self.punct("[");
                 super::descriptor(self.out, process, b.i32(0)?.into(), made);
                 self.punct(", ");
@@ -579,68 +567,43 @@ impl Decode<'_, '_> {
                 self.punct("]");
             }
             Struct::Siginfo => siginfo(self.out, b.0)?,
-            Struct::CloneArgs => {
-                self.punct("{");
-                self.field("flags");
-                let flags = sets::set("clone").map_or_else(
-                    || format!("{:#x}", b.u64(0).unwrap_or(0)),
-                    |set| bits(set.names, b.u64(0).unwrap_or(0)),
-                );
-                self.constant(flags);
-                self.punct(", ");
-                self.field("exit_signal");
-                #[expect(clippy::cast_possible_truncation, reason = "a signal number")]
-                self.constant(super::signal(b.u64(32)? as i32));
-                self.punct(", ");
-                self.field("stack");
-                self.address(b.u64(40)?);
-                self.punct(", ");
-                self.field("stack_size");
-                self.number(format!("{:#x}", b.u64(48)?));
-                self.more();
-                self.punct("}");
-            }
-            Struct::OpenHow => {
-                self.punct("{");
-                self.field("flags");
-                let mut tokens = Tokens::default();
-                super::flags(&mut tokens, self.event, "open", b.u64(0)?);
-                self.out.0.extend(tokens.0);
-                self.punct(", ");
-                self.field("mode");
-                self.number(format!("0{:o}", b.u64(8)?));
-                self.punct(", ");
-                self.field("resolve");
-                self.number(format!("{:#x}", b.u64(16)?));
-                self.punct("}");
-            }
-            Struct::Sigaltstack => {
-                self.punct("{");
-                self.field("ss_sp");
-                self.address(b.u64(0)?);
-                self.punct(", ");
-                self.field("ss_flags");
-                self.number(b.i32(8)?);
-                self.punct(", ");
-                self.field("ss_size");
-                self.number(b.u64(16)?);
-                self.punct("}");
-            }
-            Struct::SchedParam => {
-                self.punct("{");
-                self.field("sched_priority");
-                self.number(b.i32(0)?);
-                self.punct("}");
-            }
-            Struct::Utimbuf => {
-                self.punct("{");
-                self.field("actime");
-                self.number(b.i64(0)?);
-                self.punct(", ");
-                self.field("modtime");
-                self.number(b.i64(8)?);
-                self.punct("}");
-            }
+            Struct::CloneArgs => struct_fields!(self, b {
+                "flags": custom({
+                    let flags = sets::set("clone").map_or_else(
+                        || format!("{:#x}", b.u64(0).unwrap_or(0)),
+                        |set| bits(set.names, b.u64(0).unwrap_or(0)),
+                    );
+                    self.constant(flags);
+                }),
+                "exit_signal": custom({
+                    #[expect(clippy::cast_possible_truncation, reason = "a signal number")]
+                    self.constant(super::signal(b.u64(32)? as i32));
+                }),
+                "stack": addr(40),
+                "stack_size": hex_u64(48),
+                ..
+            }),
+            Struct::OpenHow => struct_fields!(self, b {
+                "flags": custom({
+                    let mut tokens = Tokens::default();
+                    super::flags(&mut tokens, self.event, "open", b.u64(0)?);
+                    self.out.0.extend(tokens.0);
+                }),
+                "mode": oct_u64(8),
+                "resolve": hex_u64(16),
+            }),
+            Struct::Sigaltstack => struct_fields!(self, b {
+                "ss_sp": addr(0),
+                "ss_flags": i32(8),
+                "ss_size": u64(16),
+            }),
+            Struct::SchedParam => struct_fields!(self, b {
+                "sched_priority": i32(0),
+            }),
+            Struct::Utimbuf => struct_fields!(self, b {
+                "actime": i64(0),
+                "modtime": i64(8),
+            }),
 
             Struct::Pollfd
             | Struct::EpollEvent
