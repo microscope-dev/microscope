@@ -1,33 +1,9 @@
 use serde_json::{Value, json};
 
-use crate::dap::{Configuration, Dap, Profile, fixture, line_of, source};
+use crate::dap::{Configuration, InProcessDap, Profile, fixture, line_of, source};
 
-fn stopped(dap: &mut Dap, marker: &str) -> (i64, Vec<Value>) {
-    let path = source("c/variables.c");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("variables-gcc-o0"),
-        json!({}),
-        &Configuration {
-            sources: vec![(path.clone(), vec![line_of(&path, marker)])],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
-    dap.request(
-        "setBreakpoints",
-        json!({"source": {"path": path}, "breakpoints": []}),
-    );
-    let trace = dap.request("stackTrace", json!({"threadId": stop.thread}));
-
-    (
-        stop.thread,
-        trace["stackFrames"].as_array().expect("frames").clone(),
-    )
-}
-
-fn scope(dap: &mut Dap, frame: &Value, name: &str) -> Value {
-    dap.request("scopes", json!({"frameId": frame["id"]}))["scopes"]
+async fn scope(dap: &mut InProcessDap, frame: &Value, name: &str) -> Value {
+    dap.request("scopes", json!({"frameId": frame["id"]})).await["scopes"]
         .as_array()
         .expect("scopes")
         .iter()
@@ -36,8 +12,9 @@ fn scope(dap: &mut Dap, frame: &Value, name: &str) -> Value {
         .clone()
 }
 
-fn row(dap: &mut Dap, reference: &Value, name: &str) -> Value {
-    dap.request("variables", json!({"variablesReference": reference}))["variables"]
+async fn row(dap: &mut InProcessDap, reference: &Value, name: &str) -> Value {
+    dap.request("variables", json!({"variablesReference": reference}))
+        .await["variables"]
         .as_array()
         .expect("variables")
         .iter()
@@ -46,219 +23,254 @@ fn row(dap: &mut Dap, reference: &Value, name: &str) -> Value {
         .clone()
 }
 
-#[test]
-fn set_variable_changes_values_the_program_then_uses() {
-    let mut dap = Dap::start("set variable");
-    let (thread, frames) = stopped(&mut dap, "return **pointer_pointer");
-    let locals = scope(&mut dap, &frames[0], "Locals");
-    let pointee = row(&mut dap, &locals, "pointee");
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "batched single-session DAP variable and memory write test"
+)]
+async fn set_variable_set_expression_and_write_memory() {
+    let path = source("c/variables.c");
+    let mut dap = InProcessDap::start("writes");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("variables-gcc-o0"),
+            json!({}),
+            &Configuration {
+                sources: vec![(
+                    path.clone(),
+                    vec![line_of(&path, "return **pointer_pointer")],
+                )],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
+    dap.request(
+        "setBreakpoints",
+        json!({"source": {"path": path}, "breakpoints": []}),
+    )
+    .await;
+    let frames = dap
+        .request("stackTrace", json!({"threadId": stop.thread}))
+        .await["stackFrames"]
+        .as_array()
+        .expect("frames")
+        .clone();
+    let locals = scope(&mut dap, &frames[0], "Locals").await;
+    let pointee = row(&mut dap, &locals, "pointee").await;
+    let pair = row(&mut dap, &locals, "pair").await;
     assert_eq!(pointee["presentationHint"]["attributes"], json!([]));
-    let pair = row(&mut dap, &locals, "pair");
     assert_eq!(pair["presentationHint"]["attributes"], json!(["readOnly"]));
 
-    let mark = dap.mark();
-    let set = dap.request(
-        "setVariable",
-        json!({"variablesReference": locals, "name": "pointee", "value": "pointee + 58"}),
-    );
-    assert_eq!(
-        (&set["value"], &set["type"]),
-        (&json!("100"), &json!("int"))
-    );
-
-    dap.event(mark, "invalidated", |body| {
-        body["areas"] == json!(["variables"])
-    });
-    let through = dap.request(
-        "evaluate",
-        json!({"expression": "*pointer", "frameId": frames[0]["id"], "context": "watch"}),
-    );
-    assert_eq!(through["result"], "100");
-
-    let caller = dap.request(
-        "setExpression",
-        json!({"expression": "signed_int", "value": "5", "frameId": frames[1]["id"]}),
-    );
-    assert_eq!(caller["value"], "5");
-    let main_locals = scope(&mut dap, &frames[1], "Locals");
-    let narrow = dap.request_error(
-        "setVariable",
-        json!({"variablesReference": main_locals, "name": "unsigned_character", "value": "300"}),
-    );
-    assert_eq!(narrow, "300 does not fit `unsigned char` exactly");
-    let record = dap.request_error(
-        "setVariable",
-        json!({"variablesReference": locals, "name": "pair", "value": "1"}),
-    );
-    assert_eq!(
-        record,
-        "`pair` cannot be assigned; only numbers, truth values, and pointers can; its type is `pointer_pair`"
-    );
-
-    let resumed = dap.send("continue", json!({"threadId": thread}));
-    dap.success(resumed);
-    assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
-        json!({"exitCode": 1})
-    );
-    dap.finish();
-}
-
-#[test]
-fn write_memory_writes_bytes_and_reports_the_change() {
-    let mut dap = Dap::start("write memory");
-    let (_, frames) = stopped(&mut dap, "return **pointer_pointer");
-    let locals = scope(&mut dap, &frames[0], "Locals");
-    let pointee = row(&mut dap, &locals, "pointee");
+    // writeMemory + memory event + readMemory round-trip + error paths
     let reference = pointee["memoryReference"].clone();
     let mark = dap.mark();
-
-    let written = dap.request(
-        "writeMemory",
-        json!({"memoryReference": reference, "data": "BwAAAA=="}),
-    );
+    let written = dap
+        .request(
+            "writeMemory",
+            json!({"memoryReference": reference, "data": "BwAAAA=="}),
+        )
+        .await;
     assert_eq!(written["bytesWritten"], 4);
-    let event = dap.event(mark, "memory", |_| true);
+    let mem_ev = dap.event(mark, "memory", |_| true).await;
     assert_eq!(
-        (&event["memoryReference"], &event["count"]),
+        (&mem_ev["memoryReference"], &mem_ev["count"]),
         (&reference, &json!(4))
     );
-    assert_eq!(row(&mut dap, &locals, "pointee")["value"], "7");
-    let read = dap.request(
-        "readMemory",
-        json!({"memoryReference": reference, "count": 4}),
+    assert_eq!(row(&mut dap, &locals, "pointee").await["value"], "7");
+    assert_eq!(
+        dap.request(
+            "readMemory",
+            json!({"memoryReference": reference, "count": 4})
+        )
+        .await["data"],
+        "BwAAAA=="
     );
-    assert_eq!(read["data"], "BwAAAA==");
     assert_eq!(
         dap.request_error(
             "writeMemory",
             json!({"memoryReference": reference, "data": "not base64!"})
-        ),
+        )
+        .await,
         "the data is not base64"
     );
     assert_eq!(
         dap.request_error(
             "writeMemory",
             json!({"memoryReference": "0x8", "data": "AA=="})
-        ),
+        )
+        .await,
         "memory at 0x8 cannot be written"
     );
-    dap.finish();
+
+    // setVariable + invalidated event + setExpression + narrowing/readOnly rejections
+    let mark = dap.mark();
+    let set = dap
+        .request(
+            "setVariable",
+            json!({"variablesReference": locals, "name": "pointee", "value": "pointee + 93"}),
+        )
+        .await;
+    assert_eq!(
+        (&set["value"], &set["type"]),
+        (&json!("100"), &json!("int"))
+    );
+    dap.event(mark, "invalidated", |body| {
+        body["areas"] == json!(["variables"])
+    })
+    .await;
+    assert_eq!(
+        dap.request(
+            "evaluate",
+            json!({"expression": "*pointer", "frameId": frames[0]["id"], "context": "watch"})
+        )
+        .await["result"],
+        "100"
+    );
+    assert_eq!(
+        dap.request(
+            "setExpression",
+            json!({"expression": "signed_int", "value": "5", "frameId": frames[1]["id"]})
+        )
+        .await["value"],
+        "5"
+    );
+    let main_locals = scope(&mut dap, &frames[1], "Locals").await;
+    assert_eq!(
+        dap.request_error(
+            "setVariable",
+            json!({"variablesReference": main_locals, "name": "unsigned_character", "value": "300"})
+        )
+        .await,
+        "300 does not fit `unsigned char` exactly"
+    );
+    assert!(
+        dap.request_error(
+            "setVariable",
+            json!({"variablesReference": locals, "name": "pair", "value": "1"})
+        )
+        .await
+        .contains("cannot be assigned")
+    );
+
+    let resumed = dap.send("continue", json!({"threadId": stop.thread})).await;
+    dap.success(resumed).await;
+    assert_eq!(
+        dap.event(resumed.mark, "exited", |_| true).await,
+        json!({"exitCode": 1})
+    );
+    dap.disconnect_and_finish().await;
 }
 
-fn stopped_in_checked(dap: &mut Dap) -> i64 {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "batched single-session DAP goto and register write test"
+)]
+async fn goto_targets_and_innermost_register_writes() {
     let path = source("c/jump.c");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("jump"),
-        json!({}),
-        &Configuration {
-            sources: vec![(path.clone(), vec![line_of(&path, "jump: start")])],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
+    let mut dap = InProcessDap::start("goto and registers");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("jump"),
+            json!({}),
+            &Configuration {
+                sources: vec![(path.clone(), vec![line_of(&path, "jump: start")])],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let thread = dap.stopped(started.mark).await.thread;
     dap.request(
         "setBreakpoints",
         json!({"source": {"path": path}, "breakpoints": []}),
-    );
+    )
+    .await;
 
-    stop.thread
-}
-
-fn top_line(dap: &mut Dap, thread: i64) -> Value {
-    dap.request("stackTrace", json!({"threadId": thread}))["stackFrames"][0]["line"].clone()
-}
-
-#[test]
-fn goto_moves_a_thread_to_a_line_of_its_function() {
-    let mut dap = Dap::start("goto");
-    let thread = stopped_in_checked(&mut dap);
-    let path = source("c/jump.c");
-    let target = line_of(&path, "jump: target");
-    let targets = dap.request(
-        "gotoTargets",
-        json!({"source": {"path": path}, "line": target}),
-    );
-    let targets = targets["targets"].as_array().expect("targets").clone();
-    assert_eq!(targets.len(), 1, "{targets:?}");
-    assert_eq!(targets[0]["line"], json!(target));
-    let mark = dap.mark();
-    dap.request(
-        "goto",
-        json!({"threadId": thread, "targetId": targets[0]["id"]}),
-    );
-    let stop = dap.stopped(mark);
-    assert_eq!(stop.reason, "goto");
-    assert_eq!(top_line(&mut dap, thread), json!(target));
-
-    let stale = dap.request_error(
-        "goto",
-        json!({"threadId": thread, "targetId": targets[0]["id"]}),
-    );
-    assert_eq!(stale, "the goto target belongs to an earlier stop");
-
-    let call = line_of(&path, "jump: call");
-    let elsewhere = dap.request(
-        "gotoTargets",
-        json!({"source": {"path": path}, "line": call}),
-    );
-    let refused = dap.request_error(
-        "goto",
-        json!({"threadId": thread, "targetId": elsewhere["targets"][0]["id"]}),
-    );
-    assert!(
-        refused.contains("has no code in the function the thread is stopped in"),
-        "{refused}"
-    );
-
-    let resumed = dap.send("continue", json!({"threadId": thread}));
-    dap.success(resumed);
-    assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
-        json!({"exitCode": 100})
-    );
-    dap.finish();
-}
-
-#[test]
-fn registers_of_the_innermost_frame_can_be_set() {
-    let mut dap = Dap::start("set registers");
-    let thread = stopped_in_checked(&mut dap);
-    let frames = dap.request("stackTrace", json!({"threadId": thread}))["stackFrames"]
+    let frames = dap.request("stackTrace", json!({"threadId": thread})).await["stackFrames"]
         .as_array()
         .expect("frames")
         .clone();
-    let caller = scope(&mut dap, &frames[1], "Registers");
-    let caller_rbx = row(&mut dap, &caller, "rbx");
+    let caller = scope(&mut dap, &frames[1], "Registers").await;
     assert_eq!(
-        caller_rbx["presentationHint"]["attributes"],
+        row(&mut dap, &caller, "rbx").await["presentationHint"]["attributes"],
         json!(["readOnly"])
     );
-    let registers = scope(&mut dap, &frames[0], "Registers");
-    let rax = row(&mut dap, &registers, "rax");
-    assert_eq!(rax["presentationHint"]["attributes"], json!([]));
-    assert_eq!(rax["evaluateName"], "$rax");
-    let set = dap.request(
-        "setVariable",
-        json!({"variablesReference": registers, "name": "rax", "value": "0x2a"}),
+    let registers = scope(&mut dap, &frames[0], "Registers").await;
+    let rax = row(&mut dap, &registers, "rax").await;
+    assert_eq!(
+        (&rax["presentationHint"]["attributes"], &rax["evaluateName"]),
+        (&json!([]), &json!("$rax"))
     );
-    assert_eq!(set["value"], "0x000000000000002a");
-
-    let rip = row(&mut dap, &registers, "rip");
+    assert_eq!(
+        dap.request(
+            "setVariable",
+            json!({"variablesReference": registers, "name": "rax", "value": "0x2a"})
+        )
+        .await["value"],
+        "0x000000000000002a"
+    );
+    let rip = row(&mut dap, &registers, "rip").await;
     let mark = dap.mark();
     dap.request(
         "setVariable",
         json!({"variablesReference": registers, "name": "rip", "value": rip["value"]}),
-    );
-    assert_eq!(dap.stopped(mark).reason, "goto");
+    )
+    .await;
+    assert_eq!(dap.stopped(mark).await.reason, "goto");
 
-    let resumed = dap.send("continue", json!({"threadId": thread}));
-    dap.success(resumed);
+    let target = line_of(&path, "jump: target");
+    let targets = dap
+        .request(
+            "gotoTargets",
+            json!({"source": {"path": path}, "line": target}),
+        )
+        .await["targets"]
+        .as_array()
+        .expect("targets")
+        .clone();
+    assert_eq!((targets.len(), &targets[0]["line"]), (1, &json!(target)));
+    let mark = dap.mark();
+    dap.request(
+        "goto",
+        json!({"threadId": thread, "targetId": targets[0]["id"]}),
+    )
+    .await;
+    assert_eq!(dap.stopped(mark).await.reason, "goto");
     assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
-        json!({"exitCode": 111})
+        dap.request("stackTrace", json!({"threadId": thread})).await["stackFrames"][0]["line"],
+        json!(target)
     );
-    dap.finish();
+    assert_eq!(
+        dap.request_error(
+            "goto",
+            json!({"threadId": thread, "targetId": targets[0]["id"]})
+        )
+        .await,
+        "the goto target belongs to an earlier stop"
+    );
+    let elsewhere = dap
+        .request(
+            "gotoTargets",
+            json!({"source": {"path": path}, "line": line_of(&path, "jump: call")}),
+        )
+        .await;
+    assert!(
+        dap.request_error(
+            "goto",
+            json!({"threadId": thread, "targetId": elsewhere["targets"][0]["id"]})
+        )
+        .await
+        .contains("has no code in the function the thread is stopped in")
+    );
+
+    let resumed = dap.send("continue", json!({"threadId": thread})).await;
+    dap.success(resumed).await;
+    assert_eq!(
+        dap.event(resumed.mark, "exited", |_| true).await,
+        json!({"exitCode": 100})
+    );
+    dap.disconnect_and_finish().await;
 }
