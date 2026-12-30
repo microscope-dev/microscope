@@ -167,6 +167,44 @@ pub fn stat_start_time(stat: &[u8]) -> Option<u64> {
     decimal(stat_field(stat, 19)?)
 }
 
+pub fn stat_parent_pid(stat: &[u8]) -> Option<u32> {
+    u32::try_from(decimal(stat_field(stat, 1)?)?).ok()
+}
+
+pub fn read_stat_parent_pid(pid: u32) -> Option<u32> {
+    stat_parent_pid(&read_path(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Parses `(user_ticks + child_user_ticks, kernel_ticks + child_kernel_ticks)`
+/// from `/proc/<pid>/stat` (fields 14–17: `utime`, `stime`, `cutime`, `cstime`).
+pub fn stat_cpu_ticks(stat: &[u8]) -> Option<(u64, u64)> {
+    let user = decimal(stat_field(stat, 11)?)?;
+    let kernel = decimal(stat_field(stat, 12)?)?;
+    let child_user = decimal(stat_field(stat, 13)?)?;
+    let child_kernel = decimal(stat_field(stat, 14)?)?;
+    Some((
+        user.saturating_add(child_user),
+        kernel.saturating_add(child_kernel),
+    ))
+}
+
+pub fn read_stat_cpu_ticks(pid: u32) -> Option<(u64, u64)> {
+    stat_cpu_ticks(&read_path(format!("/proc/{pid}/stat")).ok()?)
+}
+
+pub fn stat_num_threads(stat: &[u8]) -> Option<u64> {
+    decimal(stat_field(stat, 17)?)
+}
+
+pub fn process_ended_single_thread(pid: u32) -> bool {
+    if !valid_pid(pid) {
+        return true;
+    }
+    read_path(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        matches!(stat_state(&stat), Some(b'Z' | b'X')) && stat_num_threads(&stat) == Some(1)
+    })
+}
+
 pub fn stat_state(stat: &[u8]) -> Option<u8> {
     stat_field(stat, 0)?.first().copied()
 }
@@ -239,6 +277,65 @@ pub fn hex_field(status: &[u8], key: &[u8]) -> Option<u64> {
         return None;
     }
     u64::from_str_radix(std::str::from_utf8(value).ok()?, 16).ok()
+}
+
+pub fn process_has_cap_eff(mask: u64) -> bool {
+    read_path("/proc/self/status")
+        .ok()
+        .and_then(|status| hex_field(&status, b"CapEff:"))
+        .is_some_and(|eff| eff & mask != 0)
+}
+
+pub fn own_namespace_pid(pid: u32) -> Option<u32> {
+    let status = read_path(format!("/proc/{pid}/status")).ok()?;
+    namespace_ids(&status)?.last().copied()
+}
+
+pub fn read_tgid(tid: u32) -> Option<u32> {
+    let status = read_path(format!("/proc/{tid}/status")).ok()?;
+    tgid(&status)
+}
+
+pub fn read_lineage(tid: u32) -> (Option<u32>, Option<u32>) {
+    let Ok(status) = read_path(format!("/proc/{tid}/status")) else {
+        return (None, None);
+    };
+    let process = tgid(&status);
+    let parent = if process == Some(tid) {
+        field(&status, b"PPid:")
+            .and_then(|v| decimal(v.trim_ascii()))
+            .and_then(|v| u32::try_from(v).ok())
+    } else {
+        process
+    };
+    (process, parent)
+}
+
+pub fn read_process_threads(pid: u32) -> std::io::Result<Vec<u32>> {
+    let mut threads = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/{pid}/task"))? {
+        if let Some(tid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+            .filter(|tid| valid_pid(*tid))
+        {
+            threads.push(tid);
+        }
+    }
+    threads.sort_unstable();
+    Ok(threads)
+}
+
+pub fn fd_is_cloexec(process: u32, fd: i64) -> bool {
+    const O_CLOEXEC: u64 = 0o2_000_000;
+    read_path(format!("/proc/{process}/fdinfo/{fd}"))
+        .ok()
+        .as_deref()
+        .and_then(|info| field(info, b"flags:"))
+        .and_then(|flags| std::str::from_utf8(flags.trim_ascii()).ok())
+        .and_then(|flags| u64::from_str_radix(flags, 8).ok())
+        .is_some_and(|flags| flags & O_CLOEXEC != 0)
 }
 
 pub use crate::backend::types::Asleep;

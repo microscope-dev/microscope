@@ -158,14 +158,11 @@ pub fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
 
 #[must_use]
 pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
-    let mut threads: Vec<crate::ThreadId> = fs::read_dir(format!("/proc/{pid}/task"))
+    super::proc_status::read_process_threads(pid)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .map(crate::ThreadId::new)
-        .collect();
-    threads.sort_unstable();
-    threads
+        .map(|tid| crate::ThreadId::new(u64::from(tid)))
+        .collect()
 }
 
 pub fn pid_namespace_id(pid: u32) -> std::result::Result<(u64, u64), String> {
@@ -212,14 +209,10 @@ pub fn hardware_cycles_error_detail(error: &io::Error) -> String {
 
 #[must_use]
 pub fn process_began_by(pid: u32, time: i64) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let ticks = stat
-        .rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .and_then(|rest| rest.split_whitespace().nth(19))
-        .and_then(|ticks| ticks.parse::<i128>().ok());
+    let ticks = i32::try_from(pid)
+        .ok()
+        .and_then(super::proc_status::process_start_time)
+        .map(i128::from);
     let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
         .ok()
         .flatten()

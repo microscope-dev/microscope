@@ -81,12 +81,7 @@ fn exits(process: u32) -> Option<OwnedFd> {
 }
 
 fn ended(process: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{process}/stat")).map_or(true, |stat| {
-        stat.rsplit_once(") ").is_some_and(|(_, rest)| {
-            (rest.starts_with('Z') || rest.starts_with('X'))
-                && rest.split_whitespace().nth(17) == Some("1")
-        })
-    })
+    super::super::proc_status::process_ended_single_thread(process)
 }
 
 pub struct Engine {

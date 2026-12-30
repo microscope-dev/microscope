@@ -219,10 +219,7 @@ pub(super) fn into_rings_with_bpf(
 
 pub(super) fn has_cap_ipc_lock() -> bool {
     const CAP_IPC_LOCK_BIT: u32 = 14;
-    std::fs::read("/proc/self/status")
-        .ok()
-        .and_then(|status| super::super::proc_status::hex_field(&status, b"CapEff:"))
-        .is_some_and(|eff| eff & (1_u64 << CAP_IPC_LOCK_BIT) != 0)
+    super::super::proc_status::process_has_cap_eff(1_u64 << CAP_IPC_LOCK_BIT)
 }
 
 /// Largest power-of-two per-CPU ring page count expected to fit within the
@@ -467,19 +464,7 @@ pub fn probe_hardware_cycles(
 }
 
 pub(super) fn threads(pid: u32) -> std::io::Result<Vec<u32>> {
-    let mut threads = Vec::new();
-    for entry in std::fs::read_dir(format!("/proc/{pid}/task"))? {
-        if let Some(tid) = entry?
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        {
-            threads.push(tid);
-        }
-    }
-
-    threads.sort_unstable();
-    Ok(threads)
+    super::super::proc_status::read_process_threads(pid)
 }
 
 #[must_use]
@@ -498,13 +483,7 @@ pub fn descendants_except(pid: u32, skip: &std::collections::BTreeSet<u32>) -> V
         else {
             continue;
         };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{process}/stat")) else {
-            continue;
-        };
-        let parent = stat
-            .rfind(')')
-            .and_then(|end| stat[end + 1..].split_whitespace().nth(1)?.parse().ok());
-        if let Some(parent) = parent {
+        if let Some(parent) = super::super::proc_status::read_stat_parent_pid(process) {
             children.entry(parent).or_default().push(process);
         }
     }

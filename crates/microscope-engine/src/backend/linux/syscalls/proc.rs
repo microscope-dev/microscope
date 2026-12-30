@@ -35,12 +35,7 @@ impl TrackedProcess {
     }
 
     fn refresh_threads(&mut self, pid: u32) -> Option<Vec<u32>> {
-        let entries = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
-        let mut tids: Vec<u32> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-            .collect();
-        tids.sort_unstable();
+        let tids = super::super::proc_status::read_process_threads(pid).ok()?;
 
         let kept = tids.get(..MOST_KEPT_THREADS).unwrap_or(&tids);
         self.files

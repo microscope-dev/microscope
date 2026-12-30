@@ -181,13 +181,9 @@ pub fn attached_process_threads(
     };
     let proc_name = read_comm(format!("/proc/{pid}/comm"));
     let mut threads = Vec::new();
-    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-        let mut tids: Vec<crate::model::Tid> = tasks
-            .filter_map(|task| task.ok()?.file_name().to_str()?.parse().ok())
-            .map(crate::model::Tid::new)
-            .collect();
-        tids.sort_unstable();
-        for tid in tids {
+    if let Ok(tids) = proc_status::read_process_threads(pid) {
+        for raw_tid in tids {
+            let tid = crate::model::Tid::new(raw_tid);
             let tname = read_comm(format!("/proc/{pid}/task/{tid}/comm"));
             threads.push((tid, tname));
         }

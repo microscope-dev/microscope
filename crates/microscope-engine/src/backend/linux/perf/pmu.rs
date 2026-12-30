@@ -665,10 +665,9 @@ fn open_topdown_for_tids(
 fn may_open_kernel_counter() -> bool {
     const CAP_SYS_ADMIN: u32 = 21;
     const CAP_PERFMON: u32 = 38;
-    std::fs::read("/proc/self/status")
-        .ok()
-        .and_then(|status| super::super::proc_status::hex_field(&status, b"CapEff:"))
-        .is_some_and(|eff| eff & ((1_u64 << CAP_SYS_ADMIN) | (1_u64 << CAP_PERFMON)) != 0)
+    super::super::proc_status::process_has_cap_eff(
+        (1_u64 << CAP_SYS_ADMIN) | (1_u64 << CAP_PERFMON),
+    )
 }
 
 /// Opens a hardware `cycles` counter covering both user and kernel modes so
@@ -748,23 +747,7 @@ impl ProcCpuTracker {
 }
 
 fn read_proc_stat_cpu(pid: u32) -> Option<(u64, u64)> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    parse_proc_stat_cpu(&text)
-}
-
-fn parse_proc_stat_cpu(text: &str) -> Option<(u64, u64)> {
-    let after_comm = text.rsplit_once(')')?.1;
-    let mut fields = after_comm.split_whitespace();
-    // After `comm`, index 0 is `state` (field 3 in proc(5)):
-    // utime=14 (idx 11), stime=15 (idx 12), cutime=16 (idx 13), cstime=17 (idx 14).
-    let user_ticks: u64 = fields.nth(11)?.parse().ok()?;
-    let kernel_ticks: u64 = fields.next()?.parse().ok()?;
-    let child_user: u64 = fields.next()?.parse().ok()?;
-    let child_kernel: u64 = fields.next()?.parse().ok()?;
-    Some((
-        user_ticks.saturating_add(child_user),
-        kernel_ticks.saturating_add(child_kernel),
-    ))
+    super::super::proc_status::read_stat_cpu_ticks(pid)
 }
 
 pub(super) fn tick_nanos() -> Option<u64> {
@@ -808,12 +791,13 @@ pub(super) fn clock_kernel_cap(
 
 #[cfg(test)]
 mod proc_cpu_tests {
-    use super::{clock_kernel_cap, parse_proc_stat_cpu};
+    use super::clock_kernel_cap;
+    use crate::backend::linux::proc_status::stat_cpu_ticks;
 
     #[test]
     fn parses_user_and_kernel_ticks_with_spaces_and_parens_in_comm() {
-        let stat = "1234 (py (worker) 1) R 1 2 3 4 5 6 7 8 9 10 42 18 5 7 20 0 1 0 99";
-        assert_eq!(parse_proc_stat_cpu(stat), Some((47, 25)));
+        let stat = b"1234 (py (worker) 1) R 1 2 3 4 5 6 7 8 9 10 42 18 5 7 20 0 1 0 99";
+        assert_eq!(stat_cpu_ticks(stat), Some((47, 25)));
     }
 
     #[test]

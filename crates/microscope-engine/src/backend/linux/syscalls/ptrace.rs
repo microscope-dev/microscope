@@ -60,37 +60,11 @@ impl Memory for ProcessMemory {
 }
 
 fn lineage(tid: u32) -> (Option<u32>, Option<u32>) {
-    let Ok(status) = std::fs::read_to_string(format!("/proc/{tid}/status")) else {
-        return (None, None);
-    };
-
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))?
-            .trim()
-            .parse::<u32>()
-            .ok()
-    };
-
-    let process = field("Tgid:");
-    let parent = if process == Some(tid) {
-        field("PPid:")
-    } else {
-        process
-    };
-
-    (process, parent)
+    super::super::proc_status::read_lineage(tid)
 }
 
 fn tgid_of(tid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("Tgid:"))?
-        .trim()
-        .parse()
-        .ok()
+    super::super::proc_status::read_tgid(tid)
 }
 
 fn descriptor(process: u32, fd: i64, time: u64, made: bool) -> Option<TraceEvent> {
@@ -110,12 +84,7 @@ fn descriptor(process: u32, fd: i64, time: u64, made: bool) -> Option<TraceEvent
 
     let path = format!("/proc/{process}/fd/{fd}");
     let link = std::fs::read_link(&path).ok()?;
-    let flags = std::fs::read_to_string(format!("/proc/{process}/fdinfo/{fd}")).ok();
-    let cloexec = flags
-        .as_deref()
-        .and_then(|info| info.lines().find_map(|line| line.strip_prefix("flags:")))
-        .and_then(|flags| u64::from_str_radix(flags.trim(), 8).ok())
-        .is_some_and(|flags| flags & 0o2_000_000 != 0);
+    let cloexec = super::super::proc_status::fd_is_cloexec(process, fd);
     let device = std::fs::metadata(&path).ok().and_then(|metadata| {
         let kind = metadata.file_type();
         (kind.is_char_device() || kind.is_block_device()).then(|| Device {
