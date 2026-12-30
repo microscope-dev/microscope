@@ -11,6 +11,7 @@ pub mod syscalls;
 pub mod table;
 pub mod tasks;
 pub mod terminal;
+pub mod units;
 pub mod value;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -328,90 +328,7 @@ pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
     })
 }
 
-/// Parses compound durations like `15m`, `1h`, `1d12h`, `2w3d4h5m6s`, `500ms`.
-pub fn parse_compound_duration_ns(input: &str) -> Result<i64> {
-    let s = input.trim();
-    if s.is_empty() {
-        bail!("empty duration");
-    }
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let mut total_ns: i64 = 0;
-    while i < bytes.len() {
-        let start_num = i;
-        while i < bytes.len() && bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-        if i == start_num {
-            bail!("invalid duration '{input}': expected digits before unit");
-        }
-        let num_str = s
-            .get(start_num..i)
-            .ok_or_else(|| anyhow::anyhow!("invalid duration '{input}'"))?;
-        let val: i64 = num_str
-            .parse()
-            .with_context(|| format!("invalid number in duration '{input}'"))?;
-        let start_unit = i;
-        while i < bytes.len() && bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
-        }
-        let unit = s
-            .get(start_unit..i)
-            .ok_or_else(|| anyhow::anyhow!("invalid unit in duration '{input}'"))?;
-        let mult: i64 = match unit {
-            "ns" => 1,
-            "us" | "µs" => 1_000,
-            "ms" => 1_000_000,
-            "s" => 1_000_000_000,
-            "m" => 60 * 1_000_000_000,
-            "h" => 3600 * 1_000_000_000,
-            "d" => 86_400 * 1_000_000_000,
-            "w" => 7 * 86_400 * 1_000_000_000,
-            "" => bail!("missing unit in duration '{input}' (use s, m, h, d, w)"),
-            other => bail!("unknown duration unit '{other}' in '{input}' (use ms, s, m, h, d, w)"),
-        };
-        let part = val
-            .checked_mul(mult)
-            .ok_or_else(|| anyhow::anyhow!("duration overflow in '{input}'"))?;
-        total_ns = total_ns
-            .checked_add(part)
-            .ok_or_else(|| anyhow::anyhow!("duration overflow in '{input}'"))?;
-    }
-    if total_ns <= 0 {
-        bail!("duration must be positive, got '{input}'");
-    }
-    Ok(total_ns)
-}
-
-/// Parses byte sizes like `2GB`, `512MB`, `100MiB`, `1024`.
-pub fn parse_byte_size(input: &str) -> Result<u64> {
-    let s = input.trim();
-    if s.is_empty() {
-        bail!("empty byte size");
-    }
-    let idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let num_part = s
-        .get(..idx)
-        .ok_or_else(|| anyhow::anyhow!("invalid byte size '{input}'"))?;
-    let unit_part = s.get(idx..).unwrap_or("").trim().to_ascii_uppercase();
-    let val: u64 = num_part
-        .parse()
-        .with_context(|| format!("invalid byte size '{input}'"))?;
-    let mult: u64 = match unit_part.as_str() {
-        "" | "B" => 1,
-        "K" | "KB" => 1_000,
-        "KI" | "KIB" => 1_024,
-        "M" | "MB" => 1_000_000,
-        "MI" | "MIB" => 1_024 * 1_024,
-        "G" | "GB" => 1_000_000_000,
-        "GI" | "GIB" => 1_024 * 1_024 * 1_024,
-        "T" | "TB" => 1_000_000_000_000,
-        "TI" | "TIB" => 1_024 * 1_024 * 1_024 * 1_024,
-        other => bail!("unknown size unit '{other}' in '{input}'"),
-    };
-    val.checked_mul(mult)
-        .ok_or_else(|| anyhow::anyhow!("byte size overflow in '{input}'"))
-}
+pub use crate::present::units::{parse_byte_size, parse_compound_duration_ns};
 
 /// Formats Unix nanoseconds as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
 #[must_use]
@@ -830,8 +747,6 @@ struct HttpChunkedReader<R: BufRead> {
     chunked: bool,
     chunk_remaining: usize,
     eof: bool,
-    buf: Vec<u8>,
-    pos: usize,
 }
 
 impl<R: BufRead> HttpChunkedReader<R> {
@@ -841,8 +756,6 @@ impl<R: BufRead> HttpChunkedReader<R> {
             chunked,
             chunk_remaining: 0,
             eof: false,
-            buf: Vec::new(),
-            pos: 0,
         }
     }
 }
@@ -855,20 +768,9 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
         if self.eof {
             return Ok(0);
         }
-        if self.pos < self.buf.len() {
-            let avail = self.buf.len() - self.pos;
-            let n = avail.min(out.len());
-            if let (Some(dst), Some(src)) = (out.get_mut(..n), self.buf.get(self.pos..self.pos + n))
-            {
-                dst.copy_from_slice(src);
-                self.pos += n;
-                return Ok(n);
-            }
-        }
         if self.chunk_remaining == 0 {
             let mut size_line = String::new();
-            let read = self.inner.read_line(&mut size_line)?;
-            if read == 0 {
+            if self.inner.read_line(&mut size_line)? == 0 {
                 self.eof = true;
                 return Ok(0);
             }
@@ -892,7 +794,6 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
         let n = self.inner.read(dst)?;
         self.chunk_remaining = self.chunk_remaining.saturating_sub(n);
         if self.chunk_remaining == 0 {
-            // Consume trailing CRLF after chunk payload.
             let mut crlf = [0u8; 2];
             let _ = self.inner.read_exact(&mut crlf);
         }
@@ -903,9 +804,14 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
 fn uds_send_request(
     sock_path: &Path,
     path: &str,
-    body: &[u8],
+    req: &SqlApiRequest,
     read_timeout: Option<Duration>,
-) -> Result<(u16, bool, BufReader<UnixStream>)> {
+    err_label: &str,
+) -> Result<(
+    BufReader<HttpChunkedReader<BufReader<UnixStream>>>,
+    UnixStream,
+)> {
+    let body = serde_json::to_vec(req)?;
     let mut stream = connect_socket(sock_path)
         .with_context(|| format!("failed to connect to {}", sock_path.display()))?;
     stream.set_read_timeout(read_timeout)?;
@@ -915,7 +821,7 @@ fn uds_send_request(
         body.len()
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(body)?;
+    stream.write_all(&body)?;
     stream.flush()?;
 
     let mut reader = BufReader::new(stream);
@@ -941,7 +847,15 @@ fn uds_send_request(
             chunked = true;
         }
     }
-    Ok((status, chunked, reader))
+    let cancel = reader.get_ref().try_clone()?;
+    let mut body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
+    if status >= 400 {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut body_reader, &mut text);
+        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
+        bail!("{err_label} (HTTP {status}): {msg}");
+    }
+    Ok((body_reader, cancel))
 }
 
 fn uds_post_json<T: for<'de> Deserialize<'de>>(
@@ -949,34 +863,16 @@ fn uds_post_json<T: for<'de> Deserialize<'de>>(
     path: &str,
     req: &SqlApiRequest,
 ) -> Result<T> {
-    let body = serde_json::to_vec(req)?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, path, &body, Some(CONTROL_TIMEOUT))?;
-    let mut body_reader = HttpChunkedReader::new(reader, chunked);
+    let (mut body_reader, _) =
+        uds_send_request(sock_path, path, req, Some(CONTROL_TIMEOUT), "query error")?;
     let mut resp_bytes = Vec::new();
     std::io::Read::read_to_end(&mut body_reader, &mut resp_bytes)?;
-    if status >= 400 {
-        let msg = serde_json::from_slice::<WireError>(&resp_bytes).map_or_else(
-            |_| String::from_utf8_lossy(&resp_bytes).into_owned(),
-            |e| e.error,
-        );
-        bail!("query error (HTTP {status}): {msg}");
-    }
     serde_json::from_slice(&resp_bytes).context("invalid JSON response from local query socket")
 }
 
 fn uds_post_ndjson(sock_path: &Path, path: &str, req: &SqlApiRequest) -> Result<ExecutedQuery> {
-    let body = serde_json::to_vec(req)?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, path, &body, Some(CONTROL_TIMEOUT))?;
-    let body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
-    if status >= 400 {
-        let mut text = String::new();
-        let mut r = body_reader;
-        let _ = std::io::Read::read_to_string(&mut r, &mut text);
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("query error (HTTP {status}): {msg}");
-    }
+    let (body_reader, _) =
+        uds_send_request(sock_path, path, req, Some(CONTROL_TIMEOUT), "query error")?;
     collect_ndjson(body_reader)
 }
 
@@ -986,26 +882,21 @@ pub(crate) fn local_follow(
     sql: &str,
     from_ns: i64,
 ) -> Result<(impl BufRead + use<>, UnixStream)> {
-    let body = serde_json::to_vec(&SqlApiRequest {
+    let req = SqlApiRequest {
         sql: sql.to_owned(),
         org: None,
         project_id: None,
         from_ns: Some(from_ns),
         to_ns: None,
         explain: false,
-    })?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, "/api/query/sql/follow", &body, None)?;
-    let cancel = reader.get_ref().try_clone()?;
-    let body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
-    if status >= 400 {
-        let mut text = String::new();
-        let mut r = body_reader;
-        let _ = std::io::Read::read_to_string(&mut r, &mut text);
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("query follow error (HTTP {status}): {msg}");
-    }
-    Ok((body_reader, cancel))
+    };
+    uds_send_request(
+        sock_path,
+        "/api/query/sql/follow",
+        &req,
+        None,
+        "query follow error",
+    )
 }
 
 /// What a server's refusal means, with the request it refused and what to

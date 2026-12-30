@@ -12,6 +12,7 @@ use super::cloud::{
     CONTROL_TIMEOUT, ca_file, fetch_projects, post_json_authed, resolve_org_id, signed_in,
 };
 use crate::present::table::{Column, Table};
+use crate::present::units::format_duration_compact_ns as format_ns;
 use crate::telemetry_cli::{parse_compound_duration_ns, parse_rfc3339_ns};
 
 #[derive(Subcommand)]
@@ -1050,19 +1051,6 @@ fn format_metric(val: f64, unit: &str) -> String {
         "cores" => format!("{val:.3} cores"),
         "" => format!("{val:.2}"),
         other => format!("{val:.2} {other}"),
-    }
-}
-
-fn format_ns(ns: f64) -> String {
-    let abs = ns.abs();
-    if abs >= 1e9 {
-        format!("{:.2}s", ns / 1e9)
-    } else if abs >= 1e6 {
-        format!("{:.1}ms", ns / 1e6)
-    } else if abs >= 1e3 {
-        format!("{:.1}us", ns / 1e3)
-    } else {
-        format!("{ns:.0}ns")
     }
 }
 

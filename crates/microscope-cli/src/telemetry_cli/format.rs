@@ -118,24 +118,7 @@ pub fn format_cell(col_ty: &str, val: &serde_json::Value) -> String {
     }
 }
 
-#[must_use]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "human-readable duration formatting accepts f64 precision"
-)]
-pub fn format_duration_human(ns: i64) -> String {
-    let abs = ns.unsigned_abs();
-    let sign = if ns < 0 { "-" } else { "" };
-    if abs < 1_000 {
-        format!("{sign}{abs}ns")
-    } else if abs < 1_000_000 {
-        format!("{sign}{:.1}us", (abs as f64) / 1_000.0)
-    } else if abs < 1_000_000_000 {
-        format!("{sign}{:.2}ms", (abs as f64) / 1_000_000.0)
-    } else {
-        format!("{sign}{:.3}s", (abs as f64) / 1_000_000_000.0)
-    }
-}
+pub use crate::present::units::format_duration_human;
 
 /// Prints an `ExecutedQuery` to `out` in `format`, emitting window/table metadata to `err`.
 #[expect(

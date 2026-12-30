@@ -879,20 +879,24 @@ pub enum DurationParseError {
     Zero(String),
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "converting duration unit nanoseconds into floating-point seconds"
+)]
 pub fn duration(text: &str) -> Result<Duration, DurationParseError> {
     let split = text
         .find(|c: char| c.is_ascii_alphabetic())
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
-    let scale = match unit {
-        "ns" => 1e-9,
-        "us" => 1e-6,
-        "ms" => 1e-3,
-        "" | "s" => 1.0,
-        "m" => 60.0,
-        "h" => 3600.0,
-        "d" => 86400.0,
-        _ => return Err(DurationParseError::InvalidFormat(text.to_owned())),
+    let scale = if unit.is_empty() {
+        1.0
+    } else if unit == "w" {
+        return Err(DurationParseError::InvalidFormat(text.to_owned()));
+    } else {
+        let Some(ns) = crate::present::units::duration_unit_ns(unit) else {
+            return Err(DurationParseError::InvalidFormat(text.to_owned()));
+        };
+        ns as f64 / 1e9
     };
 
     let number: f64 = number
