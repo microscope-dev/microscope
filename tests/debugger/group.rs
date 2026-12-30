@@ -466,7 +466,8 @@ async fn shutdown_ends_every_process_the_group_launched() {
 
 #[tokio::test]
 async fn an_attached_groups_fork_children_join_and_are_released_with_it() {
-    let mut parent = support::ExternalProcess::spawn(&Scenario::fixture("attach-fork"));
+    let mut parent =
+        support::ExternalProcess::spawn_args(&Scenario::fixture("c-lifecycle"), &["attach-fork"]);
     let group = ProcessGroup::attach(
         parent.process_id(),
         None,
@@ -481,7 +482,7 @@ async fn an_attached_groups_fork_children_join_and_are_released_with_it() {
         events,
         seen: Vec::new(),
     };
-    group.break_at("child_work").await;
+    group.break_at("attach_fork_child_work").await;
     group.inner.continue_all().await.expect("continue the root");
     parent.release();
 

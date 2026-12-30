@@ -1443,7 +1443,10 @@ async fn core_dumps_name_the_targets_their_saved_slots_hold() {
 
 #[tokio::test]
 async fn a_register_that_a_restarted_system_call_replaces_is_never_used() {
-    let child = support::ExternalProcess::spawn(&Scenario::fixture("attach-restart"));
+    let child = support::ExternalProcess::spawn_args(
+        &Scenario::fixture("c-lifecycle"),
+        &["attach-restart"],
+    );
 
     support::wait_for_system_call(child.process_id(), 34);
     let debugger = child.attach().await;

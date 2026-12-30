@@ -253,7 +253,10 @@ async fn steps_that_make_a_caught_call_stop_at_its_entry_and_exit() {
 
 #[tokio::test]
 async fn a_step_into_a_restarted_call_stops_at_its_entry() {
-    let child = support::ExternalProcess::spawn(&Scenario::fixture("attach-restart"));
+    let child = support::ExternalProcess::spawn_args(
+        &Scenario::fixture("c-lifecycle"),
+        &["attach-restart"],
+    );
 
     support::wait_for_system_call(child.process_id(), 34);
     let mut scenario = Scenario::attached("attached in pause", child.attach().await);

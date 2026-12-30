@@ -823,7 +823,7 @@ async fn forked_children_are_released_without_inherited_breakpoints() {
 
 #[tokio::test]
 async fn stops_survive_executable_mappings_that_name_no_file() {
-    let mut scenario = Scenario::launch("memfd-exec");
+    let mut scenario = Scenario::launch_mode("c-lifecycle", "memfd-exec");
     scenario.run_to("after_mapping").await;
 
     let trace = scenario.bt().await;
