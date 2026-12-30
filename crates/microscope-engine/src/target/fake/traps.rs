@@ -450,16 +450,20 @@ mod trap_watch_step_model {
             assert!(repairing.len() <= 1, "multiple repairs after {t:?}");
 
             for (&addr, site) in &inf.traps.breakpoints {
-                let byte = self
+                let base = addr.get() & !7;
+                let shift = (addr.get() & 7) * 8;
+                let byte = (self
                     .harness
                     .trace()
-                    .read_word(inf.main_thread, addr.get())
+                    .read_word(inf.main_thread, base)
                     .expect("read")
+                    >> shift)
                     & 0xff;
+                let saved = u64::from(site.saved.bytes[0]);
                 match site.trap {
                     Trap::Installed => assert_eq!(byte, u64::from(BREAKPOINT_OPCODE)),
                     Trap::Lifted(Lift::Repair) => {
-                        assert_eq!(byte, 0x90);
+                        assert_eq!(byte, saved);
                         let (rep_pid, rep_addr) = repairing[0];
                         assert_eq!(rep_addr, addr);
                         assert!(inf.threads.iter().all(|(&p, th)| p == rep_pid
@@ -468,7 +472,7 @@ mod trap_watch_step_model {
                                 NativeThreadState::Stopped | NativeThreadState::Exiting
                             )));
                     }
-                    Trap::Lifted(_) => assert_eq!(byte, 0x90),
+                    Trap::Lifted(_) => assert_eq!(byte, saved),
                 }
             }
             for &(_, rep_addr) in &repairing {
