@@ -1,8 +1,7 @@
 mod snapshot;
 mod tables;
 
-use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::facts::{FactsRecord, FactsView, ThreadLocalRecord};
+use super::facts::FactsView;
 use super::format::Header;
 use super::functions::{
     EntryRecord, FunctionRecord, FunctionView, GenericRecord, InstanceRecord, Member, RangeRecord,
@@ -18,7 +17,6 @@ use super::locations::{
     LocationEntryRecord, LocationListRecord, ProcedureRecord,
 };
 use super::packages::PackageView;
-use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::sample::{
     ENCODING, SAMPLE_PACKAGES, TARGET, read_everything, read_locations, reseal, sample,
     sample_address_range, sample_functions, sample_got, sample_instances, sample_locations,
@@ -27,7 +25,6 @@ use super::sample::{
 };
 
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord, SymbolView};
-use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
 use super::types::{
     ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
     MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord, TypeTable,
@@ -198,29 +195,6 @@ fn the_schema_is_the_records_layout() {
         TableKind::GoFrameSaves,
         FrameSaveRecord,
         [start, end, saved]
-    );
-    check!(
-        TableKind::Facts,
-        FactsRecord,
-        [
-            embedded_reason,
-            runtime_reason,
-            embedded_table,
-            runtime_table,
-            flags,
-            debug_reason,
-            debug_file,
-            address_start,
-            address_end,
-            dwarf_reason,
-            dwarf,
-            locals_reason
-        ]
-    );
-    check!(
-        TableKind::ThreadLocals,
-        ThreadLocalRecord,
-        [name, value, reason, place]
     );
     check!(
         TableKind::Types,
@@ -447,83 +421,11 @@ fn the_schema_is_the_records_layout() {
         [offset, location, location_kind]
     );
     check!(
-        TableKind::CallingFunctions,
-        CallingFunctionRecord,
-        [
-            name,
-            frame_base,
-            tail_calls.first,
-            tail_calls.count,
-            frame_base_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::CallSites,
-        CallSiteRecord,
-        [
-            function,
-            return_address,
-            target,
-            enters,
-            jump_instruction,
-            jump_lookup,
-            parameters.first,
-            parameters.count,
-            malformed,
-            target_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::SiteParameters,
-        SiteParameterRecord,
-        [register, parameter, value, data_value, flags]
-    );
-    for kind in [TableKind::DictionaryIndices, TableKind::PassedByValue] {
-        assert_eq!(schema::record(kind), "TypeFactRecord");
-        check!(kind, TypeFactRecord, [ty, value]);
-    }
-
-    check!(TableKind::ComplexParts, ComplexPartRecord, [name, size, ty]);
-    check!(
-        TableKind::DynamicLayouts,
-        DynamicLayoutRecord,
-        [aggregate, first, second, expression, kind]
-    );
-    check!(TableKind::ResumeRanges, CodeRange, [start, end]);
-    check!(
         TableKind::Globals,
         GlobalRecord,
         [object, qualified_name, linkage_name, external]
     );
-    check!(
-        TableKind::Resumes,
-        ResumeRecord,
-        [
-            instance,
-            dispatch.first,
-            dispatch.count,
-            points.first,
-            points.count,
-            malformed
-        ]
-    );
-    check!(
-        TableKind::ResumePoints,
-        ResumePointRecord,
-        [state, address, resumption.first, resumption.count]
-    );
-    check!(
-        TableKind::Held,
-        HeldRecord,
-        [offset, state, ranges.first, ranges.count]
-    );
-    for kind in [
-        TableKind::GoEntries,
-        TableKind::ObjectOffsets,
-        TableKind::CallReturns,
-    ] {
+    for kind in [TableKind::GoEntries, TableKind::ObjectOffsets] {
         assert_eq!(schema::record(kind), "Keyed");
         check!(kind, Keyed, [key, value]);
     }
@@ -533,7 +435,6 @@ fn the_schema_is_the_records_layout() {
         TableKind::IdentityStrings,
         TableKind::TypeClasses,
         TableKind::FunctionObjects,
-        TableKind::TailCalls,
     ] {
         assert_eq!(schema::record(kind), "Item");
         check!(kind, Item, [value]);
@@ -565,7 +466,11 @@ fn the_schema_is_the_records_layout() {
     }
 
     for kind in [
+        TableKind::Facts,
         TableKind::Packages,
+        TableKind::Calls,
+        TableKind::TypeFacts,
+        TableKind::Resumes,
         TableKind::Declarations,
         TableKind::Extensions,
     ] {
@@ -580,7 +485,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0xb407_a8e0_89ff_e58e,
+        0xac19_b219_3ba5_a1be,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -1433,6 +1338,10 @@ fn bytecheck_rejects_corrupted_rkyv_tables() {
         TableKind::Extensions,
         TableKind::Packages,
         TableKind::Declarations,
+        TableKind::Resumes,
+        TableKind::TypeFacts,
+        TableKind::Calls,
+        TableKind::Facts,
     ] {
         let mut builder = Builder::new(TARGET);
         builder.bytes(kind, vec![0xff; 16]);
@@ -1492,27 +1401,28 @@ fn facts_read_back_with_thread_locals_by_name() {
 
 #[test]
 fn validation_rejects_facts_that_disagree() {
-    let facts = |change: fn(&mut [FactsRecord])| tampered(TableKind::Facts, change);
-    let local = |change: fn(&mut [ThreadLocalRecord])| tampered(TableKind::ThreadLocals, change);
+    use super::facts::{FactsBlob, ThreadLocalPlace};
+
+    let facts = |change: fn(&mut FactsBlob)| tampered_rkyv(TableKind::Facts, change);
     assert_malformed(&[
         (
-            "an unknown flag",
-            facts(|f| f[0].flags |= 0x80),
+            "a locals reason past the pool",
+            facts(|f| f.locals_left_out = Some(9999)),
             "facts are malformed",
         ),
         (
             "an address range that ends before it starts",
-            facts(|f| f[0].address_start = (f[0].address_end.get() + 1).into()),
+            facts(|f| f.address_start = f.address_end + 1),
             "facts are malformed",
         ),
         (
-            "an unknown place",
-            local(|l| l[0].place = 5),
+            "a thread-local reason past the pool",
+            facts(|f| f.thread_locals[0].place = ThreadLocalPlace::Unknown(9999)),
             "thread-local variable",
         ),
         (
             "unordered names",
-            local(|l| l.swap(0, 1)),
+            facts(|f| f.thread_locals.swap(0, 1)),
             "thread-local variable",
         ),
     ]);

@@ -1139,5 +1139,5 @@ fn object_record(object: &DataObject, scope: U32, ids: &ObjectStrings) -> Object
 
 mod view;
 
+pub(in crate::image) use view::validate;
 pub use view::{Object, ObjectId, VariableFunction, VariableFunctionId, VariableView};
-pub(in crate::image) use view::{decode_location, valid_location, validate};

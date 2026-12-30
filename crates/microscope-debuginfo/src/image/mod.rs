@@ -184,6 +184,10 @@ pub fn revisions() -> [u64; 3] {
 struct ImageCaches {
     packages: OnceLock<packages::PackagesBlob>,
     declarations: OnceLock<declarations::DeclarationsBlob>,
+    resumes: OnceLock<resumes::ResumesBlob>,
+    type_facts: OnceLock<type_facts::TypeFactsBlob>,
+    calls: OnceLock<calls::CallsBlob>,
+    facts: OnceLock<facts::FactsBlob>,
 }
 
 #[derive(Debug)]

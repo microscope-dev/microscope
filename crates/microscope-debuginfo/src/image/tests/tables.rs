@@ -609,37 +609,28 @@ fn a_calling_function_the_image_lacks_describes_no_tail_calls() {
 
 #[test]
 fn validation_rejects_calls_that_disagree() {
+    use super::calls::{CallsBlob, SiteTargetEntry};
+
+    let calls = |change: fn(&mut CallsBlob)| tampered_rkyv(TableKind::Calls, change);
     assert_malformed(&[
         (
-            "an unknown flag",
-            tampered(
-                TableKind::CallingFunctions,
-                |f: &mut [CallingFunctionRecord]| {
-                    f[0].flags = 2;
-                },
-            ),
+            "a calling function name past the pool",
+            calls(|c| c.functions[0].name = Some(9999)),
             "calling",
         ),
         (
             "a value of no expression",
-            tampered(
-                TableKind::SiteParameters,
-                |p: &mut [SiteParameterRecord]| {
-                    p[0].value = 3.into();
-                },
-            ),
+            calls(|c| c.parameters[0].value = Some(3)),
             "parameter",
         ),
         (
-            "an unknown target",
-            tampered(TableKind::CallSites, |s: &mut [CallSiteRecord]| {
-                s[0].target_kind = 5;
-            }),
+            "a computed target of no list",
+            calls(|c| c.sites[0].target = SiteTargetEntry::Computed(999)),
             "call site is",
         ),
         (
             "returns out of order",
-            tampered(TableKind::CallReturns, |r: &mut [Keyed]| r.swap(0, 1)),
+            calls(|c| c.returns.swap(0, 1)),
             "where calls return",
         ),
     ]);
@@ -695,32 +686,28 @@ fn type_facts_read_back_by_their_keys() {
 
 #[test]
 fn validation_rejects_type_facts_that_disagree() {
+    use super::type_facts::TypeFactsBlob;
+
+    let tf = |change: fn(&mut TypeFactsBlob)| tampered_rkyv(TableKind::TypeFacts, change);
     assert_malformed(&[
         (
             "indices out of order",
-            tampered(
-                TableKind::DictionaryIndices,
-                |f: &mut [TypeFactRecord]| {
-                    f.swap(0, 1);
-                },
-            ),
+            tf(|t| t.dictionary.swap(0, 1)),
             "type fact",
         ),
         (
             "a part of no type",
-            tampered(TableKind::ComplexParts, |p: &mut [ComplexPartRecord]| {
-                p[0].ty = 999.into();
-            }),
+            tf(|t| t.complex[0].ty = 999),
             "complex",
         ),
         (
-            "an unknown child",
-            tampered(
-                TableKind::DynamicLayouts,
-                |l: &mut [DynamicLayoutRecord]| {
-                    l[2].kind = 8;
-                },
-            ),
+            "a layout of no expression",
+            tf(|t| t.layouts[0].expression = 999),
+            "run-time layout",
+        ),
+        (
+            "layouts out of order",
+            tf(|t| t.layouts.swap(0, 1)),
             "run-time layout",
         ),
     ]);
@@ -836,27 +823,36 @@ fn resumes_read_back_by_instance_and_state() {
 
 #[test]
 fn validation_rejects_resumes_that_disagree() {
-    let resume = |change: fn(&mut [ResumeRecord])| tampered(TableKind::Resumes, change);
+    use super::resumes::{ResumeBody, ResumesBlob};
+
+    let resume = |change: fn(&mut ResumesBlob)| tampered_rkyv(TableKind::Resumes, change);
     assert_malformed(&[
         (
             "instances out of order",
-            resume(|r| r.swap(0, 1)),
+            resume(|r| r.records.swap(0, 1)),
             "resume points",
         ),
         (
-            "points past the table",
-            resume(|r| r[0].points.count = 4.into()),
+            "an instance out of range",
+            resume(|r| r.records[0].instance = 999),
+            "resume points",
+        ),
+        (
+            "a malformed message past the pool",
+            resume(|r| r.records[0].body = ResumeBody::Malformed(9999)),
             "resume points",
         ),
         (
             "held out of order",
-            tampered(TableKind::Held, |h: &mut [HeldRecord]| h.swap(0, 1)),
+            resume(|r| r.held.swap(0, 1)),
             "held range",
         ),
     ]);
 
-    tampered(TableKind::ResumeRanges, |r: &mut [CodeRange]| {
-        r[0].end = 0.into();
+    resume(|r| {
+        if let ResumeBody::Valid { dispatch, .. } = &mut r.records[0].body {
+            dispatch[0].1 = 0;
+        }
     })
     .unwrap();
 }

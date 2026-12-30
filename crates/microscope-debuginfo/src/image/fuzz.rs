@@ -252,9 +252,7 @@ pub(super) fn read_variables(image: &Image) -> u64 {
 pub(super) fn read_calls(image: &Image) -> u64 {
     let view = CallView::new(image);
     let mut read = 0_u64;
-    for index in
-        0..u32::try_from(image.table::<calls::CallingFunctionRecord>().len()).unwrap_or(u32::MAX)
-    {
+    for index in 0..u32::try_from(view.function_count()).unwrap_or(u32::MAX) {
         let function = view.function(index);
         read += function.name().map_or(0, |name| name.len() as u64);
         read += u64::from(matches!(function.frame_base(), Metadata::Value(_)));
@@ -265,8 +263,7 @@ pub(super) fn read_calls(image: &Image) -> u64 {
             .sum::<u64>();
     }
 
-    for index in 0..u32::try_from(image.table::<calls::CallSiteRecord>().len()).unwrap_or(u32::MAX)
-    {
+    for index in 0..u32::try_from(view.site_count()).unwrap_or(u32::MAX) {
         #[expect(
             clippy::expect_used,
             reason = "fuzz invariant: validated CallSiteRecord index must resolve"

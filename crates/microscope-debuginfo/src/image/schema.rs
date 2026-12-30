@@ -8,8 +8,6 @@
 use std::mem::offset_of;
 use std::sync::OnceLock;
 
-use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::facts::{FactsRecord, ThreadLocalRecord};
 use super::format::{self, TableKind};
 use super::functions::{
     EntryRecord, FunctionRecord, GenericRecord, InstanceRecord, Member, RangeRecord, StartRecord,
@@ -23,9 +21,7 @@ use super::locations::{
     BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
     LocationEntryRecord, LocationListRecord, ProcedureRecord,
 };
-use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord};
-use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
 use super::types::{
     ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
     MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord,
@@ -114,8 +110,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     intervals(TableKind::GoCode),
     bytes(TableKind::GoTable),
     record_schema!(TableKind::GoFrameSaves, FrameSaveRecord => [start, end, saved]),
-    record_schema!(TableKind::Facts, FactsRecord => [embedded_reason, runtime_reason, embedded_table, runtime_table, flags, debug_reason, debug_file, address_start, address_end, dwarf_reason, dwarf, locals_reason]),
-    record_schema!(TableKind::ThreadLocals, ThreadLocalRecord => [name, value, reason, place]),
+    bytes(TableKind::Facts),
     bytes(TableKind::Packages),
     record_schema!(TableKind::Types, TypeRecord => [name, text, base_name, identity, target, parts.first, parts.count, bases.first, bases.count, variants.first, variants.count, discriminant, byte_size, value, bit_size, flags, kind, detail]),
     record_schema!(TableKind::TypeMembers, MemberRecord => [name, ty, offset, bit_size, declaration.file, declaration.line, declaration.column, layout, accessibility, flags]),
@@ -154,19 +149,9 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     keyed(TableKind::ObjectOffsets),
     record_schema!(TableKind::DwarfProcedures, DwarfProcedureRecord => [offset, location, location_kind]),
     record_schema!(TableKind::Globals, GlobalRecord => [object, qualified_name, linkage_name, external]),
-    record_schema!(TableKind::CallingFunctions, CallingFunctionRecord => [name, frame_base, tail_calls.first, tail_calls.count, frame_base_kind, flags]),
-    items(TableKind::TailCalls),
-    record_schema!(TableKind::CallSites, CallSiteRecord => [function, return_address, target, enters, jump_instruction, jump_lookup, parameters.first, parameters.count, malformed, target_kind, flags]),
-    record_schema!(TableKind::SiteParameters, SiteParameterRecord => [register, parameter, value, data_value, flags]),
-    keyed(TableKind::CallReturns),
-    record_schema!(TableKind::DictionaryIndices, TypeFactRecord => [ty, value]),
-    record_schema!(TableKind::PassedByValue, TypeFactRecord => [ty, value]),
-    record_schema!(TableKind::ComplexParts, ComplexPartRecord => [name, size, ty]),
-    record_schema!(TableKind::DynamicLayouts, DynamicLayoutRecord => [aggregate, first, second, expression, kind]),
-    record_schema!(TableKind::ResumeRanges, CodeRange => [start, end]),
-    record_schema!(TableKind::Resumes, ResumeRecord => [instance, dispatch.first, dispatch.count, points.first, points.count, malformed]),
-    record_schema!(TableKind::ResumePoints, ResumePointRecord => [state, address, resumption.first, resumption.count]),
-    record_schema!(TableKind::Held, HeldRecord => [offset, state, ranges.first, ranges.count]),
+    bytes(TableKind::Calls),
+    bytes(TableKind::TypeFacts),
+    bytes(TableKind::Resumes),
     bytes(TableKind::Declarations),
     bytes(TableKind::EmbeddedViews),
     record_schema!(TableKind::RuntimeDimensions, RuntimeDimensionRecord => [lower.value, lower.kind, lower.byte_size, lower.signed, extent.value, extent.kind, extent.byte_size, extent.signed, stride.value, stride.kind, stride.byte_size, stride.signed, ends]),

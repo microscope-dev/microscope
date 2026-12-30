@@ -2,14 +2,10 @@
 
 use std::sync::Arc;
 
-use zerocopy::little_endian::{U16, U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 use super::locations::{ExpressionId, LocationListId};
 use super::strings::{StrId, Strings, StringsBuilder};
-use super::types::Item;
-use super::variables::{Keyed, Metadata};
-use super::{Builder, Image, NONE, Record, Span, TableKind};
+use super::variables::{Metadata, MetadataAbsence};
+use super::{Builder, Image, NONE, TableKind};
 use crate::debug_info::TailJump;
 use microscope_core::ImageAddress;
 
@@ -61,95 +57,60 @@ pub struct Calls {
     pub sites: Vec<CallSite>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct CallingFunctionRecord {
-    pub name: U32,
-    pub frame_base: U32,
-    pub tail_calls: Span<Item>,
-    pub frame_base_kind: u8,
-    pub flags: u8,
+#[derive(Debug, Clone, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct CallsBlob {
+    pub functions: Vec<CallingFunctionEntry>,
+    pub tail_calls: Vec<u32>,
+    pub sites: Vec<CallSiteEntry>,
+    pub parameters: Vec<SiteParameterEntry>,
+    pub returns: Vec<(u64, u32)>,
 }
 
-impl Record for CallingFunctionRecord {
-    const KIND: TableKind = TableKind::CallingFunctions;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct CallingFunctionEntry {
+    pub name: Option<u32>,
+    pub frame_base: FrameBaseEntry,
+    pub tail_calls_first: u32,
+    pub tail_calls_count: u32,
+    pub tail_calls_described: bool,
 }
 
-pub mod calling_flags {
-    pub const TAIL_CALLS_DESCRIBED: u8 = 1 << 0;
-
-    pub const ALL: u8 = TAIL_CALLS_DESCRIBED;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) enum FrameBaseEntry {
+    Location(u32),
+    NoLocation,
+    NoFrameBase,
+    NotApplicable,
+    Malformed(u32),
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct CallSiteRecord {
-    pub function: U32,
-    pub return_address: U64,
-
-    pub target: U64,
-
-    pub enters: U32,
-    pub jump_instruction: U64,
-    pub jump_lookup: U64,
-    pub parameters: Span<SiteParameterRecord>,
-
-    pub malformed: U32,
-    pub target_kind: u8,
-    pub flags: u8,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct CallSiteEntry {
+    pub function: u32,
+    pub return_address: Option<u64>,
+    pub target: SiteTargetEntry,
+    pub enters: Option<u32>,
+    pub jump: Option<(u64, u64)>,
+    pub parameters_first: u32,
+    pub parameters_count: u32,
+    pub malformed: Option<u32>,
 }
 
-impl Record for CallSiteRecord {
-    const KIND: TableKind = TableKind::CallSites;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) enum SiteTargetEntry {
+    Unknown,
+    Code(u64),
+    Symbol(u32),
+    Computed(u32),
+    ComputedMalformed(u32),
 }
 
-pub mod site_flags {
-    pub const RETURN_ADDRESS: u8 = 1 << 0;
-
-    pub const JUMP: u8 = 1 << 1;
-
-    pub const ALL: u8 = RETURN_ADDRESS | JUMP;
-}
-
-pub mod targets {
-    pub const UNKNOWN: u8 = 0;
-
-    pub const CODE: u8 = 1;
-
-    pub const SYMBOL: u8 = 2;
-
-    pub const COMPUTED: u8 = 3;
-
-    pub const COMPUTED_MALFORMED: u8 = 4;
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct SiteParameterRecord {
-    pub register: U16,
-    pub parameter: U64,
-
-    pub value: U32,
-    pub data_value: U32,
-    pub flags: u8,
-}
-
-impl Record for SiteParameterRecord {
-    const KIND: TableKind = TableKind::SiteParameters;
-}
-
-pub mod parameter_flags {
-    pub const REGISTER: u8 = 1 << 0;
-
-    pub const PARAMETER: u8 = 1 << 1;
-
-    pub const ALL: u8 = REGISTER | PARAMETER;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct SiteParameterEntry {
+    pub register: Option<u16>,
+    pub parameter: Option<u64>,
+    pub value: Option<u32>,
+    pub data_value: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -163,19 +124,14 @@ fn number(count: usize) -> Result<u32, TooMany> {
         .ok_or(TooMany)
 }
 
-fn text(strings: &mut StringsBuilder, text: &str) -> Result<U32, TooMany> {
-    strings.push(text).map(|id| id.0.into()).ok_or(TooMany)
+fn text(strings: &mut StringsBuilder, text: &str) -> Result<u32, TooMany> {
+    strings.push(text).map(|id| id.0).ok_or(TooMany)
 }
 
-fn optional(id: Option<u32>) -> U32 {
-    id.unwrap_or(NONE).into()
-}
-
-const fn some(value: U32) -> Option<u32> {
-    match value.get() {
-        NONE => None,
-        value => Some(value),
-    }
+fn slice_bounds(first: u32, count: u32, len: usize) -> bool {
+    (first as usize)
+        .checked_add(count as usize)
+        .is_some_and(|end| end <= len)
 }
 
 pub fn add_to(
@@ -183,108 +139,91 @@ pub fn add_to(
     strings: &mut StringsBuilder,
     calls: &Calls,
 ) -> Result<(), TooMany> {
+    if calls.functions.is_empty() && calls.sites.is_empty() {
+        return Ok(());
+    }
+
     let mut functions = Vec::with_capacity(calls.functions.len());
     let mut tail_calls = Vec::new();
     for function in &calls.functions {
-        let (frame_base_kind, frame_base) =
-            super::variables::location(strings, &function.frame_base).map_err(|_| TooMany)?;
-        functions.push(CallingFunctionRecord {
-            name: match &function.name {
-                Some(name) => text(strings, name)?,
-                None => NONE.into(),
-            },
+        let frame_base = match &function.frame_base {
+            Metadata::Value(list) => FrameBaseEntry::Location(list.0),
+            Metadata::Absent(MetadataAbsence::NoLocation) => FrameBaseEntry::NoLocation,
+            Metadata::Absent(MetadataAbsence::NoFrameBase) => FrameBaseEntry::NoFrameBase,
+            Metadata::Absent(MetadataAbsence::NotApplicable) => FrameBaseEntry::NotApplicable,
+            Metadata::Malformed(why) => FrameBaseEntry::Malformed(text(strings, why)?),
+        };
+        functions.push(CallingFunctionEntry {
+            name: function
+                .name
+                .as_deref()
+                .map(|name| text(strings, name))
+                .transpose()?,
             frame_base,
-            tail_calls: Span::new(
-                number(tail_calls.len())?,
-                number(function.tail_calls.len())?,
-            ),
-            frame_base_kind,
-            flags: if function.tail_calls_described {
-                calling_flags::TAIL_CALLS_DESCRIBED
-            } else {
-                0
-            },
+            tail_calls_first: number(tail_calls.len())?,
+            tail_calls_count: number(function.tail_calls.len())?,
+            tail_calls_described: function.tail_calls_described,
         });
-        tail_calls.extend(function.tail_calls.iter().map(|site| Item {
-            value: (*site).into(),
-        }));
+        tail_calls.extend_from_slice(&function.tail_calls);
+        number(tail_calls.len())?;
     }
 
     let mut sites = Vec::with_capacity(calls.sites.len());
     let mut parameters = Vec::new();
     let mut returns = Vec::new();
     for (index, site) in calls.sites.iter().enumerate() {
-        let mut flags = 0;
         if let Some(address) = site.return_address {
-            flags |= site_flags::RETURN_ADDRESS;
             returns.push((address.get(), number(index)?));
         }
 
-        if site.jump.is_some() {
-            flags |= site_flags::JUMP;
-        }
-
-        let (target_kind, target) = match &site.target {
-            SiteTarget::Unknown => (targets::UNKNOWN, 0),
-            SiteTarget::Code(address) => (targets::CODE, address.get()),
-            SiteTarget::Symbol(name) => (targets::SYMBOL, u64::from(text(strings, name)?.get())),
-            SiteTarget::Computed(Ok(list)) => (targets::COMPUTED, u64::from(list.0)),
-            SiteTarget::Computed(Err(why)) => (
-                targets::COMPUTED_MALFORMED,
-                u64::from(text(strings, why)?.get()),
-            ),
+        let target = match &site.target {
+            SiteTarget::Unknown => SiteTargetEntry::Unknown,
+            SiteTarget::Code(address) => SiteTargetEntry::Code(address.get()),
+            SiteTarget::Symbol(name) => SiteTargetEntry::Symbol(text(strings, name)?),
+            SiteTarget::Computed(Ok(list)) => SiteTargetEntry::Computed(list.0),
+            SiteTarget::Computed(Err(why)) => {
+                SiteTargetEntry::ComputedMalformed(text(strings, why)?)
+            }
         };
 
-        sites.push(CallSiteRecord {
-            function: site.function.into(),
-            return_address: site.return_address.map_or(0, ImageAddress::get).into(),
-            target: target.into(),
-            enters: optional(site.enters),
-            jump_instruction: site.jump.map_or(0, |jump| jump.instruction.get()).into(),
-            jump_lookup: site.jump.map_or(0, |jump| jump.lookup.get()).into(),
-            parameters: Span::new(number(parameters.len())?, number(site.parameters.len())?),
-            malformed: match &site.malformed {
-                Some(why) => text(strings, why)?,
-                None => NONE.into(),
-            },
-            target_kind,
-            flags,
+        sites.push(CallSiteEntry {
+            function: site.function,
+            return_address: site.return_address.map(ImageAddress::get),
+            target,
+            enters: site.enters,
+            jump: site
+                .jump
+                .map(|jump| (jump.instruction.get(), jump.lookup.get())),
+            parameters_first: number(parameters.len())?,
+            parameters_count: number(site.parameters.len())?,
+            malformed: site
+                .malformed
+                .as_deref()
+                .map(|why| text(strings, why))
+                .transpose()?,
         });
-        parameters.extend(site.parameters.iter().map(|parameter| {
-            let mut flags = 0;
-            if parameter.register.is_some() {
-                flags |= parameter_flags::REGISTER;
-            }
-
-            if parameter.parameter.is_some() {
-                flags |= parameter_flags::PARAMETER;
-            }
-
-            SiteParameterRecord {
-                register: parameter.register.unwrap_or(0).into(),
-                parameter: parameter.parameter.unwrap_or(0).into(),
-                value: optional(parameter.value.map(|id| id.0)),
-                data_value: optional(parameter.data_value.map(|id| id.0)),
-                flags,
-            }
+        parameters.extend(site.parameters.iter().map(|parameter| SiteParameterEntry {
+            register: parameter.register,
+            parameter: parameter.parameter,
+            value: parameter.value.map(|id| id.0),
+            data_value: parameter.data_value.map(|id| id.0),
         }));
         number(parameters.len())?;
     }
 
     returns.sort_unstable();
-    let returns = returns
-        .into_iter()
-        .map(|(address, site)| Keyed {
-            key: address.into(),
-            value: site.into(),
-        })
-        .collect::<Vec<_>>();
     builder
-        .owned_table(functions)
-        .owned_shared(TableKind::TailCalls, tail_calls)
-        .owned_table(sites)
-        .owned_table(parameters)
-        .owned_shared(TableKind::CallReturns, returns);
+        .rkyv(
+            TableKind::Calls,
+            &CallsBlob {
+                functions,
+                tail_calls,
+                sites,
+                parameters,
+                returns,
+            },
+        )
+        .map_err(|_| TooMany)?;
 
     Ok(())
 }
@@ -295,39 +234,46 @@ pub struct SiteId(pub u32);
 #[derive(Debug, Clone, Copy)]
 pub struct CallView<'a> {
     strings: Strings<'a>,
-    functions: &'a [CallingFunctionRecord],
-    tail_calls: &'a [Item],
-    sites: &'a [CallSiteRecord],
-    parameters: &'a [SiteParameterRecord],
-    returns: &'a [Keyed],
+    data: &'a CallsBlob,
 }
 
 impl<'a> CallView<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
+        let data = image
+            .caches()
+            .calls
+            .get_or_init(|| image.decode_rkyv(TableKind::Calls).unwrap_or_default());
         Self {
             strings: image.strings(),
-            functions: image.table(),
-            tail_calls: image.shared(TableKind::TailCalls),
-            sites: image.table(),
-            parameters: image.table(),
-            returns: image.shared(TableKind::CallReturns),
+            data,
         }
     }
 
     #[must_use]
+    pub const fn function_count(self) -> usize {
+        self.data.functions.len()
+    }
+
+    #[must_use]
+    pub const fn site_count(self) -> usize {
+        self.data.sites.len()
+    }
+
+    #[must_use]
     pub fn function(self, function: u32) -> Calling<'a> {
-        const UNDESCRIBED: CallingFunctionRecord = CallingFunctionRecord {
-            name: U32::new(NONE),
-            frame_base: U32::new(0),
-            tail_calls: Span::EMPTY,
-            frame_base_kind: super::variables::value_kinds::NO_FRAME_BASE,
-            flags: 0,
+        const UNDESCRIBED: CallingFunctionEntry = CallingFunctionEntry {
+            name: None,
+            frame_base: FrameBaseEntry::NoFrameBase,
+            tail_calls_first: 0,
+            tail_calls_count: 0,
+            tail_calls_described: false,
         };
 
         Calling {
             view: self,
             record: self
+                .data
                 .functions
                 .get(function as usize)
                 .unwrap_or(&UNDESCRIBED),
@@ -338,20 +284,22 @@ impl<'a> CallView<'a> {
     pub fn site(self, id: SiteId) -> Option<Site<'a>> {
         Some(Site {
             view: self,
-            record: self.sites.get(id.0 as usize)?,
+            record: self.data.sites.get(id.0 as usize)?,
         })
     }
 
     pub fn returning_to(self, address: ImageAddress) -> impl Iterator<Item = SiteId> + 'a {
         let first = self
+            .data
             .returns
-            .partition_point(|entry| entry.key.get() < address.get());
-        self.returns
+            .partition_point(|&(key, _)| key < address.get());
+        self.data
+            .returns
             .get(first..)
             .unwrap_or_default()
             .iter()
-            .take_while(move |entry| entry.key.get() == address.get())
-            .map(|entry| SiteId(entry.value.get()))
+            .take_while(move |&&(key, _)| key == address.get())
+            .map(|&(_, value)| SiteId(value))
     }
 
     fn text(self, id: u32) -> Arc<str> {
@@ -362,199 +310,210 @@ impl<'a> CallView<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Calling<'a> {
     view: CallView<'a>,
-    record: &'a CallingFunctionRecord,
+    record: &'a CallingFunctionEntry,
 }
 
 impl<'a> Calling<'a> {
     #[must_use]
     pub fn name(self) -> Option<Arc<str>> {
-        some(self.record.name).map(|name| self.view.text(name))
+        self.record.name.map(|name| self.view.text(name))
     }
 
     #[must_use]
     pub fn frame_base(self) -> Metadata<LocationListId> {
-        super::variables::decode_location(
-            self.view.strings,
-            self.record.frame_base_kind,
-            self.record.frame_base,
-        )
+        match self.record.frame_base {
+            FrameBaseEntry::Location(list) => Metadata::Value(LocationListId(list)),
+            FrameBaseEntry::NoLocation => Metadata::Absent(MetadataAbsence::NoLocation),
+            FrameBaseEntry::NoFrameBase => Metadata::Absent(MetadataAbsence::NoFrameBase),
+            FrameBaseEntry::NotApplicable => Metadata::Absent(MetadataAbsence::NotApplicable),
+            FrameBaseEntry::Malformed(why) => Metadata::Malformed(self.view.text(why)),
+        }
     }
 
     #[must_use]
     pub const fn tail_calls_described(self) -> bool {
-        self.record.flags & calling_flags::TAIL_CALLS_DESCRIBED != 0
+        self.record.tail_calls_described
     }
 
     #[must_use]
     pub fn tail_calls(self) -> impl ExactSizeIterator<Item = SiteId> + 'a {
-        self.record
+        let first = self.record.tail_calls_first as usize;
+        let end = first + self.record.tail_calls_count as usize;
+        self.view
+            .data
             .tail_calls
-            .rows(self.view.tail_calls)
+            .get(first..end)
+            .unwrap_or_default()
             .iter()
-            .map(|item| SiteId(item.value.get()))
+            .map(|&site| SiteId(site))
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Site<'a> {
     view: CallView<'a>,
-    record: &'a CallSiteRecord,
+    record: &'a CallSiteEntry,
 }
 
 impl<'a> Site<'a> {
     #[must_use]
     pub const fn function(self) -> u32 {
-        self.record.function.get()
+        self.record.function
     }
 
     #[must_use]
-    pub const fn return_address(self) -> Option<ImageAddress> {
-        if self.record.flags & site_flags::RETURN_ADDRESS == 0 {
-            None
-        } else {
-            Some(ImageAddress::new(self.record.return_address.get()))
-        }
+    pub fn return_address(self) -> Option<ImageAddress> {
+        self.record.return_address.map(ImageAddress::new)
     }
 
     #[must_use]
     pub fn target(self) -> SiteTarget {
-        let value = self.record.target.get();
-
-        let row = u32::try_from(value).ok();
-        match self.record.target_kind {
-            targets::CODE => SiteTarget::Code(ImageAddress::new(value)),
-            targets::SYMBOL => row.map_or(SiteTarget::Unknown, |row| {
-                SiteTarget::Symbol(self.view.text(row))
-            }),
-            targets::COMPUTED => row.map_or(SiteTarget::Unknown, |row| {
-                SiteTarget::Computed(Ok(LocationListId(row)))
-            }),
-            targets::COMPUTED_MALFORMED => row.map_or(SiteTarget::Unknown, |row| {
-                SiteTarget::Computed(Err(self.view.text(row)))
-            }),
-            _ => SiteTarget::Unknown,
+        match self.record.target {
+            SiteTargetEntry::Unknown => SiteTarget::Unknown,
+            SiteTargetEntry::Code(address) => SiteTarget::Code(ImageAddress::new(address)),
+            SiteTargetEntry::Symbol(name) => SiteTarget::Symbol(self.view.text(name)),
+            SiteTargetEntry::Computed(list) => SiteTarget::Computed(Ok(LocationListId(list))),
+            SiteTargetEntry::ComputedMalformed(why) => {
+                SiteTarget::Computed(Err(self.view.text(why)))
+            }
         }
     }
 
     #[must_use]
     pub const fn enters(self) -> Option<u32> {
-        some(self.record.enters)
+        self.record.enters
     }
 
     #[must_use]
     pub const fn jump(self) -> Option<TailJump> {
-        if self.record.flags & site_flags::JUMP == 0 {
-            None
-        } else {
-            Some(TailJump {
-                instruction: ImageAddress::new(self.record.jump_instruction.get()),
-                lookup: ImageAddress::new(self.record.jump_lookup.get()),
-            })
+        match self.record.jump {
+            Some((instruction, lookup)) => Some(TailJump {
+                instruction: ImageAddress::new(instruction),
+                lookup: ImageAddress::new(lookup),
+            }),
+            None => None,
         }
     }
 
     #[must_use]
     pub fn parameters(self) -> impl ExactSizeIterator<Item = SiteParameter> + 'a {
-        self.record
+        let first = self.record.parameters_first as usize;
+        let end = first + self.record.parameters_count as usize;
+        self.view
+            .data
             .parameters
-            .rows(self.view.parameters)
+            .get(first..end)
+            .unwrap_or_default()
             .iter()
             .map(|parameter| SiteParameter {
-                register: (parameter.flags & parameter_flags::REGISTER != 0)
-                    .then(|| parameter.register.get()),
-                parameter: (parameter.flags & parameter_flags::PARAMETER != 0)
-                    .then(|| parameter.parameter.get()),
-                value: some(parameter.value).map(ExpressionId),
-                data_value: some(parameter.data_value).map(ExpressionId),
+                register: parameter.register,
+                parameter: parameter.parameter,
+                value: parameter.value.map(ExpressionId),
+                data_value: parameter.data_value.map(ExpressionId),
             })
     }
 
     #[must_use]
     pub fn malformed(self) -> Option<Arc<str>> {
-        some(self.record.malformed).map(|why| self.view.text(why))
+        self.record.malformed.map(|why| self.view.text(why))
     }
 }
 
 pub(super) fn validate(image: &Image) -> Result<(), String> {
-    let view = CallView::new(image);
+    let Some(blob) = image.access_rkyv::<CallsBlob>(TableKind::Calls)? else {
+        return Ok(());
+    };
     let lists = image.table::<super::locations::LocationListRecord>().len();
     let expressions = image.table::<super::locations::ExpressionRecord>().len();
-    let strings = view.strings;
-    let string = |id: u64| u32::try_from(id).is_ok_and(|id| strings.contains(StrId(id)));
-    let optional_string = |id: U32| id.get() == NONE || string(id.get().into());
-    let functions = view.functions.len();
-    let sites = view.sites.len();
-    if !view.functions.iter().all(|function| {
-        optional_string(function.name)
-            && function.flags & !calling_flags::ALL == 0
-            && function.frame_base_kind != super::variables::value_kinds::CONSTANT
-            && super::variables::valid_location(
-                function.frame_base_kind,
-                function.frame_base,
-                lists,
-                strings,
+    let strings = image.strings();
+    let functions = blob.functions.len();
+    let sites = blob.sites.len();
+
+    if !blob.functions.iter().all(|function| {
+        function
+            .name
+            .as_ref()
+            .is_none_or(|id| strings.contains(StrId(id.to_native())))
+            && match &function.frame_base {
+                ArchivedFrameBaseEntry::Location(list) => (list.to_native() as usize) < lists,
+                ArchivedFrameBaseEntry::NoLocation
+                | ArchivedFrameBaseEntry::NoFrameBase
+                | ArchivedFrameBaseEntry::NotApplicable => true,
+                ArchivedFrameBaseEntry::Malformed(why) => strings.contains(StrId(why.to_native())),
+            }
+            && slice_bounds(
+                function.tail_calls_first.to_native(),
+                function.tail_calls_count.to_native(),
+                blob.tail_calls.len(),
             )
-            && function.tail_calls.within(view.tail_calls.len())
     }) {
         return Err("a calling function is malformed".into());
     }
 
-    if !view
+    if !blob
         .tail_calls
         .iter()
-        .all(|item| (item.value.get() as usize) < sites)
+        .all(|site| (site.to_native() as usize) < sites)
     {
         return Err("a tail call names no site".into());
     }
 
-    let expression = |id: U32| id.get() == NONE || (id.get() as usize) < expressions;
-    if !view.parameters.iter().all(|parameter| {
-        parameter.flags & !parameter_flags::ALL == 0
-            && (parameter.flags & parameter_flags::REGISTER != 0 || parameter.register.get() == 0)
-            && (parameter.flags & parameter_flags::PARAMETER != 0 || parameter.parameter.get() == 0)
-            && expression(parameter.value)
-            && expression(parameter.data_value)
+    if !blob.parameters.iter().all(|parameter| {
+        parameter
+            .value
+            .as_ref()
+            .is_none_or(|id| (id.to_native() as usize) < expressions)
+            && parameter
+                .data_value
+                .as_ref()
+                .is_none_or(|id| (id.to_native() as usize) < expressions)
     }) {
         return Err("a call site's parameter is malformed".into());
     }
 
-    if !view.sites.iter().all(|site| {
-        (site.function.get() as usize) < functions
-            && (site.enters.get() == NONE || (site.enters.get() as usize) < functions)
-            && site.flags & !site_flags::ALL == 0
-            && (site.flags & site_flags::RETURN_ADDRESS != 0 || site.return_address.get() == 0)
-            && (site.flags & site_flags::JUMP != 0
-                || (site.jump_instruction.get() == 0 && site.jump_lookup.get() == 0))
-            && site.parameters.within(view.parameters.len())
-            && optional_string(site.malformed)
-            && match site.target_kind {
-                targets::UNKNOWN => site.target.get() == 0,
-                targets::CODE => true,
-                targets::SYMBOL | targets::COMPUTED_MALFORMED => string(site.target.get()),
-                targets::COMPUTED => {
-                    usize::try_from(site.target.get()).is_ok_and(|list| list < lists)
+    if !blob.sites.iter().all(|site| {
+        (site.function.to_native() as usize) < functions
+            && site
+                .enters
+                .as_ref()
+                .is_none_or(|id| (id.to_native() as usize) < functions)
+            && slice_bounds(
+                site.parameters_first.to_native(),
+                site.parameters_count.to_native(),
+                blob.parameters.len(),
+            )
+            && site
+                .malformed
+                .as_ref()
+                .is_none_or(|id| strings.contains(StrId(id.to_native())))
+            && match &site.target {
+                ArchivedSiteTargetEntry::Unknown | ArchivedSiteTargetEntry::Code(_) => true,
+                ArchivedSiteTargetEntry::Symbol(id)
+                | ArchivedSiteTargetEntry::ComputedMalformed(id) => {
+                    strings.contains(StrId(id.to_native()))
                 }
-                _ => false,
+                ArchivedSiteTargetEntry::Computed(list) => (list.to_native() as usize) < lists,
             }
     }) {
         return Err("a call site is malformed".into());
     }
 
-    if !view.returns.is_sorted_by(|earlier, later| {
-        (earlier.key.get(), earlier.value.get()) < (later.key.get(), later.value.get())
-    }) || !view.returns.iter().all(|entry| {
-        view.sites
-            .get(entry.value.get() as usize)
+    if !blob.returns.is_sorted_by(|earlier, later| {
+        (earlier.0.to_native(), earlier.1.to_native()) < (later.0.to_native(), later.1.to_native())
+    }) || !blob.returns.iter().all(|entry| {
+        blob.sites
+            .get(entry.1.to_native() as usize)
             .is_some_and(|site| {
-                site.flags & site_flags::RETURN_ADDRESS != 0
-                    && site.return_address.get() == entry.key.get()
+                site.return_address
+                    .as_ref()
+                    .is_some_and(|addr| addr.to_native() == entry.0.to_native())
             })
-    }) || view
+    }) || blob
         .sites
         .iter()
-        .filter(|site| site.flags & site_flags::RETURN_ADDRESS != 0)
+        .filter(|site| site.return_address.as_ref().is_some())
         .count()
-        != view.returns.len()
+        != blob.returns.len()
     {
         return Err("the index of where calls return is malformed".into());
     }
