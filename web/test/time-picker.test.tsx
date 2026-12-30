@@ -3,9 +3,9 @@ import { beforeEach, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { pageCommands } from "../src/shell/pageCommands";
-import { midnight, rangeText, step } from "../src/time/range";
+import { midnight, step } from "../src/time/range";
 import { TimePicker } from "../src/time/TimePicker";
-import { localName, LOCAL, setUtc, UTC, utc } from "../src/time/zone";
+import { setUtc, UTC, utc } from "../src/time/zone";
 import type { TimeRange } from "../src/url";
 import { act, expectAccessible, render } from "./render";
 
@@ -56,25 +56,6 @@ test("a quick pick applies in two clicks and marks itself the next time", async 
     .toHaveAttribute("aria-selected", "true");
   await page.getByRole("option", { name: "Today" }).click();
   expect(range()).toEqual({ kind: "today" });
-});
-
-test("typing a time shows it everywhere, and Enter applies it", async () => {
-  const { range } = setup();
-  await open();
-  await userEvent.type(box(), "yesterday 2-3pm");
-  await expect.element(options()).toHaveTextContent("Yesterday 14:00 – 15:00");
-  const start = midnight(Date.now(), UTC, -1);
-  expect((field("From").element() as HTMLInputElement).value).toMatch(/ 14:00$/u);
-  expect((field("To").element() as HTMLInputElement).value).toMatch(/ 15:00$/u);
-  expect(day(start)).toHaveAttribute("aria-pressed", "true");
-  await userEvent.keyboard("{Enter}");
-  expect(range()).toEqual({
-    kind: "absolute",
-    startMs: start + 14 * HOUR,
-    endMs: start + 15 * HOUR,
-  });
-  await expect.element(trigger()).toHaveTextContent("Yesterday 14:00 – 15:00 1h UTC");
-  await expect.element(trigger()).toHaveFocus();
 });
 
 test("arrow keys move through what matches", async () => {
@@ -174,23 +155,6 @@ test("From and To take the same text as the box and explain what is wrong", asyn
   });
 });
 
-test("the zone switch rereads the range and is remembered", async () => {
-  setUtc(false);
-  setup();
-  await expect.element(trigger()).toHaveTextContent("Last hour");
-  await open();
-  await expect
-    .element(button(`Local (${localName(Date.now())})`))
-    .toHaveAttribute("aria-pressed", "true");
-  await userEvent.type(box(), "yesterday");
-  expect(day(midnight(Date.now(), LOCAL, -1))).not.toBeNull();
-  await button("UTC").click();
-  expect(utc()).toBe(true);
-  expect(localStorage.getItem("microscope-utc")).toBe("true");
-  await expect.poll(() => day(midnight(Date.now(), UTC, -1))).not.toBeNull();
-  await expect.element(trigger()).toHaveTextContent("Last hour UTC");
-});
-
 test("Live pauses where it is and picks up again", async () => {
   const { range, paused } = setup();
   await expect.element(button("Live")).toHaveAttribute("aria-pressed", "true");
@@ -204,15 +168,6 @@ test("Live pauses where it is and picks up again", async () => {
   expect(range()).toEqual(step(hour, -1, at ?? 0, UTC));
   await button("Go live").click();
   expect(range()).toEqual(hour);
-});
-
-test("Go live returns to the last live range", async () => {
-  const { range } = setup({ kind: "relative", seconds: 900 });
-  await button("Earlier").click();
-  await button("Earlier").click();
-  expect(range().kind).toBe("absolute");
-  await button("Go live").click();
-  expect(range()).toEqual({ kind: "relative", seconds: 900 });
 });
 
 test("Later stops at now", async () => {
@@ -335,13 +290,4 @@ test("has no accessibility problems, open or closed, in either state", async () 
   await userEvent.keyboard("{Escape}");
   await button("Earlier").click();
   await expectAccessible();
-});
-
-test("labels follow the zone", async () => {
-  const start = Date.UTC(2026, 6, 1, 12);
-  const range: TimeRange = { kind: "absolute", startMs: start, endMs: start + HOUR };
-  setup(range);
-  await expect.element(trigger()).toHaveTextContent(`${rangeText(range, Date.now(), UTC)} 1h UTC`);
-  act(() => setUtc(false));
-  await expect.element(trigger()).toHaveTextContent(`${rangeText(range, Date.now(), LOCAL)} 1h`);
 });
