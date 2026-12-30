@@ -191,15 +191,9 @@ impl ArmThreadState64 {
         })
     }
 
-    const fn as_raw(&self) -> RawArmThreadState64 {
-        let mut x = [U64::ZERO; 29];
-        let mut i = 0;
-        while i < 29 {
-            x[i] = U64::new(self.x[i]);
-            i += 1;
-        }
+    fn as_raw(&self) -> RawArmThreadState64 {
         RawArmThreadState64 {
-            x,
+            x: self.x.map(U64::new),
             fp: U64::new(self.fp),
             lr: U64::new(self.lr),
             sp: U64::new(self.sp),
