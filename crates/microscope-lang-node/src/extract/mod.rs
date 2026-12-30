@@ -17,6 +17,7 @@ mod inspector;
 mod inspector_activation;
 mod node_tasks;
 mod symbols;
+mod x86_eval;
 
 #[cfg(test)]
 mod conformance;

@@ -4,13 +4,16 @@
 //! Uses bounded abstract interpretation (`flow_arguments`) over exported `GetWsUrl`
 //! accessors and template-matched constructor proofs for stripped Node 24 builds.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSection};
 
 use super::symbols::{ExtractorSymbols, image_bytes};
+use super::x86_eval::{
+    self, CfgFlowError, RegFile, TemplateBranchMode, decode_strict as instructions,
+};
 use crate::layout::NodeInspector;
 
 #[path = "inspector_targets.rs"]
@@ -44,43 +47,13 @@ const SESSION_EMPTY: &[u8] = &[
     0xff,
 ];
 
-fn instructions(bytes: &[u8], address: u64) -> Option<Vec<Instruction>> {
-    let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
-    let mut result = Vec::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        if instruction.is_invalid() {
-            return None;
-        }
-        result.push(instruction);
-    }
-    Some(result)
-}
-
 fn constructor_shape(
     object: &object::File<'_>,
     address: u64,
     template: &[u8],
 ) -> Option<Vec<Instruction>> {
-    let actual = instructions(image_bytes(object, address, template.len(), true)?, address)?;
-    let expected = instructions(template, 0)?;
-    if actual.len() != expected.len() {
-        return None;
-    }
-    for (actual, expected) in actual.iter().zip(expected) {
-        let mut normalized = *actual;
-        normalized.set_ip(expected.ip());
-        if actual.is_ip_rel_memory_operand() {
-            normalized.set_memory_displacement64(expected.memory_displacement64());
-        }
-        if actual.op0_kind() == OpKind::NearBranch64 {
-            normalized.set_near_branch64(expected.near_branch_target());
-        }
-        if normalized != expected {
-            return None;
-        }
-    }
-    Some(actual)
+    let bytes = image_bytes(object, address, template.len(), true)?;
+    x86_eval::match_template(bytes, address, template, TemplateBranchMode::NormalizeAll)
 }
 
 fn relative_pointer(object: &object::File<'_>, address: u64) -> Option<u64> {
@@ -142,31 +115,7 @@ fn dispatch_from_connect(syms: &ExtractorSymbols<'_, '_>) -> Option<microscope_c
         .iter()
         .map(|instruction| (instruction.ip(), instruction))
         .collect();
-    let mut queue = vec![start];
-    let mut reached = BTreeSet::new();
-    while let Some(ip) = queue.pop() {
-        if !reached.insert(ip) {
-            continue;
-        }
-        let Some(instruction) = by_ip.get(&ip) else {
-            if (start..end).contains(&ip) {
-                return None;
-            }
-            continue;
-        };
-        match instruction.flow_control() {
-            FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall => {
-                queue.push(instruction.next_ip());
-            }
-            FlowControl::ConditionalBranch => {
-                queue.push(instruction.near_branch_target());
-                queue.push(instruction.next_ip());
-            }
-            FlowControl::UnconditionalBranch => queue.push(instruction.near_branch_target()),
-            FlowControl::Return | FlowControl::Exception => {}
-            _ => return None,
-        }
-    }
+    let reached = x86_eval::reachable_ips(&body, Some((start, end)))?;
     constructor_shape(
         object,
         start,
@@ -177,24 +126,11 @@ fn dispatch_from_connect(syms: &ExtractorSymbols<'_, '_>) -> Option<microscope_c
             0x8b, 0x1e, 0x48, 0x89, 0xbd, 0x58, 0xff, 0xff, 0xff,
         ],
     )?;
-    let mut factory = iced_x86::InstructionInfoFactory::new();
+    let mut factory = InstructionInfoFactory::new();
     for instruction in &body {
         if instruction.ip() != start.checked_add(8)?
             && instruction.mnemonic() != Mnemonic::Leave
-            && factory
-                .info(instruction)
-                .used_registers()
-                .iter()
-                .any(|register| {
-                    register.register().full_register() == Register::RBP
-                        && matches!(
-                            register.access(),
-                            iced_x86::OpAccess::Write
-                                | iced_x86::OpAccess::ReadWrite
-                                | iced_x86::OpAccess::CondWrite
-                                | iced_x86::OpAccess::ReadCondWrite
-                        )
-                })
+            && x86_eval::writes_register(&mut factory, instruction, Register::RBP)
         {
             return None;
         }
@@ -576,17 +512,14 @@ fn shifted(value: Expr, offset: u64) -> Expr {
     }
 }
 
-fn memory(instruction: &Instruction, registers: &BTreeMap<Register, Expr>) -> Expr {
+fn memory(instruction: &Instruction, registers: &RegFile<Expr>) -> Expr {
     if instruction.memory_index() != Register::None
         || instruction.segment_prefix() != Register::None
     {
         return Expr::Unknown;
     }
     shifted(
-        registers
-            .get(&instruction.memory_base())
-            .copied()
-            .unwrap_or(Expr::Unknown),
+        registers.get_or(instruction.memory_base(), Expr::Unknown),
         instruction.memory_displacement64(),
     )
 }
@@ -620,87 +553,51 @@ fn flow_arguments(
     arguments: [Register; 4],
     tail: bool,
 ) -> Result<[Expr; 3], Arc<str>> {
-    let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
-    let mut instructions = BTreeMap::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        instructions.insert(instruction.ip(), instruction);
-    }
-    let mut queue = vec![(address, BTreeMap::from([(arguments[0], Expr::Object(0))]))];
-    let mut seen = BTreeSet::new();
     let mut answer = None;
-    let mut factory = iced_x86::InstructionInfoFactory::new();
-    for _ in 0..4096 {
-        let Some((ip, mut registers)) = queue.pop() else {
-            return answer
-                .ok_or_else(|| "Node's inspector accessor never calls its URL formatter".into());
-        };
-        if !seen.insert((ip, registers.clone())) {
-            continue;
-        }
-        if !instructions.contains_key(&ip) && terminal(ip) {
-            continue;
-        }
-        let instruction = instructions
-            .get(&ip)
-            .ok_or("Node's inspector accessor branches outside its bounded instructions")?;
-        if instruction.is_invalid() {
-            return Err("Node's inspector accessor has an invalid instruction".into());
-        }
-        match instruction.flow_control() {
-            FlowControl::Call | FlowControl::UnconditionalBranch
-                if (instruction.flow_control() == FlowControl::UnconditionalBranch) == tail
-                    && callee(instruction.near_branch_target()) =>
-            {
-                let args = [arguments[1], arguments[2], arguments[3]]
-                    .map(|register| registers.get(&register).copied().unwrap_or(Expr::Unknown));
-                if answer.is_some_and(|previous| previous != args) {
-                    return Err(
-                        "Node's inspector accessor paths disagree about its URL arguments".into(),
-                    );
+    x86_eval::explore_cfg(
+        bytes,
+        address,
+        RegFile::with(arguments[0], Expr::Object(0)),
+        4096,
+        tail,
+        callee,
+        terminal,
+        |registers| {
+            let args = [arguments[1], arguments[2], arguments[3]]
+                .map(|register| registers.get_or(register, Expr::Unknown));
+            if answer.is_some_and(|previous| previous != args) {
+                return Err(
+                    "Node's inspector accessor paths disagree about its URL arguments".into(),
+                );
+            }
+            answer = Some(args);
+            Ok(())
+        },
+        transfer,
+        |err| -> Arc<str> {
+            match err {
+                CfgFlowError::OutOfBounds => {
+                    "Node's inspector accessor branches outside its bounded instructions".into()
                 }
-                answer = Some(args);
-                continue;
-            }
-            FlowControl::Call if terminal(instruction.near_branch_target()) => continue,
-            FlowControl::Return => continue,
-            FlowControl::ConditionalBranch => {
-                queue.push((instruction.near_branch_target(), registers.clone()));
-            }
-            FlowControl::UnconditionalBranch => {
-                queue.push((instruction.near_branch_target(), registers));
-                continue;
-            }
-            FlowControl::Call | FlowControl::IndirectCall => {
-                for register in [
-                    Register::RAX,
-                    Register::RCX,
-                    Register::RDX,
-                    Register::RSI,
-                    Register::RDI,
-                    Register::R8,
-                    Register::R9,
-                    Register::R10,
-                    Register::R11,
-                ] {
-                    registers.remove(&register);
+                CfgFlowError::InvalidInstruction => {
+                    "Node's inspector accessor has an invalid instruction".into()
                 }
-                queue.push((instruction.next_ip(), registers));
-                continue;
+                CfgFlowError::UnsupportedFlow => {
+                    "Node's inspector accessor has unsupported control flow".into()
+                }
+                CfgFlowError::BudgetExceeded => {
+                    "Node's inspector accessor exceeds the control-flow proof budget".into()
+                }
             }
-            FlowControl::Next => {}
-            _ => return Err("Node's inspector accessor has unsupported control flow".into()),
-        }
-        transfer(instruction, &mut registers, &mut factory);
-        queue.push((instruction.next_ip(), registers));
-    }
-    Err("Node's inspector accessor exceeds the control-flow proof budget".into())
+        },
+    )?;
+    answer.ok_or_else(|| "Node's inspector accessor never calls its URL formatter".into())
 }
 
 fn transfer(
     instruction: &Instruction,
-    registers: &mut BTreeMap<Register, Expr>,
-    factory: &mut iced_x86::InstructionInfoFactory,
+    registers: &mut RegFile<Expr>,
+    factory: &mut InstructionInfoFactory,
 ) {
     let destination = instruction.op0_register();
     let full = destination.full_register();
@@ -712,7 +609,7 @@ fn transfer(
                 OpKind::Register
                     if destination.size() == 8 && instruction.op1_register().size() == 8 =>
                 {
-                    registers.get(&instruction.op1_register()).copied()
+                    registers.get(instruction.op1_register())
                 }
                 OpKind::Memory => {
                     let location = memory(instruction, registers);
@@ -743,28 +640,15 @@ fn transfer(
                 ) =>
         {
             Some(shifted(
-                registers
-                    .get(&destination)
-                    .copied()
-                    .unwrap_or(Expr::Unknown),
+                registers.get_or(destination, Expr::Unknown),
                 instruction.immediate(1),
             ))
         }
         _ => None,
     };
-    for register in factory.info(instruction).used_registers() {
-        if matches!(
-            register.access(),
-            iced_x86::OpAccess::Write
-                | iced_x86::OpAccess::CondWrite
-                | iced_x86::OpAccess::ReadWrite
-                | iced_x86::OpAccess::ReadCondWrite
-        ) {
-            registers.remove(&register.register().full_register());
-        }
-    }
+    registers.clobber_written(instruction, factory);
     if let Some(value) = value {
-        registers.insert(full, value);
+        registers.set(full, value);
     }
 }
 
