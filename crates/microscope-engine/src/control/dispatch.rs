@@ -3,11 +3,10 @@ use super::session::{Session, Shutdown};
 use super::signals::Signal;
 use crate::ThreadId as Pid;
 use crate::backend::ControllerMessage;
-use crate::inspect::selected_frame;
 use crate::protocol::{
-    ConfigRequest, ControlRequest, DebuggerEvent, ExitStatus, InferiorState, InspectRequest,
-    ProcessId, Request, ResumeScope, StateSnapshot, StopId, StopReason, ThreadSnapshot,
-    ThreadState as ObservableThreadState,
+    ConfigRequest, ControlRequest, DebuggerEvent, ExceptionStops, ExitStatus, InferiorState,
+    InspectRequest, ProcessId, Request, ResumeScope, SessionConfigSink, SignalPolicy,
+    StateSnapshot, StopId, StopReason, ThreadSnapshot, ThreadState as ObservableThreadState,
 };
 use crate::target::events::WaitEvent;
 use crate::target::traits::{LiveTraceOps, TargetRead, is_vanished_tracee};
@@ -57,7 +56,7 @@ impl<P: LiveTraceOps> Controller<P> {
                 let now = std::time::Instant::now();
                 if let Err(error) = runtime_agents::agent_timeout(self, now)
                     .and_then(|()| runtime_agents::agent_pause_expired(self, now))
-                    .and_then(|()| inspector::interrupts::interrupt_expired(self, now))
+                    .and_then(|()| inspector::pauses::interrupt_expired(self, now))
                     .and_then(|()| inspector::assignments::assignment_expired(self, now))
                     .and_then(|()| inspector::inspector_open_timeout(self, now))
                     .and_then(|()| inspector::teardown::inspector_cleanup_timeout(self, now))
@@ -192,364 +191,272 @@ impl<P: LiveTraceOps> Controller<P> {
         reason = "the exhaustive control dispatcher keeps live protocol routing in one place"
     )]
     fn handle_control_request(&mut self, request: ControlRequest) {
-        match request {
-            ControlRequest::AddBreakpoint {
-                spec,
-                options,
-                reply,
-            } => {
-                internal_stops::edit(
-                    self,
-                    Edit::AddBreakpoint {
-                        spec,
-                        options,
-                        reply,
-                    },
-                );
-            }
+        macro_rules! dispatch_control {
+            (
+                $req:expr;
+                edit {
+                    $( $edit_var:ident { $( $ef:ident ),* $(,)? } ),* $(,)?
+                }
+                reply {
+                    $( $rep_var:ident { $( $rf:ident ),* $(,)? } => $rep_expr:expr ),* $(,)?
+                }
+                custom {
+                    $( $pat:pat => $body:expr $(,)? )*
+                }
+            ) => {
+                match $req {
+                    $(
+                        ControlRequest::$edit_var { $( $ef, )* reply } => {
+                            internal_stops::edit(self, Edit::$edit_var { $( $ef, )* reply });
+                        }
+                    )*
+                    $(
+                        ControlRequest::$rep_var { $( $rf, )* reply } => {
+                            let _ = reply.send($rep_expr);
+                        }
+                    )*
+                    $(
+                        $pat => $body,
+                    )*
+                }
+            };
+        }
 
-            ControlRequest::SetBreakpointCondition {
-                id,
-                condition,
-                reply,
-            } => {
-                let _ = reply.send(breakpoints::set_breakpoint_condition(self, id, condition));
+        dispatch_control! {
+            request;
+            edit {
+                AddBreakpoint { spec, options },
+                SetBreakpointEnabled { id, enabled },
+                RemoveBreakpoint { id },
+                RemoveAllBreakpoints {},
+                AddWatchpoint { spec, access, options },
+                SetWatchpointEnabled { id, enabled },
+                RemoveWatchpoint { id },
+                RemoveAllWatchpoints {},
+                RemoveCatchpoint { id },
             }
-
-            ControlRequest::SetBreakpointHitCondition {
-                id,
-                hit_condition,
-                reply,
-            } => {
-                let _ = reply.send(breakpoints::set_breakpoint_hit_condition(
-                    self,
-                    id,
-                    hit_condition,
-                ));
-            }
-
-            ControlRequest::SetBreakpointLogMessage {
-                id,
-                log_message,
-                reply,
-            } => {
-                let _ = reply.send(breakpoints::set_breakpoint_log_message(
-                    self,
-                    id,
-                    log_message,
-                ));
-            }
-            ControlRequest::SetBreakpointEnabled { id, enabled, reply } => {
-                internal_stops::edit(self, Edit::SetBreakpointEnabled { id, enabled, reply });
-            }
-            ControlRequest::RemoveBreakpoint { id, reply } => {
-                internal_stops::edit(self, Edit::RemoveBreakpoint { id, reply });
-            }
-            ControlRequest::RemoveAllBreakpoints { reply } => {
-                internal_stops::edit(self, Edit::RemoveAllBreakpoints { reply });
-            }
-
-            ControlRequest::ResolveWatchTarget {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
+            reply {
+                SetBreakpointCondition { id, condition } =>
+                    breakpoints::set_breakpoint_condition(self, id, condition),
+                SetBreakpointHitCondition { id, hit_condition } =>
+                    breakpoints::set_breakpoint_hit_condition(self, id, hit_condition),
+                SetBreakpointLogMessage { id, log_message } =>
+                    breakpoints::set_breakpoint_log_message(self, id, log_message),
+                ResolveWatchTarget { expression, stop_id, context, frame } =>
                     crate::inspect::runtimes::context_thread(&self.target_view(), stop_id, context)
                         .and_then(|pid| {
                             evaluation::resolve_watch_target(self, stop_id, pid, frame, &expression)
                         }),
-                );
+                SetWatchpointCondition { id, condition } =>
+                    watchpoints::set_watchpoint_condition(self, id, condition),
+                SetWatchpointHitCondition { id, hit_condition } =>
+                    watchpoints::set_watchpoint_hit_condition(self, id, hit_condition),
+                Pause { process_id } => run_control::begin_pause(self, process_id),
+                WriteMemory { process_id, stop_id, address, bytes } =>
+                    writes::write_memory(self, process_id, stop_id, address, &bytes),
+                Terminate {} => lifecycle::terminate(self),
             }
-
-            ControlRequest::AddWatchpoint {
-                spec,
-                access,
-                options,
-                reply,
-            } => {
-                internal_stops::edit(
+            custom {
+                ControlRequest::ReleaseOnShutdown { reply } => {
+                    self.ending = Ending::Release;
+                    let _ = reply.send(Ok(()));
+                }
+                ControlRequest::AddCatchpoint { calls, phase, condition, reply } => {
+                    let caps = crate::target::capability::PlatformCapabilities::for_os(
+                        self.ptrace.target().os,
+                    );
+                    if let Some(reason) = caps.syscall_catchpoints.unsupported_reason() {
+                        let _ = reply.send(Err(crate::Error::UnsupportedCapability(reason)));
+                    } else {
+                        internal_stops::edit(
+                            self,
+                            Edit::AddCatchpoint {
+                                id: None,
+                                calls,
+                                phase,
+                                condition,
+                                reply,
+                            },
+                        );
+                    }
+                }
+                ControlRequest::Launch { options, reply } => {
+                    lifecycle::start(self, Start::Launch(*options, reply));
+                }
+                ControlRequest::Attach { process_id, observe, reply } => lifecycle::start(
                     self,
-                    Edit::AddWatchpoint {
-                        spec,
-                        access,
-                        options,
+                    Start::Attach {
+                        requested: process_id,
+                        observe,
                         reply,
                     },
-                );
-            }
-
-            ControlRequest::SetWatchpointCondition {
-                id,
-                condition,
-                reply,
-            } => {
-                let _ = reply.send(watchpoints::set_watchpoint_condition(self, id, condition));
-            }
-
-            ControlRequest::SetWatchpointHitCondition {
-                id,
-                hit_condition,
-                reply,
-            } => {
-                let _ = reply.send(watchpoints::set_watchpoint_hit_condition(
-                    self,
-                    id,
-                    hit_condition,
-                ));
-            }
-            ControlRequest::SetWatchpointEnabled { id, enabled, reply } => {
-                internal_stops::edit(self, Edit::SetWatchpointEnabled { id, enabled, reply });
-            }
-            ControlRequest::RemoveWatchpoint { id, reply } => {
-                internal_stops::edit(self, Edit::RemoveWatchpoint { id, reply });
-            }
-            ControlRequest::RemoveAllWatchpoints { reply } => {
-                internal_stops::edit(self, Edit::RemoveAllWatchpoints { reply });
-            }
-            ControlRequest::ReleaseOnShutdown { reply } => {
-                self.ending = Ending::Release;
-                let _ = reply.send(Ok(()));
-            }
-
-            ControlRequest::AddCatchpoint {
-                calls,
-                phase,
-                condition,
-                reply,
-            } => {
-                let caps = crate::target::capability::PlatformCapabilities::for_os(
-                    self.ptrace.target().os,
-                );
-                if let Some(reason) = caps.syscall_catchpoints.unsupported_reason() {
-                    let _ = reply.send(Err(crate::Error::UnsupportedCapability(reason)));
-                } else {
-                    internal_stops::edit(
+                ),
+                ControlRequest::LaunchByExec { process_id, stop_at_entry, release, reply } => {
+                    lifecycle::start(
                         self,
-                        Edit::AddCatchpoint {
-                            id: None,
-                            calls,
-                            phase,
-                            condition,
+                        Start::LaunchByExec {
+                            requested: process_id,
+                            stop_at_entry,
+                            release,
                             reply,
                         },
                     );
                 }
-            }
-            ControlRequest::RemoveCatchpoint { id, reply } => {
-                internal_stops::edit(self, Edit::RemoveCatchpoint { id, reply });
-            }
-            ControlRequest::Launch { options, reply } => {
-                lifecycle::start(self, Start::Launch(*options, reply));
-            }
-            ControlRequest::Attach {
-                process_id,
-                observe,
-                reply,
-            } => lifecycle::start(
-                self,
-                Start::Attach {
-                    requested: process_id,
-                    observe,
-                    reply,
-                },
-            ),
-            ControlRequest::LaunchByExec {
-                process_id,
-                stop_at_entry,
-                release,
-                reply,
-            } => lifecycle::start(
-                self,
-                Start::LaunchByExec {
-                    requested: process_id,
-                    stop_at_entry,
-                    release,
-                    reply,
-                },
-            ),
-            ControlRequest::Continue {
-                process_id,
-                stop_id,
-                scope,
-                exception,
-                reply,
-            } => run_control::resume(self, process_id, stop_id, scope, exception, reply),
-            ControlRequest::Step {
-                process_id,
-                stop_id,
-                context,
-                frame,
-                kind,
-                call,
-                scope,
-                exception,
-                reply,
-            } => match crate::inspect::runtimes::context_thread(
-                &self.target_view(),
-                stop_id,
-                context,
-            ) {
-                Ok(pid) => run_control::step(
-                    self,
+                ControlRequest::Continue { process_id, stop_id, scope, exception, reply } => {
+                    run_control::resume(self, process_id, stop_id, scope, exception, reply);
+                }
+                ControlRequest::Step {
                     process_id,
                     stop_id,
-                    pid,
+                    context,
                     frame,
-                    (kind, call),
+                    kind,
+                    call,
                     scope,
                     exception,
                     reply,
-                ),
-                Err(Error::TaskParked(task)) if call.is_none() => {
-                    let result = awaits::step_suspended(
+                } => match crate::inspect::runtimes::context_thread(
+                    &self.target_view(),
+                    stop_id,
+                    context,
+                ) {
+                    Ok(pid) => run_control::step(
                         self,
-                        (process_id, stop_id),
-                        task,
+                        process_id,
+                        stop_id,
+                        pid,
                         frame,
-                        kind,
+                        (kind, call),
                         scope,
                         exception,
+                        reply,
+                    ),
+                    Err(Error::TaskParked(task)) if call.is_none() => {
+                        let result = awaits::step_suspended(
+                            self,
+                            (process_id, stop_id),
+                            task,
+                            frame,
+                            kind,
+                            scope,
+                            exception,
+                        );
+                        run_control::reply_execution(self, result, scope, reply);
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                },
+                ControlRequest::Advance {
+                    process_id,
+                    stop_id,
+                    context,
+                    frame,
+                    spec,
+                    scope,
+                    exception,
+                    reply,
+                } => match crate::inspect::runtimes::context_thread(
+                    &self.target_view(),
+                    stop_id,
+                    context,
+                ) {
+                    Ok(pid) => run_control::advance(
+                        self, process_id, stop_id, pid, frame, spec, scope, exception, reply,
+                    ),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                },
+                ControlRequest::Jump { process_id, stop_id, context, spec, reply } => {
+                    match crate::inspect::runtimes::context_thread(
+                        &self.target_view(),
+                        stop_id,
+                        context,
+                    ) {
+                        Ok(pid) => writes::jump(self, process_id, stop_id, pid, spec, reply),
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                        }
+                    }
+                }
+                ControlRequest::EvaluateCall { stop_id, context, frame, expression, reply } => {
+                    super::eval_call::begin_eval_call(
+                        self, stop_id, context, frame, expression, reply,
                     );
-                    run_control::reply_execution(self, result, scope, reply);
                 }
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
-            },
-            ControlRequest::Advance {
-                process_id,
-                stop_id,
-                context,
-                frame,
-                spec,
-                scope,
-                exception,
-                reply,
-            } => match crate::inspect::runtimes::context_thread(
-                &self.target_view(),
-                stop_id,
-                context,
-            ) {
-                Ok(pid) => run_control::advance(
-                    self, process_id, stop_id, pid, frame, spec, scope, exception, reply,
-                ),
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
-            },
-            ControlRequest::Jump {
-                process_id,
-                stop_id,
-                context,
-                spec,
-                reply,
-            } => match crate::inspect::runtimes::context_thread(
-                &self.target_view(),
-                stop_id,
-                context,
-            ) {
-                Ok(pid) => writes::jump(self, process_id, stop_id, pid, spec, reply),
-                Err(error) => {
-                    let _ = reply.send(Err(error));
-                }
-            },
-            ControlRequest::Pause { process_id, reply } => {
-                let _ = reply.send(run_control::begin_pause(self, process_id));
-            }
-            ControlRequest::WriteMemory {
-                process_id,
-                stop_id,
-                address,
-                bytes,
-                reply,
-            } => {
-                let _ = reply.send(writes::write_memory(
-                    self, process_id, stop_id, address, &bytes,
-                ));
-            }
-            ControlRequest::EvaluateCall {
-                stop_id,
-                context,
-                frame,
-                expression,
-                reply,
-            } => {
-                super::eval_call::begin_eval_call(self, stop_id, context, frame, expression, reply);
-            }
-            ControlRequest::Kill { reply } => lifecycle::kill(self, reply),
-            ControlRequest::Terminate { reply } => {
-                let _ = reply.send(lifecycle::terminate(self));
+                ControlRequest::Kill { reply } => lifecycle::kill(self, reply),
             }
         }
     }
 }
 
+impl<P: TargetRead> SessionConfigSink for Controller<P> {
+    fn target_os(&self) -> crate::TargetOs {
+        self.ptrace.target().os
+    }
+
+    fn views_mut(&mut self) -> &mut crate::inspect::presentation::Views {
+        &mut self.views
+    }
+
+    fn step_runtime_mut(&mut self) -> &mut crate::StepRuntime {
+        &mut self.steps.runtime
+    }
+
+    fn step_skips_mut(&mut self) -> &mut crate::StepSkips {
+        &mut self.steps.step_skips
+    }
+
+    fn signals_mut(&mut self) -> &mut crate::target::signals::SignalPolicies {
+        &mut self.traps.signals
+    }
+
+    fn exception_stops_mut(&mut self) -> &mut ExceptionStops {
+        &mut self.runtimes.exception_stops
+    }
+
+    fn exec_stops_mut(&mut self) -> &mut bool {
+        &mut self.traps.exec_stops
+    }
+
+    fn select_context(&mut self, stop_id: StopId, context: crate::ExecutionContext) -> Result<()> {
+        Self::select_context(self, stop_id, context)
+    }
+
+    fn select_frame(
+        &mut self,
+        stop_id: StopId,
+        context: crate::ExecutionContext,
+        frame: crate::StackFrameId,
+    ) -> Result<crate::StackFrame> {
+        Self::select_frame(self, stop_id, context, frame)
+    }
+
+    fn on_views_updated(&mut self, views: &Arc<crate::view::ViewSet>) {
+        follow::share(self, follow::Setting::Views(Arc::clone(views)));
+    }
+
+    fn on_views_enabled(&mut self, enabled: bool) {
+        follow::share(self, follow::Setting::ViewsEnabled(enabled));
+    }
+
+    fn on_step_runtime(&mut self, runtime: crate::StepRuntime) {
+        follow::share(self, follow::Setting::StepRuntime(runtime));
+    }
+
+    fn on_step_skips(&mut self, skips: &crate::StepSkips) {
+        follow::share(self, follow::Setting::StepSkips(skips.clone()));
+    }
+
+    fn on_signal_policy(&mut self, signal: Signal, policy: SignalPolicy) {
+        follow::share(self, follow::Setting::Signal(signal, policy));
+    }
+}
+
 impl<P: TargetRead> Controller<P> {
     fn handle_shared_config_request(&mut self, config: ConfigRequest) {
-        match config {
-            ConfigRequest::SetViews { views, reply } => {
-                follow::share(self, follow::Setting::Views(Arc::clone(&views)));
-                self.views.replace(views);
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::EnableViews { enabled, reply } => {
-                follow::share(self, follow::Setting::ViewsEnabled(enabled));
-                self.views.enabled = enabled;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SetStepRuntime { runtime, reply } => {
-                follow::share(self, follow::Setting::StepRuntime(runtime));
-                let _ = reply.send(Ok(std::mem::replace(&mut self.steps.runtime, runtime)));
-            }
-            ConfigRequest::SetStepSkips { skips, reply } => {
-                follow::share(self, follow::Setting::StepSkips(skips.clone()));
-                self.steps.step_skips = skips;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SelectContext {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let result = self.select_context(stop_id, context);
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SelectFrame {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self.select_frame(stop_id, context, frame);
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SetSignalPolicy {
-                signal,
-                policy,
-                reply,
-            } => {
-                let os = self.ptrace.target().os;
-                let _ = reply.send(match Signal::from_code_for(os, signal) {
-                    Some(signal) => {
-                        follow::share(self, follow::Setting::Signal(signal, policy));
-                        Ok(self.traps.signals.set(signal, policy))
-                    }
-                    None => Err(Error::UnknownSignal(signal)),
-                });
-            }
-            ConfigRequest::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(
-                    &mut self.runtimes.exception_stops,
-                    stops,
-                )));
-            }
-            ConfigRequest::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.traps.exec_stops, stops)));
-            }
-        }
+        config.apply(self);
     }
 
     fn handle_inspect_request(&self, request: InspectRequest) {
@@ -763,48 +670,36 @@ impl<P: TargetRead> Controller<P> {
             .threads
             .iter()
             .filter(|&(&pid, thread)| !inferior.exited_leader(pid, thread))
-            .map(|(&pid, thread)| ThreadSnapshot {
-                id: debug_thread_id(pid),
-                name: thread.name.clone(),
-                activity: matches!(thread.state, NativeThreadState::Stopped)
-                    .then(|| {
-                        process
-                            .and_then(|p| crate::inspect::runtimes::thread_activity(&view, p, pid))
-                    })
-                    .flatten(),
-                labels: if matches!(thread.state, NativeThreadState::Stopped) {
-                    process.map_or_else(
-                        || Arc::from([]),
-                        |p| crate::inspect::runtimes::thread_labels(&view, p, pid),
+            .map(|(&pid, thread)| {
+                let id = debug_thread_id(pid);
+                if matches!(thread.state, NativeThreadState::Stopped) {
+                    ThreadSnapshot::stopped(
+                        &view,
+                        process,
+                        id,
+                        thread.name.clone(),
+                        thread.reason.clone(),
                     )
                 } else {
-                    Arc::from([])
-                },
-                state: if matches!(thread.state, NativeThreadState::Stopped) {
-                    ObservableThreadState::Stopped {
-                        reason: thread.reason.clone(),
+                    ThreadSnapshot {
+                        id,
+                        name: thread.name.clone(),
+                        activity: None,
+                        labels: Arc::from([]),
+                        state: ObservableThreadState::Running,
                     }
-                } else {
-                    ObservableThreadState::Running
-                },
+                }
             })
             .collect::<Vec<_>>()
             .into();
 
-        StateSnapshot {
-            revision: self.revision,
-            inferior: state,
-            stop_id: inferior.run.stop().map(|stop| stop.id),
-            selected: inferior.run.stop().map(|stop| stop.selected),
-            selected_frame: inferior.run.stop().map(selected_frame),
+        StateSnapshot::from_stop(
+            self.revision,
+            state,
+            inferior.run.stop(),
             threads,
-            presentation: inferior.run.stop().and_then(|stop| {
-                stop.selected_thread
-                    .and_then(|pid| stop.presentations.get(&pid))
-                    .cloned()
-            }),
-            breakpoints: breakpoints::breakpoint_snapshot(self),
-            watchpoints: inferior
+            breakpoints::breakpoint_snapshot(self),
+            inferior
                 .traps
                 .watch
                 .watchpoints
@@ -812,8 +707,8 @@ impl<P: TargetRead> Controller<P> {
                 .map(|record| record.watchpoint.clone())
                 .collect::<Vec<_>>()
                 .into(),
-            catchpoints: self.traps.catchpoints.values().cloned().collect(),
-        }
+            self.traps.catchpoints.values().cloned().collect(),
+        )
     }
 }
 

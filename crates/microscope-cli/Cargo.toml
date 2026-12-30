@@ -20,6 +20,7 @@ getrandom.workspace = true
 microscope-cloud-wire.workspace = true
 microscope-data.workspace = true
 microscope-engine.workspace = true
+microscope-primitives.workspace = true
 microscope-sql.workspace = true
 microscope-telemetry.workspace = true
 microscope-visual.workspace = true

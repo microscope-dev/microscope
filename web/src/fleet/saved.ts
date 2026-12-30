@@ -1,4 +1,4 @@
-import { ApiError, failure, isRecord, reportUnauthorized, sendJson } from "../api";
+import { ApiError, fetchApi, isRecord, sendJson } from "../api";
 import type { Dashboard } from "../dashboards/model";
 import { rangeOf, type Scope, windowFor } from "../dashboards/sql";
 import { parseDashboard } from "../dashboards/validate";
@@ -13,6 +13,7 @@ import {
   list,
   nullable,
   num,
+  optional,
   record,
   str,
 } from "../orgs/shape";
@@ -46,7 +47,7 @@ const session = record({
   keptAt: nullable(num),
   pinStatus: str,
   pinnedBytes: num,
-  pinAttempt: (value): value is string | undefined => value === undefined || str(value),
+  pinAttempt: optional(str),
   expiresAt: nullable(num),
   lastOpenedAt: num,
   createdAt: num,
@@ -76,16 +77,7 @@ const path = (id: string) => `/api/dashboards/${encodeURIComponent(id)}`;
 export const dashboardHref = (each: { id: string }, org: number) =>
   dashboardPage(each.id, org || null) + (org && /^\d+$/u.test(each.id) ? `?org=${org}` : "");
 
-async function request(url: string, init?: RequestInit) {
-  const response = await fetch(url, {
-    ...init,
-    headers: { Accept: "application/json", ...init?.headers },
-    credentials: "same-origin",
-  });
-  if (response.status === 401) reportUnauthorized();
-  if (!response.ok) throw await failure(response, url);
-  return response;
-}
+const request = (url: string, init?: RequestInit) => fetchApi(url, init, url);
 
 /** Scope timestamps are integer nanoseconds, not JS numbers. */
 async function read<T>(url: string, check: Check<T>, body?: unknown) {

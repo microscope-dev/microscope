@@ -16,12 +16,14 @@
 pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dlang;
+pub mod encoding;
 pub mod model;
 pub mod rust_names;
 pub mod rust_std;
 pub mod spans;
 pub mod strings;
 pub mod target_path;
+pub mod time;
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-strategies")))]
 pub mod test_strategies;

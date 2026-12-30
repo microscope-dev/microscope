@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
-use super::{DieWalk, DwarfError, Reader, first_error, unit_failure};
+use super::{
+    DieWalk, DwarfError, Reader, any_pc_in_range, first_error, parse_unit_skeleton, unit_failure,
+};
 use microscope_core::ImageAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,15 +22,6 @@ enum OutwardTarget {
     ImportedUnit(gimli::DebugInfoOffset),
     /// Reference into the `dwz` supplementary DWARF file.
     Supplementary,
-}
-
-#[inline]
-fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
-    if start >= end {
-        return false;
-    }
-    let idx = pcs.partition_point(|pc| pc.get() < start);
-    pcs.get(idx).is_some_and(|pc| pc.get() < end)
 }
 
 /// Checks whether a function/inlined DIE's address ranges intersect `pcs`.
@@ -198,99 +191,12 @@ fn unit_without_line_program<'data>(
     dwarf: &gimli::Dwarf<Reader<'data>>,
     header: gimli::UnitHeader<Reader<'data>>,
 ) -> gimli::Result<(gimli::Unit<Reader<'data>>, Option<u64>)> {
-    let abbreviations = dwarf.abbreviations(&header)?;
-    let mut unit = gimli::Unit {
-        abbreviations,
-        name: None,
-        comp_dir: None,
-        low_pc: 0,
-        str_offsets_base: gimli::DebugStrOffsetsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        addr_base: gimli::DebugAddrBase(0),
-        loclists_base: gimli::DebugLocListsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        rnglists_base: gimli::DebugRngListsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        line_program: None,
-        dwo_id: match header.type_() {
-            gimli::UnitType::Skeleton(dwo_id) | gimli::UnitType::SplitCompilation(dwo_id) => {
-                Some(dwo_id)
-            }
-            _ => None,
-        },
-        header,
-    };
-
-    let mut low_pc_attr = None;
-    let mut stmt_list = None;
-    let mut entries = unit.header.entries(&unit.abbreviations);
-    if entries.next_dfs()?.is_some()
-        && let Some(root) = entries.current()
-    {
-        for attr in root.attrs() {
-            match (attr.name(), attr.value()) {
-                (gimli::DW_AT_low_pc, value) => low_pc_attr = Some(value),
-                (gimli::DW_AT_stmt_list, gimli::AttributeValue::DebugLineRef(offset)) => {
-                    stmt_list = Some(offset.0 as u64);
-                }
-                (gimli::DW_AT_stmt_list, gimli::AttributeValue::SecOffset(offset)) => {
-                    stmt_list = Some(offset as u64);
-                }
-                (gimli::DW_AT_stmt_list, other) => {
-                    if let Some(offset) = other.udata_value() {
-                        stmt_list = Some(offset);
-                    }
-                }
-                (
-                    gimli::DW_AT_str_offsets_base,
-                    gimli::AttributeValue::DebugStrOffsetsBase(base),
-                ) => {
-                    unit.str_offsets_base = base;
-                }
-                (gimli::DW_AT_str_offsets_base, gimli::AttributeValue::SecOffset(base)) => {
-                    unit.str_offsets_base = gimli::DebugStrOffsetsBase(base);
-                }
-                (
-                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
-                    gimli::AttributeValue::DebugAddrBase(base),
-                ) => unit.addr_base = base,
-                (
-                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
-                    gimli::AttributeValue::SecOffset(base),
-                ) => unit.addr_base = gimli::DebugAddrBase(base),
-                (gimli::DW_AT_loclists_base, gimli::AttributeValue::DebugLocListsBase(base)) => {
-                    unit.loclists_base = base;
-                }
-                (
-                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
-                    gimli::AttributeValue::DebugRngListsBase(base),
-                ) => unit.rnglists_base = base,
-                (
-                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
-                    gimli::AttributeValue::SecOffset(base),
-                ) => unit.rnglists_base = gimli::DebugRngListsBase(base),
-                (gimli::DW_AT_GNU_dwo_id, gimli::AttributeValue::DwoId(dwo_id))
-                    if unit.dwo_id.is_none() =>
-                {
-                    unit.dwo_id = Some(dwo_id);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if let Some(value) = low_pc_attr
-        && let Some(address) = dwarf.attr_address(&unit, value)?
-    {
-        unit.low_pc = address;
-    }
-
+    let (unit, attrs) = parse_unit_skeleton(dwarf, header)?;
+    let stmt_list = attrs.stmt_list.and_then(|value| match value {
+        gimli::AttributeValue::DebugLineRef(offset) => Some(offset.0 as u64),
+        gimli::AttributeValue::SecOffset(offset) => Some(offset as u64),
+        other => other.udata_value(),
+    });
     Ok((unit, stmt_list))
 }
 
@@ -456,321 +362,104 @@ pub(super) fn plan_matched_units<'data>(
     })
 }
 
-/// Runs demand-driven CU selection: wave 0 matches CUs intersecting `pcs`, and
-/// wave 1+ follows only exact referenced DIE offsets (or `DW_TAG_imported_unit`
-/// targets), returning `(selected_units, primary_unit_indices, needs_sup)`.
-#[cfg(test)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "BFS coordinates full wave-0 scans, targeted DIE lookups, and imported-unit expansion"
-)]
-#[expect(
-    clippy::type_complexity,
-    reason = "internal helper returning loaded units, primary CU indices, and supplementary flag"
-)]
-pub(super) fn select_matched_units<'data>(
-    raw_dwarf: &gimli::Dwarf<Reader<'data>>,
-    all_headers: &[gimli::UnitHeader<Reader<'data>>],
-    wave0_indices: BTreeSet<usize>,
-    pcs: &[ImageAddress],
-) -> std::result::Result<
-    (
-        Vec<(usize, gimli::Unit<Reader<'data>>)>,
-        BTreeSet<usize>,
-        bool,
-    ),
-    DwarfError,
-> {
-    let mut header_starts: Vec<(usize, usize)> = all_headers
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, header)| Some((header.debug_info_offset()?.0, idx)))
-        .collect();
-    header_starts.sort_unstable();
-
-    let header_at = |offset: gimli::DebugInfoOffset| -> Option<(usize, gimli::UnitOffset)> {
-        let after = header_starts.partition_point(|&(start, _)| start <= offset.0);
-        let &(start, idx) = header_starts.get(after.checked_sub(1)?)?;
-        let header = all_headers.get(idx)?;
-        let within = offset.to_unit_offset(header)?;
-        (offset.0 - start < header.length_including_self()).then_some((idx, within))
-    };
-
-    let mut primary_units = wave0_indices.clone();
-    let mut full_scanned = BTreeSet::new();
-    let mut visited_dies = BTreeSet::new();
-    let mut loaded_units: BTreeMap<usize, gimli::Unit<Reader<'data>>> = BTreeMap::new();
-    let mut needs_supplementary = false;
-
-    let mut full_wave: Vec<(usize, bool)> =
-        wave0_indices.into_iter().map(|idx| (idx, true)).collect();
-    let mut target_wave: BTreeMap<usize, Vec<gimli::UnitOffset>> = BTreeMap::new();
-
-    while !full_wave.is_empty() || !target_wave.is_empty() {
-        let current_full = std::mem::take(&mut full_wave);
-        let current_targets = std::mem::take(&mut target_wave);
-
-        let full_batch: Vec<(usize, gimli::Unit<Reader<'data>>, Vec<OutwardTarget>)> = first_error(
-            current_full
-                .into_par_iter()
-                .filter_map(|(idx, filter_by_pcs)| {
-                    all_headers.get(idx).map(|h| (idx, *h, filter_by_pcs))
-                })
-                .map(|(idx, header, filter_by_pcs)| {
-                    let unit = raw_dwarf.unit(header).map_err(|error| {
-                        DwarfError::from(error).within(|| unit_failure(raw_dwarf, &header))
-                    })?;
-                    let refs = scan_unit_outward_refs(raw_dwarf, &unit, pcs, filter_by_pcs)?;
-                    Ok::<_, DwarfError>((idx, unit, refs))
-                })
-                .collect(),
-        )?;
-
-        let missing_target_units: Vec<(usize, gimli::UnitHeader<Reader<'data>>)> = current_targets
-            .keys()
-            .filter(|idx| !loaded_units.contains_key(idx))
-            .filter_map(|&idx| all_headers.get(idx).map(|&h| (idx, h)))
-            .collect();
-        let newly_loaded: Vec<(usize, gimli::Unit<Reader<'data>>)> = first_error(
-            missing_target_units
-                .into_par_iter()
-                .map(|(idx, header)| {
-                    let unit = raw_dwarf.unit(header).map_err(|error| {
-                        DwarfError::from(error).within(|| unit_failure(raw_dwarf, &header))
-                    })?;
-                    Ok::<_, DwarfError>((idx, unit))
-                })
-                .collect(),
-        )?;
-        for (idx, unit) in newly_loaded {
-            loaded_units.insert(idx, unit);
-        }
-
-        let target_refs: Vec<Vec<OutwardTarget>> = current_targets
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .filter_map(|(idx, offsets)| {
-                let unit = loaded_units.get(&idx)?;
-                Some(follow_targeted_unit_refs(unit, &offsets))
-            })
-            .collect();
-
-        let mut enqueue = |r: OutwardTarget| match r {
-            OutwardTarget::Die(offset) => {
-                if !visited_dies.insert(offset.0) {
-                    return;
-                }
-                if let Some((target_idx, unit_offset)) = header_at(offset)
-                    && !full_scanned.contains(&target_idx)
-                {
-                    target_wave.entry(target_idx).or_default().push(unit_offset);
-                }
-            }
-            OutwardTarget::ImportedUnit(offset) => {
-                if let Some((target_idx, _)) = header_at(offset)
-                    && full_scanned.insert(target_idx)
-                {
-                    primary_units.insert(target_idx);
-                    full_wave.push((target_idx, false));
-                }
-            }
-            OutwardTarget::Supplementary => {
-                needs_supplementary = true;
-            }
-        };
-
-        for (idx, unit, refs) in full_batch {
-            loaded_units.insert(idx, unit);
-            for r in refs {
-                enqueue(r);
-            }
-        }
-        for refs in target_refs {
-            for r in refs {
-                enqueue(r);
-            }
-        }
-    }
-
-    Ok((
-        loaded_units.into_iter().collect(),
-        primary_units,
-        needs_supplementary,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use gimli::write::{
-        Address, AttributeValue, DebugInfoRef, Dwarf, EndianVec, LineProgram, Sections, Unit,
-    };
-    use gimli::{Encoding, EndianSlice, Format, LittleEndian, RunTimeEndian};
+    use gimli::{EndianSlice, RunTimeEndian};
 
+    use super::super::tests::DwarfBuilder;
     use super::*;
 
-    #[test]
-    fn targeted_bfs_does_not_pull_in_cold_transitive_units() {
-        // Construct a 3-CU ThinLTO-like DWARF graph:
-        // - CU0 has a sampled function `hot` at [0x1000, 0x1020) whose
-        //   DW_AT_abstract_origin points to `hot_origin` in CU1.
-        // - CU1 defines `hot_origin` AND an unrelated cold function `cold`
-        //   whose DW_AT_abstract_origin points to `cold_origin` in CU2.
-        // - CU2 defines `cold_origin`.
-        // Targeted BFS for PC 0x1008 must select {CU0, CU1} (primary={CU0})
-        // and MUST NOT pull in CU2.
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version: 4,
-            address_size: 8,
-        };
-        let mut dwarf = Dwarf::new();
-
-        // CU2: cold_origin
-        let cu2 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu2_unit = dwarf.units.get_mut(cu2);
-        let cu2_root = cu2_unit.root();
-        let cold_origin = cu2_unit.add(cu2_root, gimli::DW_TAG_subprogram);
-        cu2_unit.get_mut(cold_origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"cold_origin".to_vec()),
-        );
-
-        // CU1: hot_origin + unrelated cold -> CU2::cold_origin
-        let cu1 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu1_unit = dwarf.units.get_mut(cu1);
-        let cu1_root = cu1_unit.root();
-        let hot_origin = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(hot_origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"hot_origin".to_vec()),
-        );
-        let cold_fn = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(cold_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu2, cold_origin)),
-        );
-
-        // CU0: sampled hot [0x1000, 0x1020) -> CU1::hot_origin
-        let cu0 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu0_unit = dwarf.units.get_mut(cu0);
-        let cu0_root = cu0_unit.root();
-        cu0_unit.get_mut(cu0_root).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(cu0_root)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        let hot_fn = cu0_unit.add(cu0_root, gimli::DW_TAG_subprogram);
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(hot_fn)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu1, hot_origin)),
-        );
-
-        let mut sections = Sections::new(EndianVec::new(LittleEndian));
-        dwarf.write(&mut sections).expect("write DWARF");
-
-        let read_sections = gimli::DwarfSections::load(|id| {
-            Ok::<_, gimli::Error>(
-                sections
-                    .get(id)
-                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-            )
-        })
-        .expect("load sections");
-        let read_dwarf =
-            read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+    fn unit_headers<'a>(
+        dwarf: &'a gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+    ) -> Vec<gimli::UnitHeader<EndianSlice<'a, RunTimeEndian>>> {
         let mut headers = Vec::new();
-        let mut iter = read_dwarf.units();
+        let mut iter = dwarf.units();
         while let Some(header) = iter.next().expect("unit header") {
             headers.push(header);
         }
+        headers
+    }
+
+    #[test]
+    fn targeted_bfs_does_not_pull_in_cold_transitive_units() {
+        // 3-CU ThinLTO-like graph: CU0 (hot) -> CU1 (hot_origin + cold -> CU2::cold_origin).
+        // Targeted BFS for PC 0x1008 must select {CU0, CU1} and MUST NOT pull in CU2.
+        let mut builder = DwarfBuilder::new(4);
+        let cu2 = builder.add_unit(None, None);
+        let cold_origin = {
+            let mut u = builder.unit_mut(cu2);
+            let root = u.root();
+            u.subprogram(root, Some("cold_origin"), None)
+        };
+
+        let cu1 = builder.add_unit(None, None);
+        let hot_origin = {
+            let mut u = builder.unit_mut(cu1);
+            let root = u.root();
+            let hot_origin = u.subprogram(root, Some("hot_origin"), None);
+            let cold_fn = u.subprogram(root, None, None);
+            u.set_cross_cu_origin(cold_fn, cu2, cold_origin);
+            hot_origin
+        };
+
+        let cu0 = builder.add_unit(None, None);
+        {
+            let mut u = builder.unit_mut(cu0);
+            let root = u.root();
+            u.set_pc_range(root, 0x1000, 0x20);
+            let hot_fn = u.subprogram(root, None, Some((0x1000, 0x20)));
+            u.set_cross_cu_origin(hot_fn, cu1, hot_origin);
+        }
+
+        let read_sections = builder.read_sections();
+        let read_dwarf =
+            read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+        let headers = unit_headers(&read_dwarf);
         assert_eq!(headers.len(), 3);
 
         // CU0 is index 2 (added third: CU2=0, CU1=1, CU0=2).
         let wave0: BTreeSet<usize> = std::iter::once(2).collect();
-        let pcs = [ImageAddress::new(0x1008)];
-        let (selected, primary, needs_sup) =
-            select_matched_units(&read_dwarf, &headers, wave0, &pcs).expect("select units");
+        let plan = plan_matched_units(
+            &read_dwarf,
+            &headers,
+            wave0,
+            &[ImageAddress::new(0x1008)],
+            false,
+        )
+        .expect("plan units");
 
-        let selected_indices: Vec<usize> = selected.into_iter().map(|(idx, _)| idx).collect();
         assert_eq!(
-            selected_indices,
+            plan.selected_indices,
             vec![1, 2],
             "CU2 (index 0) must not be pulled in"
         );
-        assert_eq!(primary, std::iter::once(2).collect());
-        assert!(!needs_sup);
+        assert_eq!(plan.primary_units, std::iter::once(2).collect());
+        assert!(!plan.needs_supplementary);
     }
 
     #[test]
     fn plan_matched_units_detects_forward_cross_cu_ref_past_prefix() {
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version: 4,
-            address_size: 8,
+        let mut builder = DwarfBuilder::new(4);
+        let cu0 = builder.add_unit(None, None);
+        let cu1 = builder.add_unit(None, None);
+
+        let origin = {
+            let mut u = builder.unit_mut(cu1);
+            let root = u.root();
+            u.subprogram(root, Some("forward_origin"), None)
         };
-        let mut dwarf = Dwarf::new();
+        {
+            let mut u = builder.unit_mut(cu0);
+            let root = u.root();
+            u.set_pc_range(root, 0x1000, 0x20);
+            let hot_fn = u.subprogram(root, None, Some((0x1000, 0x20)));
+            u.set_cross_cu_origin(hot_fn, cu1, origin);
+        }
 
-        // CU0 (index 0) forward-references CU1 (index 1).
-        let cu0 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu1 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-
-        let cu1_unit = dwarf.units.get_mut(cu1);
-        let cu1_root = cu1_unit.root();
-        let origin = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"forward_origin".to_vec()),
-        );
-
-        let cu0_unit = dwarf.units.get_mut(cu0);
-        let cu0_root = cu0_unit.root();
-        cu0_unit.get_mut(cu0_root).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(cu0_root)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        let hot_fn = cu0_unit.add(cu0_root, gimli::DW_TAG_subprogram);
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(hot_fn)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu1, origin)),
-        );
-
-        let mut sections = Sections::new(EndianVec::new(LittleEndian));
-        dwarf.write(&mut sections).expect("write DWARF");
-        let read_sections = gimli::DwarfSections::load(|id| {
-            Ok::<_, gimli::Error>(
-                sections
-                    .get(id)
-                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-            )
-        })
-        .expect("load sections");
+        let read_sections = builder.read_sections();
         let read_dwarf =
             read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
-        let mut headers = Vec::new();
-        let mut iter = read_dwarf.units();
-        while let Some(header) = iter.next().expect("unit header") {
-            headers.push(header);
-        }
+        let headers = unit_headers(&read_dwarf);
         assert_eq!(headers.len(), 2);
 
         let wave0: BTreeSet<usize> = std::iter::once(0).collect();

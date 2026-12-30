@@ -11,6 +11,10 @@ use crate::capture::CaptureBuilder;
 use crate::capture::records::{NONE, Zone};
 use crate::debug_info::DebugInfo;
 use crate::model::{Pid, Tid};
+use crate::process_atlas::interpreted_walk::{
+    bind_v8_layout, classify_native_v8, decode_v8_record, detect_go_layout, detect_python_model,
+    detect_v8_model, native_v8_address, sampled_code_frame, splice_interpreted, v8_truncation,
+};
 use crate::process_atlas::sampler_wire::{self as sampler, Gil, V8End, V8Isolate};
 pub(super) use crate::process_atlas::{
     LiveStop, PlacedFrame, Sampled, positions, read_record_with,
@@ -443,15 +447,7 @@ impl Interpreted {
                 }
                 let stop =
                     LiveStop::with_access(self.access_table.access(pid.get()), loaded.load_bias);
-                let model = crate::runtime_extensions::detect_runtimes(&image)
-                    .into_iter()
-                    .flatten()
-                    .find(|model| {
-                        model
-                            .interpreted_runtime()
-                            .and_then(|interp| interp.walked_threads(&stop))
-                            .is_some()
-                    })?;
+                let model = detect_python_model(&image, &stop)?;
                 return Some(Runtime {
                     bias: loaded.load_bias,
                     kind: Kind::Python {
@@ -461,8 +457,7 @@ impl Interpreted {
                     },
                 });
             }
-            let go = runtime_model::go_stack_layout(image.as_ref())?.ok()?;
-            let layout = sampler::go_layout(&go, Some(loaded.load_bias)).ok()?;
+            let layout = detect_go_layout(image.as_ref(), Some(loaded.load_bias))?.ok()?;
             Some(Runtime {
                 bias: loaded.load_bias,
                 kind: Kind::Go { layout },
@@ -522,7 +517,6 @@ impl Interpreted {
         }
 
         let aligned = record.to_vec();
-        let proc_access = self.access_table.access(pid.get());
         let drained = if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
             Drained::Read(self.read_python_with_fork_fallback(
                 pid,
@@ -535,7 +529,6 @@ impl Interpreted {
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
         {
-            let stop = LiveStop::with_access(proc_access, runtime.bias);
             match &runtime.kind {
                 Kind::Python { model, .. } => Drained::Read(self.read_python_with_fork_fallback(
                     pid,
@@ -549,58 +542,54 @@ impl Interpreted {
                     },
                 )),
                 Kind::V8 { model, .. } => {
-                    let blocks = self.memory.entry(pid).or_insert_with(|| {
-                        crate::runtime_model::StopMemory::with_block(NAMING_BLOCK)
-                    });
-                    let stop = stop.through(blocks);
-                    let named = &mut self.named;
-                    let mut name = |frame: &SampledCodeFrame| {
-                        cache_named(named, pid, frame, || {
-                            model
-                                .jit_code()
-                                .and_then(|jit| jit.sampled_code_frame(&stop, frame))
-                        })
-                    };
-                    v8_record(Some(&aligned))
-                        .and_then(|stack| {
-                            drain_v8(
-                                &stack,
-                                &|address| owner(model.as_ref(), code, address),
-                                &mut name,
-                            )
-                        })
-                        .map_or(Drained::Read(Sampled::Unknown), |drained| {
-                            Drained::V8(drained, V8CodeOwner::Model(Arc::clone(model)))
-                        })
+                    let model = Arc::clone(model);
+                    let bias = runtime.bias;
+                    self.drain_v8_cached(pid, bias, &aligned, code, V8CodeOwner::Model(model))
                 }
                 Kind::Go { .. } => return,
             }
         } else if let Some((bias, early)) = self.early_v8.get(&pid).cloned() {
-            let stop = LiveStop::with_access(proc_access, bias);
-            let blocks = self
-                .memory
-                .entry(pid)
-                .or_insert_with(|| crate::runtime_model::StopMemory::with_block(NAMING_BLOCK));
-            let stop = stop.through(blocks);
-            let named = &mut self.named;
-            let mut name = |frame: &SampledCodeFrame| {
-                cache_named(named, pid, frame, || early.sampled_code_frame(&stop, frame))
-            };
-            v8_record(Some(&aligned))
-                .and_then(|stack| {
-                    drain_v8(
-                        &stack,
-                        &|address| owner_with(|img| early.owns_code(img), code, address),
-                        &mut name,
-                    )
-                })
-                .map_or(Drained::Read(Sampled::Unknown), |drained| {
-                    Drained::V8(drained, V8CodeOwner::Early(early))
-                })
+            self.drain_v8_cached(pid, bias, &aligned, code, V8CodeOwner::Early(early))
         } else {
             return;
         };
         self.drained.insert(key, drained);
+    }
+
+    fn drain_v8_cached(
+        &mut self,
+        pid: Pid,
+        bias: LoadBias,
+        aligned: &[u8],
+        code: &dyn Fn(u64) -> Option<CodeAt>,
+        v8_owner: V8CodeOwner,
+    ) -> Drained {
+        let stop = LiveStop::with_access(self.access_table.access(pid.get()), bias);
+        let blocks = self
+            .memory
+            .entry(pid)
+            .or_insert_with(|| crate::runtime_model::StopMemory::with_block(NAMING_BLOCK));
+        let stop = stop.through(blocks);
+        let named = &mut self.named;
+        let mut name = |frame: &SampledCodeFrame| {
+            cache_named(named, pid, frame, || match &v8_owner {
+                V8CodeOwner::Model(model) => model
+                    .jit_code()
+                    .and_then(|jit| jit.sampled_code_frame(&stop, frame)),
+                V8CodeOwner::Early(early) => early.sampled_code_frame(&stop, frame),
+            })
+        };
+        decode_v8_record(Some(aligned))
+            .and_then(|stack| {
+                drain_v8(
+                    &stack,
+                    &|address| owner_with(|img| v8_owner.owns_code(img), code, address),
+                    &mut name,
+                )
+            })
+            .map_or(Drained::Read(Sampled::Unknown), |drained| {
+                Drained::V8(drained, v8_owner)
+            })
     }
 
     pub(super) fn dropped(&mut self, key: RecordKey) {
@@ -643,17 +632,8 @@ impl Interpreted {
             return crate::process_atlas::NativeV8::None;
         };
         match owner(model, code, address.get()) {
-            Some(Owner::Generated) => crate::process_atlas::NativeV8::Active,
-            Some(Owner::Builtins) => {
-                if symbol(address.get())
-                    .as_deref()
-                    .is_some_and(crate::process_atlas::is_v8_entry_builtin)
-                {
-                    crate::process_atlas::NativeV8::Entry
-                } else {
-                    crate::process_atlas::NativeV8::Active
-                }
-            }
+            Some(Owner::Generated) => classify_native_v8(true, None),
+            Some(Owner::Builtins) => classify_native_v8(false, symbol(address.get()).as_deref()),
             Some(Owner::Unknown) | None => crate::process_atlas::NativeV8::None,
         }
     }
@@ -968,49 +948,9 @@ enum Owner {
     Unknown,
 }
 
-fn bind_v8_layout(
-    v8_layout: &Result<microscope_lang_node::V8Layout, Arc<str>>,
-    isolate: Option<&Result<crate::ThreadLocal, Arc<str>>>,
-    bias: Option<LoadBias>,
-) -> (Result<sampler::RawV8Layout, String>, Option<Arc<str>>) {
-    let mut layout = match v8_layout {
-        Ok(layout) => {
-            sampler::v8_layout(layout).map_err(|missing| format!("V8's layout has no {missing}"))
-        }
-        Err(why) => Err(why.to_string()),
-    };
-    let placed: Result<(), Arc<str>> = match isolate {
-        Some(Ok(crate::ThreadLocal::Slot(_) | crate::ThreadLocal::MachOTlv(_)))
-            if bias.is_none() =>
-        {
-            Err("its slot of the current isolate is not yet mapped".into())
-        }
-        Some(Ok(place)) => layout.as_mut().map_or(Ok(()), |layout| {
-            layout
-                .place_isolate(*place, bias.unwrap_or_default())
-                .map_err(Arc::from)
-        }),
-        Some(Err(why)) => {
-            Err(format!("its variable of the current isolate is not found: {why}").into())
-        }
-        None => Err("its image names no variable of the current isolate".into()),
-    };
-    let unplaced = placed
-        .err()
-        .map(|why| format!("samples have no isolate labels: {why}").into());
-    (layout, unplaced)
-}
-
 fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias>) -> Option<Kind> {
     let v8 = microscope_lang_node::runtime_from_runtime_image(image.as_ref())?;
-    let model = crate::runtime_extensions::detect_runtimes(image)
-        .into_iter()
-        .flatten()
-        .find(|model| {
-            model
-                .jit_code()
-                .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
-        })?;
+    let model = detect_v8_model(image)?;
     let isolate = image.thread_local(microscope_lang_node::CURRENT_ISOLATE);
     let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), bias);
     Some(Kind::V8 {
@@ -1032,8 +972,7 @@ pub(super) fn go_layout_before(
     info: &DebugInfo,
     bias: Option<LoadBias>,
 ) -> Option<sampler::RawGoLayout> {
-    let layout = runtime_model::go_stack_layout(info.image.as_ref())?.ok()?;
-    sampler::go_layout(&layout, bias).ok()
+    detect_go_layout(info.image.as_ref(), bias)?.ok()
 }
 
 fn owner_with(
@@ -1099,12 +1038,8 @@ fn drain_v8(
     let mut frames = Vec::with_capacity(stack.frames.len());
     for sampled in stack.frames {
         let after_call = sampled.at_instruction == 0;
-        let address = if after_call {
-            sampled.pc.wrapping_sub(1)
-        } else {
-            sampled.pc
-        };
-        let owner = match owner(address) {
+        let address = native_v8_address(sampled);
+        let owner = match owner(address.get()) {
             Some(known) => known,
             // A `-fomit-frame-pointer` native leaf can leave `%rbp` pointing at a V8
             // caller frame while `pc` is in unowned runtime C/C++ code. Defer it so
@@ -1113,23 +1048,10 @@ fn drain_v8(
             None if !after_call => Owner::Unknown,
             None => continue,
         };
-        let frame = |generated, after_call| SampledCodeFrame {
-            frame_pointer: sampled.fp,
-            instruction: VirtualAddress::new(sampled.pc),
-            after_call,
-            generated,
-            function: sampled.function,
-            shared: sampled.shared,
-            script: sampled.script,
-            script_id: sampled.script_id,
-            literal_id: sampled.literal_id,
-            bytecode: sampled.bytecode,
-            bytecode_offset: sampled.bytecode_offset,
-        };
         let interpreted = owner != Owner::Generated;
         let mut read = |wanted: bool, generated, after_call| {
             wanted
-                .then(|| name(&frame(generated, after_call)))
+                .then(|| name(&sampled_code_frame(sampled, generated, after_call)))
                 .flatten()
         };
         let innermost = read(
@@ -1162,7 +1084,7 @@ fn drain_v8(
         };
         frames.push(DrainedFrame {
             frame_pointer: sampled.fp,
-            address: VirtualAddress::new(address),
+            address,
             after_call,
             owner,
             compiled,
@@ -1174,6 +1096,24 @@ fn drain_v8(
         frames,
         ended,
         unreadable,
+    })
+}
+
+fn borrowed_v8_caller(
+    natives: &[crate::unwind::sample::SampledFrame],
+    frame_pointer: u64,
+    owner: &dyn Fn(u64) -> Option<Owner>,
+    generated_only: bool,
+) -> Option<(Owner, VirtualAddress)> {
+    natives.iter().find_map(|native| {
+        if native.frame_pointer != Some(frame_pointer) {
+            return None;
+        }
+        match owner(native.address.get()) {
+            Some(Owner::Generated) => Some((Owner::Generated, native.address)),
+            Some(Owner::Builtins) if !generated_only => Some((Owner::Builtins, native.address)),
+            _ => None,
+        }
     })
 }
 
@@ -1198,18 +1138,7 @@ impl DrainedV8 {
                     None | Some(Owner::Unknown)
                         if !frame.after_call && frame.frame_pointer != 0 =>
                     {
-                        let borrowed = natives.iter().find_map(|native| {
-                            if native.frame_pointer != Some(frame.frame_pointer) {
-                                return None;
-                            }
-                            match owner(native.address.get()) {
-                                Some(known @ (Owner::Generated | Owner::Builtins)) => {
-                                    Some((known, native.address))
-                                }
-                                _ => None,
-                            }
-                        });
-                        match borrowed {
+                        match borrowed_v8_caller(natives, frame.frame_pointer, owner, false) {
                             Some((known, address)) => (Some(known), address),
                             None => (None, frame.address),
                         }
@@ -1222,16 +1151,7 @@ impl DrainedV8 {
                         && frame.compiled.is_some()
                         && frame.frame_pointer != 0 =>
                 {
-                    let borrowed = natives.iter().find_map(|native| {
-                        if native.frame_pointer != Some(frame.frame_pointer) {
-                            return None;
-                        }
-                        match owner(native.address.get()) {
-                            Some(Owner::Generated) => Some((Owner::Generated, native.address)),
-                            _ => None,
-                        }
-                    });
-                    match borrowed {
+                    match borrowed_v8_caller(natives, frame.frame_pointer, owner, true) {
                         Some((known, address)) => (Some(known), address),
                         None => (None, frame.address),
                     }
@@ -1269,7 +1189,7 @@ fn drain_v8_record(
     record: Option<&[u8]>,
     code: &dyn Fn(u64) -> Option<CodeAt>,
 ) -> Option<DrainedV8> {
-    let stack = v8_record(record)?;
+    let stack = decode_v8_record(record)?;
     drain_v8(
         &stack,
         &|address| owner(model, code, address),
@@ -1279,12 +1199,6 @@ fn drain_v8_record(
                 .and_then(|jit| jit.sampled_code_frame(stop, frame))
         },
     )
-}
-
-fn v8_record(record: Option<&[u8]>) -> Option<sampler::V8Stack<'_>> {
-    record
-        .filter(|bytes| sampler::is_v8(bytes))
-        .and_then(|bytes| sampler::decode_v8(bytes).ok())
 }
 
 pub fn read_v8_record(
@@ -1304,32 +1218,7 @@ pub(super) fn v8_cut(
     native_complete: bool,
     natives: &[(VirtualAddress, Option<u64>, crate::process_atlas::NativeV8)],
 ) -> Option<crate::capture::records::Truncation> {
-    use crate::capture::records::Truncation;
-    let runs_v8 = natives
-        .iter()
-        .any(|(_, _, kind)| *kind != crate::process_atlas::NativeV8::None);
-    match sampled {
-        Sampled::Unknown => runs_v8.then_some(Truncation::InterpretedUnknown),
-        Sampled::Placed {
-            frames,
-            ended,
-            unreadable,
-        } => {
-            if *ended {
-                return Some(Truncation::InterpretedEnded);
-            }
-            if !*unreadable {
-                return None;
-            }
-            let walked: Vec<_> = frames
-                .iter()
-                .map(|frame| (frame.frame_pointer, frame.address))
-                .collect();
-            crate::process_atlas::v8_unreadable_truncated(native_complete, natives, &walked)
-                .then_some(Truncation::InterpretedEnded)
-        }
-        Sampled::None | Sampled::Frames { .. } => None,
-    }
+    v8_truncation(sampled, native_complete, natives)
 }
 
 struct MappingGaps<'a> {
@@ -1434,29 +1323,7 @@ pub(super) fn splice(
     segments: &[Vec<u32>],
     native_complete: bool,
 ) -> (Vec<u32>, bool) {
-    let activations = native.iter().filter(|(_, activation)| *activation).count();
-    let total = native.len() + segments.iter().map(Vec::len).sum::<usize>();
-    let mut spliced = Vec::with_capacity(total);
-    let exact = activations == segments.len();
-
-    let (leading, paired) = if segments.len() > activations && native_complete {
-        segments.split_at(segments.len() - activations)
-    } else {
-        (&[][..], segments)
-    };
-    spliced.extend(leading.iter().flatten().copied());
-
-    let mut paired = paired.iter();
-    for &(frame, activation) in native {
-        if activation {
-            spliced.extend(paired.next().into_iter().flatten().copied());
-        }
-
-        spliced.push(frame);
-    }
-    spliced.extend(paired.flatten().copied());
-
-    (spliced, exact)
+    splice_interpreted(native, segments, native_complete)
 }
 
 pub(super) fn unknown_cuts(native: &[(u32, bool)]) -> bool {

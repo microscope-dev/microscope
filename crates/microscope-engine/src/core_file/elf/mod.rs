@@ -7,15 +7,19 @@ use std::sync::Arc;
 use object::elf;
 use object::read::elf::{ElfFile64, FileHeader as _, Note, NoteIterator, ProgramHeader as _};
 use object::{LittleEndian, ReadRef};
+use zerocopy::little_endian::{I32, U16, U64};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-use crate::arch::aarch64;
 use crate::arch::x86_64::{
     ELF_MACHINE, FLOATING_REGISTERS_SIZE, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
 };
 use crate::arch::{FloatingRegisters, Registers};
 use crate::{ImageAddress, LoadBias, VirtualAddress};
 
-use super::model::strip_deleted;
+use super::model::{
+    Arm64FpRegsRaw, Arm64ThreadRegsRaw, CONTENT_COMPARE_CHUNK, c_string_bytes, finalize_segments,
+    push_checked_segment, strip_deleted,
+};
 pub use super::model::{
     CoreDump, CoreError, CoreFileMapping, CoreMemory, CoreMemoryError, CoreProcess, CoreSegment,
     CoreSignal, CoreThread, FileBacking, ImageMappings, ParsedCore, image_mappings, invalid,
@@ -24,23 +28,12 @@ pub use super::model::{
 const AARCH64_PRSTATUS_SIZE: usize = 392;
 const AARCH64_PRFPREG_SIZE: usize = 528;
 const NT_ARM_TLS: u32 = 0x401;
-
-const PRSTATUS_SIGNAL_OFFSET: usize = 12;
-const PRSTATUS_PID_OFFSET: usize = 32;
-const PRSTATUS_REGISTERS_OFFSET: usize = 112;
 const PRPSINFO_SIZE: usize = 136;
-const PRPSINFO_PID_OFFSET: usize = 24;
-const PRPSINFO_NAME: std::ops::Range<usize> = 40..56;
-const PRPSINFO_ARGUMENTS: std::ops::Range<usize> = 56..136;
 const SIGINFO_SIZE: usize = 128;
-
-const AUXV_ENTRY_SIZE: usize = 16;
-const FILE_ENTRY_SIZE: usize = 24;
 
 const MAX_NOTE_BYTES: u64 = 256 * 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
-const CONTENT_COMPARE_CHUNK: u64 = 64 * 1024;
 
 const MAX_BUILD_ID_NOTES: u64 = 64 * 1024;
 
@@ -49,6 +42,71 @@ const MAX_RECORDED_HEADER: u64 = 64 * 1024;
 pub const AT_PHDR: u64 = 3;
 
 pub const AT_ENTRY: u64 = 9;
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct PrstatusHeaderRaw {
+    _pad0: [u8; 12],
+    cursig: U16,
+    _pad1: [u8; 18],
+    pid: I32,
+    _pad2: [u8; 76],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct PrstatusX86_64Raw {
+    header: PrstatusHeaderRaw,
+    regs: [U64; GENERAL_REGISTER_COUNT],
+    _pad: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct PrstatusAarch64Raw {
+    header: PrstatusHeaderRaw,
+    regs: Arm64ThreadRegsRaw,
+    _pad: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct PrpsinfoRaw {
+    _pad0: [u8; 24],
+    pid: I32,
+    _pad1: [u8; 12],
+    name: [u8; 16],
+    arguments: [u8; 80],
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AuxvEntryRaw {
+    key: U64,
+    value: U64,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct NtFileHeaderRaw {
+    count: U64,
+    page_size: U64,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct NtFileEntryRaw {
+    start: U64,
+    end: U64,
+    file_offset_pages: U64,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<PrstatusHeaderRaw>() == 112);
+    assert!(std::mem::size_of::<PrstatusX86_64Raw>() == PRSTATUS_SIZE);
+    assert!(std::mem::size_of::<PrstatusAarch64Raw>() == AARCH64_PRSTATUS_SIZE);
+    assert!(std::mem::size_of::<PrpsinfoRaw>() == PRPSINFO_SIZE);
+};
 
 pub(super) fn parse_elf<'data, R: ReadRef<'data>>(
     data: R,
@@ -80,38 +138,16 @@ pub(super) fn parse_elf<'data, R: ReadRef<'data>>(
 
     for program_header in program_headers {
         match program_header.p_type(endian) {
-            elf::PT_LOAD => {
-                let start = program_header.p_vaddr(endian);
-                let memory_size = program_header.p_memsz(endian);
-                let file_size = program_header.p_filesz(endian);
-                let file_offset = program_header.p_offset(endian);
-                if file_size > memory_size {
-                    return Err(invalid(format!(
-                        "load segment at {start:#x} saves more bytes than it maps"
-                    )));
-                }
-
-                if memory_size == 0 {
-                    continue;
-                }
-
-                let end = start
-                    .checked_add(memory_size)
-                    .ok_or_else(|| invalid(format!("load segment at {start:#x} overflows")))?;
-                file_offset
-                    .checked_add(file_size)
-                    .ok_or_else(|| invalid(format!("load segment at {start:#x} overflows")))?;
-
-                let saved = file_size.min(len.saturating_sub(file_offset));
-                segments.push(CoreSegment {
-                    start,
-                    end,
-                    file_offset,
-                    recorded: file_size,
-                    saved,
-                    flags: program_header.p_flags(endian),
-                });
-            }
+            elf::PT_LOAD => push_checked_segment(
+                &mut segments,
+                "load segment",
+                program_header.p_vaddr(endian),
+                program_header.p_memsz(endian),
+                program_header.p_offset(endian),
+                program_header.p_filesz(endian),
+                len,
+                program_header.p_flags(endian),
+            )?,
             elf::PT_NOTE => {
                 note_bytes = note_bytes.saturating_add(program_header.p_filesz(endian));
                 if note_bytes > MAX_NOTE_BYTES {
@@ -128,17 +164,7 @@ pub(super) fn parse_elf<'data, R: ReadRef<'data>>(
         }
     }
 
-    segments.sort_by_key(|segment| segment.start);
-    if let Some((first, second)) = segments
-        .iter()
-        .zip(segments.iter().skip(1))
-        .find(|(first, second)| first.end > second.start)
-    {
-        return Err(invalid(format!(
-            "load segments at {:#x} and {:#x} overlap",
-            first.start, second.start
-        )));
-    }
+    finalize_segments(&mut segments, "load segments")?;
 
     let process = notes
         .process
@@ -189,18 +215,14 @@ fn parse_notes(
                     )));
                 }
             } else if machine == elf::EM_AARCH64 && note.n_type(LittleEndian) == NT_ARM_TLS {
-                let tls_ptr = u64_at(note.desc(), 0).map_err(|_| {
-                    invalid(format!(
-                        "NT_ARM_TLS has {} bytes; expected 8",
-                        note.desc().len()
-                    ))
-                })?;
-                if note.desc().len() != 8 {
-                    return Err(invalid(format!(
-                        "NT_ARM_TLS has {} bytes; expected 8",
-                        note.desc().len()
-                    )));
-                }
+                let tls_ptr = U64::read_from_bytes(note.desc())
+                    .map_err(|_| {
+                        invalid(format!(
+                            "NT_ARM_TLS has {} bytes; expected 8",
+                            note.desc().len()
+                        ))
+                    })?
+                    .get();
                 let thread = current_thread(state, "NT_ARM_TLS")?;
                 thread.registers.set_thread_pointer(tls_ptr);
             }
@@ -286,102 +308,50 @@ fn current_thread<'a>(
         .ok_or_else(|| invalid(format!("{note} precedes every NT_PRSTATUS note")))
 }
 
-fn bytes_at<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], CoreError> {
-    bytes
-        .get(offset..)
-        .and_then(<[u8]>::first_chunk::<N>)
-        .copied()
-        .ok_or_else(|| invalid("a core note field lies past the end of its note"))
-}
-
-fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, CoreError> {
-    Ok(u16::from_le_bytes(bytes_at(bytes, offset)?))
-}
-
-fn i32_at(bytes: &[u8], offset: usize) -> Result<i32, CoreError> {
-    Ok(i32::from_le_bytes(bytes_at(bytes, offset)?))
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, CoreError> {
-    Ok(u64::from_le_bytes(bytes_at(bytes, offset)?))
-}
-
 fn c_string(bytes: &[u8]) -> Arc<str> {
-    let text = bytes.split(|&byte| byte == 0).next().unwrap_or(bytes);
-    String::from_utf8_lossy(text).into()
+    String::from_utf8_lossy(c_string_bytes(bytes)).into()
+}
+
+fn prstatus_thread(
+    header: &PrstatusHeaderRaw,
+    registers: &Registers,
+) -> Result<CoreThread, CoreError> {
+    let tid = u32::try_from(header.pid.get())
+        .ok()
+        .filter(|tid| *tid != 0)
+        .ok_or_else(|| invalid("NT_PRSTATUS names an invalid thread identifier"))?;
+    Ok(CoreThread {
+        tid: u64::from(tid),
+        name: None,
+        current_signal: header.cursig.get(),
+        registers: *registers,
+        fxsave: None,
+        xstate: None,
+        signal: None,
+    })
 }
 
 fn parse_prstatus(bytes: &[u8]) -> Result<CoreThread, CoreError> {
-    if bytes.len() != PRSTATUS_SIZE {
-        return Err(invalid(format!(
+    let raw = PrstatusX86_64Raw::ref_from_bytes(bytes).map_err(|_| {
+        invalid(format!(
             "NT_PRSTATUS has {} bytes; expected {PRSTATUS_SIZE}",
             bytes.len()
-        )));
-    }
-
-    let tid = u32::try_from(i32_at(bytes, PRSTATUS_PID_OFFSET)?)
-        .ok()
-        .filter(|tid| *tid != 0)
-        .ok_or_else(|| invalid("NT_PRSTATUS names an invalid thread identifier"))?;
-    let mut values = [0_u64; GENERAL_REGISTER_COUNT];
-    for (index, value) in values.iter_mut().enumerate() {
-        *value = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + index * 8)?;
-    }
-
-    Ok(CoreThread {
-        tid: u64::from(tid),
-        name: None,
-        current_signal: u16_at(bytes, PRSTATUS_SIGNAL_OFFSET)?,
-        registers: Registers::from_general_registers(values),
-        fxsave: None,
-        xstate: None,
-        signal: None,
-    })
+        ))
+    })?;
+    prstatus_thread(
+        &raw.header,
+        &Registers::from_general_registers(raw.regs.map(U64::get)),
+    )
 }
 
 fn parse_prstatus_aarch64(bytes: &[u8]) -> Result<CoreThread, CoreError> {
-    if bytes.len() != AARCH64_PRSTATUS_SIZE {
-        return Err(invalid(format!(
+    let raw = PrstatusAarch64Raw::ref_from_bytes(bytes).map_err(|_| {
+        invalid(format!(
             "NT_PRSTATUS has {} bytes; expected {AARCH64_PRSTATUS_SIZE}",
             bytes.len()
-        )));
-    }
-
-    let tid = u32::try_from(i32_at(bytes, PRSTATUS_PID_OFFSET)?)
-        .ok()
-        .filter(|tid| *tid != 0)
-        .ok_or_else(|| invalid("NT_PRSTATUS names an invalid thread identifier"))?;
-    let mut x = [0_u64; 29];
-    for (index, slot) in x.iter_mut().enumerate() {
-        *slot = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + index * 8)?;
-    }
-    let fp = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 29 * 8)?;
-    let lr = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 30 * 8)?;
-    let sp = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 31 * 8)?;
-    let pc = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 32 * 8)?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "Linux user_pt_regs pstate low 32 bits match NZCV/CPSR"
-    )]
-    let cpsr = u64_at(bytes, PRSTATUS_REGISTERS_OFFSET + 33 * 8)? as u32;
-
-    Ok(CoreThread {
-        tid: u64::from(tid),
-        name: None,
-        current_signal: u16_at(bytes, PRSTATUS_SIGNAL_OFFSET)?,
-        registers: Registers::Aarch64(aarch64::Registers {
-            x,
-            fp,
-            lr,
-            sp,
-            pc,
-            cpsr,
-            tpidrro: 0,
-        }),
-        fxsave: None,
-        xstate: None,
-        signal: None,
-    })
+        ))
+    })?;
+    prstatus_thread(&raw.header, &Registers::Aarch64(raw.regs.to_registers()))
 }
 
 fn parse_prfpreg_aarch64(bytes: &[u8]) -> Result<FloatingRegisters, CoreError> {
@@ -391,17 +361,9 @@ fn parse_prfpreg_aarch64(bytes: &[u8]) -> Result<FloatingRegisters, CoreError> {
             bytes.len()
         )));
     }
-    let mut v = [[0_u8; 16]; 32];
-    for (index, slot) in v.iter_mut().enumerate() {
-        *slot = bytes_at(bytes, index * 16)?;
-    }
-    let status_reg = u32::from_le_bytes(bytes_at(bytes, 512)?);
-    let control_reg = u32::from_le_bytes(bytes_at(bytes, 516)?);
-    Ok(FloatingRegisters::Aarch64(aarch64::FloatingRegisters {
-        v,
-        fpsr: status_reg,
-        fpcr: control_reg,
-    }))
+    let (raw, _) =
+        Arm64FpRegsRaw::ref_from_prefix(bytes).map_err(|_| invalid("NT_FPREGSET is malformed"))?;
+    Ok(FloatingRegisters::Aarch64(raw.to_floating_registers()))
 }
 
 fn parse_siginfo(bytes: &[u8]) -> Result<CoreSignal, CoreError> {
@@ -421,79 +383,59 @@ fn parse_siginfo(bytes: &[u8]) -> Result<CoreSignal, CoreError> {
 }
 
 fn parse_prpsinfo(bytes: &[u8]) -> Result<CoreProcess, CoreError> {
-    if bytes.len() != PRPSINFO_SIZE {
-        return Err(invalid(format!(
+    let raw = PrpsinfoRaw::ref_from_bytes(bytes).map_err(|_| {
+        invalid(format!(
             "NT_PRPSINFO has {} bytes; expected {PRPSINFO_SIZE}",
             bytes.len()
-        )));
-    }
-
-    let pid = u32::try_from(i32_at(bytes, PRPSINFO_PID_OFFSET)?)
+        ))
+    })?;
+    let pid = u32::try_from(raw.pid.get())
         .ok()
         .filter(|pid| *pid != 0)
         .ok_or_else(|| invalid("NT_PRPSINFO names an invalid process identifier"))?;
-    let field = |range| {
-        bytes
-            .get(range)
-            .map(c_string)
-            .ok_or_else(|| invalid("NT_PRPSINFO is malformed"))
-    };
     Ok(CoreProcess {
         pid,
-        name: field(PRPSINFO_NAME)?,
-        arguments: field(PRPSINFO_ARGUMENTS)?.trim_end().into(),
+        name: c_string(&raw.name),
+        arguments: c_string(&raw.arguments).trim_end().into(),
     })
 }
 
 fn parse_auxv(bytes: &[u8]) -> Result<Vec<(u64, u64)>, CoreError> {
-    let (entries, remainder) = bytes.as_chunks::<AUXV_ENTRY_SIZE>();
-    if !remainder.is_empty() {
-        return Err(invalid("NT_AUXV is not a whole number of entries"));
-    }
-
+    let entries = <[AuxvEntryRaw]>::ref_from_bytes(bytes)
+        .map_err(|_| invalid("NT_AUXV is not a whole number of entries"))?;
     let mut pairs = Vec::with_capacity(entries.len());
     for entry in entries {
-        let key = u64_at(entry, 0)?;
+        let key = entry.key.get();
         if key == 0 {
             break;
         }
-
-        pairs.push((key, u64_at(entry, 8)?));
+        pairs.push((key, entry.value.get()));
     }
-
     Ok(pairs)
 }
 
 fn parse_files(bytes: &[u8]) -> Result<Vec<CoreFileMapping>, CoreError> {
     let malformed = || invalid("NT_FILE is malformed");
-    if bytes.len() < 16 {
-        return Err(malformed());
-    }
-
-    let count = usize::try_from(u64_at(bytes, 0)?).map_err(|_| malformed())?;
-    let page_size = u64_at(bytes, 8)?;
+    let (header, rest) = NtFileHeaderRaw::ref_from_prefix(bytes).map_err(|_| malformed())?;
+    let count = usize::try_from(header.count.get()).map_err(|_| malformed())?;
+    let page_size = header.page_size.get();
     if page_size == 0 {
         return Err(invalid("NT_FILE declares a zero page size"));
     }
 
-    let names_start = count
-        .checked_mul(FILE_ENTRY_SIZE)
-        .and_then(|size| size.checked_add(16))
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(malformed)?;
-
-    let mut names = bytes
-        .get(names_start..)
-        .ok_or_else(malformed)?
+    let (entries, names_bytes) =
+        <[NtFileEntryRaw]>::ref_from_prefix_with_elems(rest, count).map_err(|_| malformed())?;
+    let mut names = names_bytes
         .split_inclusive(|&byte| byte == 0)
         .map(|name| name.strip_suffix(&[0]));
     let mut files = Vec::with_capacity(count);
 
-    for index in 0..count {
-        let entry = 16 + index * FILE_ENTRY_SIZE;
-        let start = u64_at(bytes, entry)?;
-        let end = u64_at(bytes, entry + 8)?;
-        let file_offset = u64_at(bytes, entry + 16)?
+    for entry in entries {
+        let start = entry.start.get();
+        let end = entry.end.get();
+        let file_offset = entry
+            .file_offset_pages
+            .get()
             .checked_mul(page_size)
             .ok_or_else(malformed)?;
         if start >= end {
@@ -1052,6 +994,21 @@ pub fn fuzz(data: &[u8]) {
         let _ = memory.read(address.saturating_sub(8), &mut buffer);
     }
 }
+
+#[cfg(test)]
+const PRSTATUS_SIGNAL_OFFSET: usize = std::mem::offset_of!(PrstatusHeaderRaw, cursig);
+#[cfg(test)]
+const PRSTATUS_PID_OFFSET: usize = std::mem::offset_of!(PrstatusHeaderRaw, pid);
+#[cfg(test)]
+const PRSTATUS_REGISTERS_OFFSET: usize = std::mem::offset_of!(PrstatusX86_64Raw, regs);
+#[cfg(test)]
+const PRPSINFO_PID_OFFSET: usize = std::mem::offset_of!(PrpsinfoRaw, pid);
+#[cfg(test)]
+const PRPSINFO_NAME: Range<usize> =
+    std::mem::offset_of!(PrpsinfoRaw, name)..(std::mem::offset_of!(PrpsinfoRaw, name) + 16);
+#[cfg(test)]
+const PRPSINFO_ARGUMENTS: Range<usize> = std::mem::offset_of!(PrpsinfoRaw, arguments)
+    ..(std::mem::offset_of!(PrpsinfoRaw, arguments) + 80);
 
 #[cfg(test)]
 mod tests;

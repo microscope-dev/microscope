@@ -201,6 +201,28 @@ impl BunLayout {
         })
     }
 
+    pub(crate) fn apply_overrides(
+        &mut self,
+        version: &str,
+        webkit_commit: &str,
+        arch: Arch,
+        field_pairs: &[(Field, usize)],
+        const_pairs: &[(Constant, u64)],
+    ) -> Option<()> {
+        version.clone_into(&mut self.version);
+        webkit_commit.clone_into(&mut self.webkit_commit);
+        self.arch = arch;
+        for &(field, value) in field_pairs {
+            let slot = self.fields.get_mut(field as usize)?;
+            *slot = u32::try_from(value).ok()?;
+        }
+        for &(constant, value) in const_pairs {
+            let slot = self.constants.get_mut(constant as usize)?;
+            *slot = value;
+        }
+        Some(())
+    }
+
     #[must_use]
     pub const fn field(&self, field: Field) -> u64 {
         let idx = field as usize;
@@ -286,30 +308,27 @@ pub(crate) fn write_str(out: &mut Vec<u8>, s: &str) {
 }
 
 pub(crate) fn read_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
-    let b = *bytes.get(*pos)?;
+    let b = microscope_primitives::encoding::read_u8(bytes, *pos)?;
     *pos += 1;
     Some(b)
 }
 
 pub(crate) fn read_u16(bytes: &[u8], pos: &mut usize) -> Option<u16> {
-    let end = pos.checked_add(2)?;
-    let slice = bytes.get(*pos..end)?;
-    *pos = end;
-    Some(u16::from_le_bytes(slice.try_into().ok()?))
+    let val = microscope_primitives::encoding::read_u16_le(bytes, *pos)?;
+    *pos += 2;
+    Some(val)
 }
 
 pub(crate) fn read_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
-    let end = pos.checked_add(4)?;
-    let slice = bytes.get(*pos..end)?;
-    *pos = end;
-    Some(u32::from_le_bytes(slice.try_into().ok()?))
+    let val = microscope_primitives::encoding::read_u32_le(bytes, *pos)?;
+    *pos += 4;
+    Some(val)
 }
 
 pub(crate) fn read_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
-    let end = pos.checked_add(8)?;
-    let slice = bytes.get(*pos..end)?;
-    *pos = end;
-    Some(u64::from_le_bytes(slice.try_into().ok()?))
+    let val = microscope_primitives::encoding::read_u64_le(bytes, *pos)?;
+    *pos += 8;
+    Some(val)
 }
 
 pub(crate) fn read_str(bytes: &[u8], pos: &mut usize) -> Option<String> {

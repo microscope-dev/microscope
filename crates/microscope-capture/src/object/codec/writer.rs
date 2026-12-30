@@ -1,7 +1,8 @@
 use zerocopy::IntoBytes as _;
 
 use super::encodings::{
-    encode_binned_2b, encode_varints, encode_varints_delta, pick_best_u64_coding, write_varint,
+    encode_binned_2b, encode_varints_delta_iter, encode_varints_iter, pick_best_u64_coding,
+    write_varint,
 };
 use super::zstd;
 use super::{
@@ -231,16 +232,30 @@ impl SectionWriter {
         values: &[u64],
         delta: bool,
     ) -> Result<(), ObjectError> {
-        if let Some(&first) = values.first()
-            && values.iter().all(|&v| v == first)
+        self.add_u64_iter_smart(group, column, values.iter().copied(), delta)
+    }
+
+    pub fn add_u64_iter_smart<I>(
+        &mut self,
+        group: u16,
+        column: u8,
+        values: I,
+        delta: bool,
+    ) -> Result<(), ObjectError>
+    where
+        I: ExactSizeIterator<Item = u64> + Clone,
+    {
+        let mut peek = values.clone();
+        if let Some(first) = peek.next()
+            && peek.all(|v| v == first)
         {
             return self.add_constant(group, column, first);
         }
         if delta {
-            let encoded = encode_varints_delta(values);
+            let encoded = encode_varints_delta_iter(values);
             self.add_column_owned(group, column, Coding::VarintDelta, NO_KEY_COLUMN, encoded)
         } else {
-            let encoded = encode_varints(values);
+            let encoded = encode_varints_iter(values);
             self.add_column_owned(group, column, Coding::VarintPlain, NO_KEY_COLUMN, encoded)
         }
     }

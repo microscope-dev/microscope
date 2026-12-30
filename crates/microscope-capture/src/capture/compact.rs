@@ -821,73 +821,59 @@ mod tests {
 
     use super::*;
     use crate::CodeRole;
-    use crate::capture::builder::{CaptureBuilder, LineInput};
+    use crate::capture::fixture::CaptureFixture;
     use crate::capture::records::{CallOutcome, MarkerKind, NoteKind, SyscallErrno};
-    use crate::model::{Pid, Tid};
 
     #[test]
     fn project_by_pids_leaks_zero_strings_or_frames() {
-        let mut b = CaptureBuilder::new();
-        b.setting("weight", "nanoseconds");
-        b.setting("program", "/usr/bin/prog-c");
-        let _p_a = b.process(Pid::new(10), 100);
-        let t_a = b.thread(Pid::new(10), Tid::new(10), 100);
-        let m_a = b.module("/usr/bin/prog-a", Some("aaa"), [1; 16], 4096);
-        let f_a = b.frame(FrameKind::Native, m_a, 0x1000, CodeRole::Ordinary as u8);
-        b.symbolize(
-            f_a,
-            m_a,
-            &[LineInput {
-                function: "alpha_work",
-                file: Some("alpha.rs"),
-                line: 10,
-                column: 0,
-                declared: None,
-                role: CodeRole::Ordinary as u8,
-            }],
-        );
-        let s_a = b.stack(&[f_a]);
-        b.sample(t_a, 150, 10_000, s_a, NONE);
+        let mut f = CaptureFixture::empty();
+        f.setting("weight", "nanoseconds")
+            .setting("program", "/usr/bin/prog-c");
+        for (pid, prog, build_id, digest, func, file, line, time, weight) in [
+            (
+                10,
+                "/usr/bin/prog-a",
+                "aaa",
+                1_u8,
+                "alpha_work",
+                "alpha.rs",
+                10,
+                150,
+                10_000,
+            ),
+            (
+                20,
+                "/usr/bin/prog-b",
+                "bbb",
+                2,
+                "beta_work",
+                "beta.rs",
+                20,
+                160,
+                20_000,
+            ),
+            (
+                30,
+                "/usr/bin/prog-c-secret",
+                "ccc",
+                3,
+                "gamma_secret_fn",
+                "gamma.rs",
+                30,
+                170,
+                30_000,
+            ),
+        ] {
+            f.process(pid, None, 100);
+            let t = f.thread(pid, pid, None, 100);
+            let m = f.module(prog, Some(build_id), [digest; 16], 4096);
+            let frame =
+                f.frame_with_role(m, func, Some(file), line, None, CodeRole::Ordinary as u8);
+            let s = f.stack(&[frame]);
+            f.sample(t, time, weight, s);
+        }
 
-        let _p_b = b.process(Pid::new(20), 100);
-        let t_b = b.thread(Pid::new(20), Tid::new(20), 100);
-        let m_b = b.module("/usr/bin/prog-b", Some("bbb"), [2; 16], 4096);
-        let f_b = b.frame(FrameKind::Native, m_b, 0x2000, CodeRole::Ordinary as u8);
-        b.symbolize(
-            f_b,
-            m_b,
-            &[LineInput {
-                function: "beta_work",
-                file: Some("beta.rs"),
-                line: 20,
-                column: 0,
-                declared: None,
-                role: CodeRole::Ordinary as u8,
-            }],
-        );
-        let s_b = b.stack(&[f_b]);
-        b.sample(t_b, 160, 20_000, s_b, NONE);
-
-        let _p_c = b.process(Pid::new(30), 100);
-        let t_c = b.thread(Pid::new(30), Tid::new(30), 100);
-        let m_c = b.module("/usr/bin/prog-c-secret", Some("ccc"), [3; 16], 4096);
-        let f_c = b.frame(FrameKind::Native, m_c, 0x3000, CodeRole::Ordinary as u8);
-        b.symbolize(
-            f_c,
-            m_c,
-            &[LineInput {
-                function: "gamma_secret_fn",
-                file: Some("gamma.rs"),
-                line: 30,
-                column: 0,
-                declared: None,
-                role: CodeRole::Ordinary as u8,
-            }],
-        );
-        let s_c = b.stack(&[f_c]);
-        b.sample(t_c, 170, 30_000, s_c, NONE);
-
-        let full = b.finish();
+        let full = f.finish();
         let only_a = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([10])));
         assert!(only_a.validate().is_ok(), "{:?}", only_a.validate());
         assert_eq!(only_a.processes.len(), 1);
@@ -895,10 +881,9 @@ mod tests {
         assert_eq!(only_a.samples.len(), 1);
         let strings_a = String::from_utf8_lossy(&only_a.strings);
         assert!(strings_a.contains("alpha_work"));
-        assert!(!strings_a.contains("beta_work"));
-        assert!(!strings_a.contains("prog-b"));
-        assert!(!strings_a.contains("prog-c"));
-        assert!(!strings_a.contains("gamma_secret_fn"));
+        for leaked in ["beta_work", "prog-b", "prog-c", "gamma_secret_fn"] {
+            assert!(!strings_a.contains(leaked), "leaked {leaked}");
+        }
 
         let only_b = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([20])));
         assert!(only_b.validate().is_ok(), "{:?}", only_b.validate());
@@ -906,9 +891,9 @@ mod tests {
         assert_eq!(only_b.processes.pid[0], 20);
         let strings_b = String::from_utf8_lossy(&only_b.strings);
         assert!(strings_b.contains("beta_work"));
-        assert!(!strings_b.contains("alpha_work"));
-        assert!(!strings_b.contains("prog-a"));
-        assert!(!strings_b.contains("prog-c"));
+        for leaked in ["alpha_work", "prog-a", "prog-c"] {
+            assert!(!strings_b.contains(leaked), "leaked {leaked}");
+        }
 
         let empty = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([999])));
         assert_eq!(empty.processes.len(), 0);
@@ -917,25 +902,27 @@ mod tests {
 
     #[test]
     fn project_remaps_per_process_settings_and_drops_unowned_markers() {
-        let mut b = CaptureBuilder::new();
-        b.setting("weight", "nanoseconds");
-        let p0 = b.process(Pid::new(100), 1_000);
-        let p1 = b.process(Pid::new(200), 1_000);
-        b.setting(&format!("command {p0}"), "/bin/alpha --a");
-        b.setting(&format!("arguments {p0}"), r#"["/bin/alpha","--a"]"#);
-        b.setting(&format!("command {p1}"), "/bin/beta --b");
-        b.setting(&format!("arguments {p1}"), r#"["/bin/beta","--b"]"#);
-        let t0 = b.thread(Pid::new(100), Tid::new(100), 1_000);
-        let t1 = b.thread(Pid::new(200), Tid::new(200), 1_000);
-        let f = b.frame(FrameKind::Native, NONE, 0x1000, CodeRole::Ordinary as u8);
-        let s = b.stack(&[f]);
-        b.sample(t0, 1_100, 10, s, NONE);
-        b.sample(t1, 1_200, 20, s, NONE);
+        let mut f = CaptureFixture::empty();
+        f.setting("weight", "nanoseconds");
+        let p0 = f.process(100, None, 1_000);
+        let p1 = f.process(200, None, 1_000);
+        f.setting(&format!("command {p0}"), "/bin/alpha --a")
+            .setting(&format!("arguments {p0}"), r#"["/bin/alpha","--a"]"#)
+            .setting(&format!("command {p1}"), "/bin/beta --b")
+            .setting(&format!("arguments {p1}"), r#"["/bin/beta","--b"]"#);
+        let t0 = f.thread(100, 100, None, 1_000);
+        let t1 = f.thread(200, 200, None, 1_000);
+        let frame =
+            f.builder_mut()
+                .frame(FrameKind::Native, NONE, 0x1000, CodeRole::Ordinary as u8);
+        let s = f.stack(&[frame]);
+        f.sample(t0, 1_100, 10, s).sample(t1, 1_200, 20, s);
+        let b = f.builder_mut();
         b.marker(1_150, MarkerKind::Message, "global-secret");
         let site = b.site("ev", "a.rs", 1, NONE, 0);
         b.thread_marker((t1, site), 1_250, MarkerKind::Message, Some("beta-marker"));
 
-        let full = b.finish();
+        let full = f.finish();
         let only_b = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([200])));
         assert!(only_b.validate().is_ok(), "{:?}", only_b.validate());
         assert_eq!(only_b.processes.len(), 1);
@@ -953,11 +940,11 @@ mod tests {
 
     #[test]
     fn project_by_pids_isolates_syscall_blobs_errnos_and_remaps_note_calls() {
-        let mut b = CaptureBuilder::new();
-        let p0 = b.process(Pid::new(10), 1_000);
-        let p1 = b.process(Pid::new(20), 1_000);
-        let t0 = b.thread(Pid::new(10), Tid::new(10), 1_000);
-        let t1 = b.thread(Pid::new(20), Tid::new(20), 1_000);
+        let mut f = CaptureFixture::empty();
+        let p0 = f.process(10, None, 1_000);
+        let p1 = f.process(20, None, 1_000);
+        let t0 = f.thread(10, 10, None, 1_000);
+        let t1 = f.thread(20, 20, None, 1_000);
 
         let mk_call = |thread: u32, time: i64| Syscall {
             entered: time,
@@ -973,17 +960,19 @@ mod tests {
             outcome: CallOutcome::Returned as u8,
             flags: 0,
         };
-        let mk_blob = |payload: &[u8]| {
-            let mut blob = Vec::new();
-            blob.extend_from_slice(&[1_u8, 0, 0, 0]);
-            blob.extend_from_slice(&0_u32.to_le_bytes());
-            blob.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-            blob.extend_from_slice(payload);
-            blob
-        };
-        b.syscall(mk_call(t0, 1_100), &mk_blob(b"alpha-secret-payload"));
-        b.syscall(mk_call(t0, 1_200), &mk_blob(b"alpha-secret-second"));
-        b.syscall(mk_call(t1, 1_300), &mk_blob(b"beta-kept-payload"));
+        let b = f.builder_mut();
+        b.syscall(
+            mk_call(t0, 1_100),
+            &CaptureFixture::syscall_blob(1, 0, b"alpha-secret-payload"),
+        );
+        b.syscall(
+            mk_call(t0, 1_200),
+            &CaptureFixture::syscall_blob(1, 0, b"alpha-secret-second"),
+        );
+        b.syscall(
+            mk_call(t1, 1_300),
+            &CaptureFixture::syscall_blob(1, 0, b"beta-kept-payload"),
+        );
 
         let note_text = b.string("/beta/path");
         b.syscall_note(
@@ -1035,7 +1024,7 @@ mod tests {
             }],
         );
 
-        let full = b.finish();
+        let full = f.finish();
         let only_b = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([20])));
         assert!(only_b.validate().is_ok(), "{:?}", only_b.validate());
         assert_eq!(only_b.syscalls.len(), 1);
@@ -1055,31 +1044,20 @@ mod tests {
             proc_count in 1_usize..6,
             keep_mask in 1_u8..64,
         ) {
-            let mut b = CaptureBuilder::new();
-            b.setting("weight", "nanoseconds");
+            let mut f = CaptureFixture::empty();
+            f.setting("weight", "nanoseconds");
             let mut expected_kept_samples = 0_usize;
             let mut keep_pids = BTreeSet::new();
             for i in 0..proc_count {
                 let pid = (u32::try_from(i).unwrap() + 1) * 10;
-                let p = b.process(Pid::new(pid), 1000);
-                b.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
-                let t = b.thread(Pid::new(pid), Tid::new(pid), 1000);
-                let m = b.module(
-                    &format!("/bin/p{pid}"),
-                    None,
-                    [u8::try_from(i).unwrap(); 16],
-                    4096,
-                );
-                let f = b.frame(FrameKind::Native, m, 0x1000 + i as u64, CodeRole::Ordinary as u8);
-                let s = b.stack(&[f]);
+                let p = f.process(pid, None, 1000);
+                f.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
+                let t = f.thread(pid, pid, None, 1000);
+                let m = f.module(&format!("/bin/p{pid}"), None, [u8::try_from(i).unwrap(); 16], 4096);
+                let frame = f.builder_mut().frame(FrameKind::Native, m, 0x1000 + i as u64, CodeRole::Ordinary as u8);
+                let s = f.stack(&[frame]);
                 for k in 0..=(i % 3) {
-                    b.sample(
-                        t,
-                        2000 + i64::try_from(k).unwrap() * 100,
-                        50,
-                        s,
-                        NONE,
-                    );
+                    f.sample(t, 2000 + i64::try_from(k).unwrap() * 100, 50, s);
                     if (keep_mask & (1_u8 << i)) != 0 {
                         expected_kept_samples += 1;
                     }
@@ -1088,10 +1066,27 @@ mod tests {
                     keep_pids.insert(pid);
                 }
             }
-            let full = b.finish();
+            let full = f.finish();
             let filtered = full.project(ProjectionPolicy::OnlyPids(&keep_pids));
             proptest::prop_assert!(filtered.validate().is_ok());
             proptest::prop_assert_eq!(filtered.samples.len(), expected_kept_samples);
+            // Projection is strictly idempotent.
+            proptest::prop_assert_eq!(
+                &filtered.project(ProjectionPolicy::OnlyPids(&keep_pids)),
+                &filtered
+            );
+            let all_pids: BTreeSet<u32> = (0..proc_count)
+                .map(|i| (u32::try_from(i).unwrap() + 1) * 10)
+                .collect();
+            let kept_all = full.project(ProjectionPolicy::OnlyPids(&all_pids));
+            proptest::prop_assert_eq!(kept_all.samples.len(), full.samples.len());
+            let filtered_strings = String::from_utf8_lossy(&filtered.strings);
+            for pid in &all_pids {
+                let tag = format!("/bin/p{pid}");
+                if !keep_pids.contains(pid) {
+                    proptest::prop_assert!(!filtered_strings.contains(&tag), "leaked {tag}");
+                }
+            }
             for (new_idx, proc_row) in filtered.processes.iter().enumerate() {
                 let pid = proc_row.pid;
                 proptest::prop_assert!(keep_pids.contains(&pid));
@@ -1101,6 +1096,46 @@ mod tests {
                     Some(expected_cmd.as_str())
                 );
             }
+        }
+
+        #[test]
+        fn compact_window_is_idempotent_monotonic_and_prunes_idle_processes(
+            proc_lifetimes in proptest::collection::vec((100_i64..4_000, 10_i64..1_000, proptest::prelude::any::<bool>()), 1..6),
+            win_lo in 0_i64..4_500,
+            win_len in 1_i64..2_000,
+        ) {
+            let window = (win_lo, win_lo + win_len);
+            let mut f = CaptureFixture::empty();
+            f.setting("weight", "nanoseconds");
+            // Add an unused module and string to guarantee compaction can reclaim dead symbols.
+            let _dead_mod = f.module("/bin/unused-dead-module", None, [9; 16], 4096);
+            f.builder_mut().string("unreferenced-dead-string");
+
+            for (i, &(start, dur, active)) in proc_lifetimes.iter().enumerate() {
+                let pid = (u32::try_from(i).unwrap() + 1) * 10;
+                let p = f.process(pid, Some(&format!("p{pid}")), start);
+                f.builder_mut().process_exit(crate::model::Pid::new(pid), start + dur);
+                f.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
+                let t = f.thread(pid, pid, Some("main"), start);
+                f.builder_mut().thread_exit(crate::model::Tid::new(pid), start + dur);
+                if active {
+                    let m = f.module(&format!("/bin/p{pid}"), None, [u8::try_from(i).unwrap(); 16], 4096);
+                    let fr = f.frame_in(m, &format!("fn_{pid}"), Some("a.rs"), 1, None);
+                    let s = f.stack(&[fr]);
+                    f.sample(t, start + dur / 2, 100, s);
+                }
+            }
+
+            let full = f.finish();
+            let compacted = full.compact(window);
+            proptest::prop_assert_eq!(compacted.validate(), Ok(()));
+            proptest::prop_assert_eq!(&compacted.compact(window), &compacted);
+            proptest::prop_assert!(compacted.strings.len() <= full.strings.len());
+            proptest::prop_assert!(compacted.processes.len() <= full.processes.len());
+            proptest::prop_assert_eq!(compacted.samples.len(), full.samples.len());
+            let strings = String::from_utf8_lossy(&compacted.strings);
+            proptest::prop_assert!(!strings.contains("unused-dead-module"));
+            proptest::prop_assert!(!strings.contains("unreferenced-dead-string"));
         }
     }
 }

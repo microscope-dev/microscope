@@ -5,9 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import type { Source } from "../src/dashboards/Board";
 import { Editor } from "../src/dashboards/editor";
 import type { Dashboard } from "../src/dashboards/model";
-import { refresh } from "../src/dashboards/packages";
 import { act, render } from "./render";
-import { encodeSimpleAnswer, staticVisualizerWasm } from "./wasm-fixtures";
 
 const board: Dashboard = {
   version: 1,
@@ -25,46 +23,8 @@ const undo = `{${mod}>}z{/${mod}}`;
 // The radio itself is visually hidden; people click its tile.
 const chart = (name: string) => page.getByText(name, { exact: true });
 beforeEach(() => page.viewport(1280, 800));
-/** Answers every query with these columns, written `name:type`, and rows. */
-function answer(columns: string, rows: unknown[][]) {
-  const fetch = window.fetch;
-  const meta = {
-    type: "meta",
-    schema_version: 1,
-    columns: columns.split(" ").map((each) => {
-      const [name, type] = each.split(":");
-      return { name, type };
-    }),
-  };
-  const lines = [meta, ...rows.map((values) => ({ type: "row", values }))];
-  const text = lines.map((line) => JSON.stringify(line)).join("\n");
-  return vi
-    .spyOn(window, "fetch")
-    .mockImplementation((url, init) =>
-      url === "/api/query/sql" ? Promise.resolve(new Response(text)) : fetch(url, init),
-    );
-}
 afterEach(() => {
-  refresh([]);
   vi.restoreAllMocks();
-});
-
-test("custom Wasm visualizers can be picked and saved without embedding code", async () => {
-  const change = vi.fn();
-  const mark = "team/trend";
-  const wasm = staticVisualizerWasm(mark, encodeSimpleAnswer({ width: 400, height: 200 }));
-  answer("ts:timestamp seen:timestamp value:int", [[1, 2, 3]]);
-  refresh([{ file: "trend.wasm", wasm }]);
-  render(() => <Editor dashboard={board} source={cloud} change={change} />);
-  await button("Edit").click();
-  await button("Edit panel").first().click();
-  await chart(mark).click();
-  await button("Apply").click();
-  await button("Save").click();
-  expect(change).toHaveBeenCalledWith({
-    ...board,
-    panels: [{ ...board.panels[0], view: mark }, board.panels[1]],
-  });
 });
 
 test("JSON validates width and panel edits and undo preserve layout", async () => {

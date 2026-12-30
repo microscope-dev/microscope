@@ -10,7 +10,6 @@
     )
 )]
 
-mod argnames;
 pub mod blobs;
 pub mod captures;
 pub mod fds;

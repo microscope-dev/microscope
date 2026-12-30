@@ -10,7 +10,7 @@ use std::sync::Arc;
 use microscope_engine::{
     BaseTypeEncoding, DebuggerHandle, Evaluation, EvaluationMode, Expression, FloatValue,
     InspectionLimits, NumberKind, Presentation, PresentedCount, PresentedShape, ScalarValue,
-    TextCompletion, TypeInfo, TypeKind, ValueChildQuery, ValueChildRelationship, ValueChildren,
+    TextCompletion, TypeInfo, TypeKind, ValueChildRelationship, ValueChildren,
     ValueChildrenReference, VariableState, VariableValue,
 };
 pub use microscope_visual::{ArrayKind, HostValue, decode_value};
@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use super::protocol::{Binary, ErrorBody};
 use super::session::{Answer, Session, error, parse};
+use crate::present::value::walk::{
+    array_row_lists, read_children_pages, record_child_name, variant_name,
+};
 
 const MOST_VALUES: u64 = 65_536;
 
@@ -26,8 +29,6 @@ const MOST_DEPTH: usize = 16;
 
 /// Largest integer an IEEE-754 `f64` holds exactly (`Number.MAX_SAFE_INTEGER`).
 const MOST_EXACT: u128 = (1 << 53) - 1;
-
-const PAGE: u32 = 256;
 
 const fn input_limits() -> InspectionLimits {
     microscope_engine::MAX_INSPECTION_LIMITS
@@ -437,13 +438,7 @@ impl Walk<'_> {
                 let total = total.ok_or_else(|| format!("`{path}`: the array is too large"))?;
                 // Each outer dimension adds a list per row, even when an
                 // inner one is empty, as in `[[u8; 0]; 1 << 30]`.
-                let mut rows = 1_u64;
-                let mut lists = 0_u64;
-                for count in counts.iter().take(counts.len().saturating_sub(1)) {
-                    rows = rows.saturating_mul(*count);
-                    lists = lists.saturating_add(rows);
-                }
-                self.count(path, lists)?;
+                self.count(path, array_row_lists(&counts))?;
                 self.sequence(children, total, Some(&counts), path, depth)
                     .await
             }
@@ -475,14 +470,7 @@ impl Walk<'_> {
         };
 
         let members = active.members.len();
-        let variant = active
-            .name
-            .clone()
-            .or_else(|| match &*active.members {
-                [member] => member.name.clone(),
-                _ => None,
-            })
-            .map_or_else(|| "<unnamed variant>".to_owned(), |name| name.to_string());
+        let variant = variant_name(active).to_owned();
         if members == 0 {
             return Ok(HostValue::Record(vec![(
                 "variant".to_owned(),
@@ -498,7 +486,7 @@ impl Walk<'_> {
             .collect::<Vec<_>>();
 
         if let [only] = &payload[..]
-            && child_name(only).as_deref() == Some(variant.as_str())
+            && record_child_name(only).as_deref() == Some(variant.as_str())
             && let VariableState::Available {
                 presentation,
                 children,
@@ -529,7 +517,7 @@ impl Walk<'_> {
         } else {
             let mut fields = Vec::new();
             for child in &payload {
-                let name = child_name(child).unwrap_or_default();
+                let name = record_child_name(child).unwrap_or_default();
                 let value = self
                     .value(
                         Some(&child.type_info),
@@ -554,7 +542,7 @@ impl Walk<'_> {
         let children = self.children(children, path).await?;
         let mut members = Vec::new();
         for child in &children {
-            let Some(name) = child_name(child) else {
+            let Some(name) = record_child_name(child) else {
                 continue;
             };
 
@@ -642,13 +630,7 @@ impl Walk<'_> {
                 let flat_count = count
                     .checked_mul(inner)
                     .ok_or_else(|| format!("`{path}`: the slice is too large"))?;
-                let mut rows = 1_u64;
-                let mut lists = 0_u64;
-                for dim in counts.iter().take(counts.len().saturating_sub(1)) {
-                    rows = rows.saturating_mul(*dim);
-                    lists = lists.saturating_add(rows);
-                }
-                self.count(path, lists)?;
+                self.count(path, array_row_lists(&counts))?;
                 self.sequence_range(children, flat_start, flat_count, Some(&counts), path, depth)
                     .await
             }
@@ -769,35 +751,25 @@ impl Walk<'_> {
         count: u64,
         path: &str,
     ) -> Result<Vec<microscope_engine::ValueChild>, String> {
-        let mut children = Vec::new();
-        let end = start.saturating_add(count);
-        let mut next = start;
-        while next < end {
-            let limit = u32::try_from(end - next).unwrap_or(u32::MAX).min(PAGE);
-            let page = self
-                .handle
-                .value_children_with_limits(
-                    Arc::clone(reference),
-                    ValueChildQuery {
-                        offset: next,
-                        limit,
-                    },
-                    input_limits(),
-                )
-                .await
-                .map_err(|error| format!("`{path}`: {error}"))?;
-            if page.children.is_empty() {
+        let mut limits = input_limits();
+        let pages = read_children_pages(self.handle, reference, start, count, &mut limits, false)
+            .await
+            .map_err(|error| format!("`{path}`: {error}"))?;
+        if let Some((next, completion)) = pages.stopped_at {
+            return Err(format!(
+                "`{path}`: reading its children stopped at {next}: {completion:?}"
+            ));
+        }
+        if let Some(exhaustion) = pages.exhaustion {
+            let next = start.saturating_add(pages.children.len() as u64);
+            if next < start.saturating_add(count) {
                 return Err(format!(
-                    "`{path}`: reading its children stopped at {next}: {:?}",
-                    page.completion
+                    "`{path}`: reading its children stopped at {next}: {exhaustion:?}"
                 ));
             }
-
-            next += page.children.len() as u64;
-            children.extend(page.children.iter().cloned());
         }
 
-        Ok(children)
+        Ok(pages.children)
     }
 }
 
@@ -808,15 +780,6 @@ fn exact(count: Option<PresentedCount>, path: &str) -> Result<u64, String> {
             "`{path}`: it has at least {count} elements, too many to count"
         )),
         None => Ok(0),
-    }
-}
-
-fn child_name(child: &microscope_engine::ValueChild) -> Option<String> {
-    match &child.relationship {
-        ValueChildRelationship::Member(member) => member.name.as_deref().map(str::to_owned),
-        ValueChildRelationship::Field { name } => Some(name.to_string()),
-        ValueChildRelationship::Base(_) => Some(child.type_info.name.to_string()),
-        _ => None,
     }
 }
 

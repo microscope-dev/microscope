@@ -730,7 +730,7 @@ const fn look(view: StackView) -> microscope_engine::profiler::Look {
 }
 
 fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
-    let truncations = profile.truncations();
+    let truncations = json::TruncationCount::collect(profile);
     let mut limited = 0;
     let mut interpreted_ended = 0;
     let interpreted_label =
@@ -738,12 +738,12 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     if !truncations.is_empty() {
         writeln!(out)?;
         writeln!(out, "Stacks that end short of their outermost frame:")?;
-        for (reason, count) in truncations {
-            writeln!(out, "  {count:>8}  {reason}")?;
-            if reason == "kernel call chain limit" {
-                limited = count;
-            } else if reason == interpreted_label {
-                interpreted_ended = count;
+        for entry in truncations {
+            writeln!(out, "  {:>8}  {}", entry.count, entry.reason)?;
+            if entry.reason == "kernel call chain limit" {
+                limited = entry.count;
+            } else if entry.reason == interpreted_label {
+                interpreted_ended = entry.count;
             }
         }
     }

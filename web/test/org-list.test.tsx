@@ -1,9 +1,8 @@
-import { memoryHistory } from "@solidjs/router";
 import { afterEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import { App } from "../src/App";
-import { expectAccessible, render } from "./render";
+import { mountApp } from "./cloud-api";
+import { expectAccessible } from "./render";
 
 const LOADS = { timeout: 5_000 };
 const org = (id: number, name: string, role: string) => ({
@@ -17,35 +16,18 @@ const org = (id: number, name: string, role: string) => ({
 function mount(orgs: unknown[], invitations: unknown[]) {
   const waiting = [...invitations];
   const sent: string[] = [];
-  vi.spyOn(window, "fetch").mockImplementation((input, init) => {
-    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const { pathname } = new URL(raw, window.location.href);
-    if (init?.method === "POST") {
-      sent.push(pathname);
-      waiting.pop();
-      return Promise.resolve(new Response(null, { status: 204 }));
-    }
-    const answers: Record<string, unknown> = {
-      "/api/local": { mode: "cloud" },
-      "/api/features": {
-        email: true,
-        totp: true,
-        passkeys: true,
-        agents: true,
-        sso: { google: false, github: false, saml: false },
-      },
-      "/api/users/me": { username: "ada", email: "ada@example.com" },
-      "/api/users/me/invitations": waiting,
-      "/api/orgs": orgs,
-    };
-    return Promise.resolve(
-      pathname in answers
-        ? Response.json(answers[pathname])
-        : Response.json({ error: "not here" }, { status: 404 }),
-    );
+  mountApp("/app/orgs", {
+    answers: { "/api/orgs": orgs },
+    handle: (pathname, method) => {
+      if (method === "POST") {
+        sent.push(pathname);
+        waiting.pop();
+        return new Response(null, { status: 204 });
+      }
+      if (pathname === "/api/users/me/invitations") return Response.json(waiting);
+      return null;
+    },
   });
-  const history = memoryHistory("/app/orgs");
-  render(() => <App history={history} />);
   return sent;
 }
 

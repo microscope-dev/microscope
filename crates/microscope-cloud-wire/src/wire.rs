@@ -1,8 +1,11 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt, net::IpAddr, str::FromStr};
 
 use aws_lc_rs::{
     digest::{Context, SHA256, digest},
-    signature::{Ed25519KeyPair, KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair},
+    signature::{
+        ED25519, Ed25519KeyPair, KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair,
+        UnparsedPublicKey,
+    },
 };
 use base64::{
     Engine as _,
@@ -58,12 +61,48 @@ impl KeyAlg {
             _ => None,
         }
     }
+
+    #[must_use]
+    pub const fn public_key_len(self) -> usize {
+        match self {
+            Self::Ed25519MlDsa65 => 32 + 1952,
+        }
+    }
+
+    #[must_use]
+    pub const fn signature_len(self) -> usize {
+        match self {
+            Self::Ed25519MlDsa65 => 64 + 3309,
+        }
+    }
+}
+
+impl fmt::Display for KeyAlg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for KeyAlg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyAlg {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("unsupported key algorithm {text:?}")))
+    }
 }
 
 pub const ENROLL_KEY_PREFIX: &str = "mse_";
-const ENROLL_KEY_BODY: usize = 48;
-const ENROLL_KEY_CHECK: usize = 8;
-const ENROLL_KEY_LEN: usize = ENROLL_KEY_PREFIX.len() + ENROLL_KEY_BODY + ENROLL_KEY_CHECK;
+const ENROLL_KEY_RANDOM_BYTES: usize = 30;
+const ENROLL_KEY_CHECK_BYTES: usize = 5;
+const ENROLL_KEY_BODY: usize = ENROLL_KEY_RANDOM_BYTES * 8 / 5;
+const ENROLL_KEY_CHECK: usize = ENROLL_KEY_CHECK_BYTES * 8 / 5;
+pub const ENROLL_KEY_LEN: usize = ENROLL_KEY_PREFIX.len() + ENROLL_KEY_BODY + ENROLL_KEY_CHECK;
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -215,6 +254,11 @@ pub struct PublicKey {
 
 impl PublicKey {
     #[must_use]
+    pub fn new(alg: KeyAlg, bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() == alg.public_key_len()).then_some(Self { alg, bytes })
+    }
+
+    #[must_use]
     pub const fn alg(&self) -> KeyAlg {
         self.alg
     }
@@ -225,33 +269,117 @@ impl PublicKey {
     }
 
     #[must_use]
+    pub fn verify(&self, message_for: impl Fn(KeyAlg) -> Vec<u8>, signature: &Signature) -> bool {
+        if signature.alg != self.alg {
+            return false;
+        }
+        let message = message_for(self.alg);
+        match self.alg {
+            KeyAlg::Ed25519MlDsa65 => {
+                let (Some(ed_pub), Some(ml_pub)) = (self.bytes.get(..32), self.bytes.get(32..))
+                else {
+                    return false;
+                };
+                let (Some(ed_sig), Some(ml_sig)) =
+                    (signature.bytes.get(..64), signature.bytes.get(64..))
+                else {
+                    return false;
+                };
+                UnparsedPublicKey::new(&ED25519, ed_pub)
+                    .verify(&message, ed_sig)
+                    .is_ok()
+                    && UnparsedPublicKey::new(&ML_DSA_65, ml_pub)
+                        .verify(&message, ml_sig)
+                        .is_ok()
+            }
+        }
+    }
+
+    #[must_use]
     pub fn fingerprint(&self) -> String {
-        let mut context = Context::new(&SHA256);
-        context.update(self.alg.as_str().as_bytes());
-        context.update(&[0]);
-        context.update(&self.bytes);
-        format!("SHA256:{}", STANDARD_NO_PAD.encode(context.finish()))
+        fingerprint(self.alg, &self.bytes)
     }
 }
 
 impl fmt::Debug for PublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.alg.as_str(), self.fingerprint())
+        write!(f, "{} {}", self.alg, self.fingerprint())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawPublicKey {
+    alg: String,
+    key: String,
 }
 
 impl Serialize for PublicKey {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Wire<'a> {
-            alg: &'a str,
-            key: String,
-        }
-        Wire {
-            alg: self.alg.as_str(),
+        RawPublicKey {
+            alg: self.alg.as_str().to_owned(),
             key: URL_SAFE_NO_PAD.encode(&self.bytes),
         }
         .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PublicKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+
+        let raw = RawPublicKey::deserialize(deserializer)?;
+        let alg = KeyAlg::parse(&raw.alg)
+            .ok_or_else(|| D::Error::custom(format!("unsupported key algorithm {:?}", raw.alg)))?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(raw.key.as_bytes())
+            .map_err(|_| D::Error::custom("the key is not unpadded base64url"))?;
+        Self::new(alg, bytes).ok_or_else(|| D::Error::custom("the key has the wrong length"))
+    }
+}
+
+#[must_use]
+pub fn fingerprint(alg: KeyAlg, key: &[u8]) -> String {
+    let mut context = Context::new(&SHA256);
+    context.update(alg.as_str().as_bytes());
+    context.update(&[0]);
+    context.update(key);
+    format!("SHA256:{}", STANDARD_NO_PAD.encode(context.finish()))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Signature {
+    alg: KeyAlg,
+    bytes: Vec<u8>,
+}
+
+impl Signature {
+    #[must_use]
+    pub fn new(alg: KeyAlg, bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() == alg.signature_len()).then_some(Self { alg, bytes })
+    }
+
+    #[must_use]
+    pub const fn alg(&self) -> KeyAlg {
+        self.alg
+    }
+
+    #[must_use]
+    pub fn parse_header(text: &str) -> Option<Self> {
+        let (alg, encoded) = text.split_once(' ')?;
+        let alg = KeyAlg::parse(alg)?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded.as_bytes()).ok()?;
+        Self::new(alg, bytes)
+    }
+
+    #[must_use]
+    pub fn header_value(&self) -> String {
+        format!("{} {}", self.alg, URL_SAFE_NO_PAD.encode(&self.bytes))
+    }
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} signature", self.alg)
     }
 }
 
@@ -267,6 +395,28 @@ pub enum EnrollKeyError {
 }
 
 impl EnrollKey {
+    pub fn generate() -> Result<Self, getrandom::Error> {
+        let mut random = [0; ENROLL_KEY_RANDOM_BYTES];
+        getrandom::fill(&mut random)?;
+        Ok(Self::from_random(&random))
+    }
+
+    #[must_use]
+    pub fn from_seed_bytes(random: &[u8; ENROLL_KEY_RANDOM_BYTES]) -> Self {
+        Self::from_random(random)
+    }
+
+    #[must_use]
+    pub fn from_random(random: &[u8; ENROLL_KEY_RANDOM_BYTES]) -> Self {
+        let mut text = String::with_capacity(ENROLL_KEY_LEN);
+        text.push_str(ENROLL_KEY_PREFIX);
+        base32(random, &mut text);
+        let check = checksum(&text);
+        base32(&check, &mut text);
+        debug_assert_eq!(text.len(), ENROLL_KEY_LEN);
+        Self(text)
+    }
+
     pub fn parse(text: &str) -> Result<Self, EnrollKeyError> {
         let rest = text
             .strip_prefix(ENROLL_KEY_PREFIX)
@@ -276,8 +426,9 @@ impl EnrollKey {
         }
 
         let (body, check) = text.split_at(ENROLL_KEY_PREFIX.len() + ENROLL_KEY_BODY);
-        let hash = digest(&SHA256, body.as_bytes());
-        if base32_of_five(hash.as_ref().get(..5).unwrap_or_default()) != check {
+        let mut expected = String::with_capacity(ENROLL_KEY_CHECK);
+        base32(&checksum(body), &mut expected);
+        if expected != check {
             return Err(EnrollKeyError::Mistyped);
         }
         Ok(Self(text.to_owned()))
@@ -287,6 +438,12 @@ impl EnrollKey {
     pub fn expose(&self) -> &str {
         &self.0
     }
+
+    #[must_use]
+    pub fn hash(&self) -> [u8; 32] {
+        let sum = digest(&SHA256, self.0.as_bytes());
+        sum.as_ref().try_into().unwrap_or([0; 32])
+    }
 }
 
 impl fmt::Debug for EnrollKey {
@@ -295,17 +452,148 @@ impl fmt::Debug for EnrollKey {
     }
 }
 
-fn base32_of_five(bytes: &[u8]) -> String {
-    let bits = bytes
-        .iter()
-        .fold(0_u64, |bits, byte| bits << 8 | u64::from(*byte));
-    (0..8)
-        .rev()
-        .map(|shift| {
+fn checksum(text: &str) -> [u8; ENROLL_KEY_CHECK_BYTES] {
+    let sum = digest(&SHA256, text.as_bytes());
+    let mut check = [0; ENROLL_KEY_CHECK_BYTES];
+    if let Some(prefix) = sum.as_ref().get(..ENROLL_KEY_CHECK_BYTES) {
+        check.copy_from_slice(prefix);
+    }
+    check
+}
+
+fn base32(bytes: &[u8], out: &mut String) {
+    debug_assert_eq!(bytes.len() % 5, 0);
+    for group in bytes.as_chunks::<5>().0 {
+        let bits = group
+            .iter()
+            .fold(0_u64, |bits, byte| bits << 8 | u64::from(*byte));
+        for shift in (0..8).rev() {
             let index = usize::try_from(bits >> (shift * 5) & 31).unwrap_or_default();
-            BASE32.get(index).map_or('?', |byte| char::from(*byte))
-        })
-        .collect()
+            out.push(BASE32.get(index).map_or('?', |byte| char::from(*byte)));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BootId([u8; 16]);
+
+impl BootId {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl FromStr for BootId {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        const ERROR: &str =
+            "a boot id is a lowercase UUID such as 0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e93";
+        let bytes = text.as_bytes();
+        if bytes.len() != 36 {
+            return Err(ERROR);
+        }
+
+        let mut out = [0_u8; 16];
+        let mut nibbles = 0_usize;
+        for (index, byte) in bytes.iter().enumerate() {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                if *byte != b'-' {
+                    return Err(ERROR);
+                }
+                continue;
+            }
+            let value = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => return Err(ERROR),
+            };
+            if let Some(slot) = out.get_mut(nibbles / 2) {
+                *slot |= value << if nibbles.is_multiple_of(2) { 4 } else { 0 };
+            }
+            nibbles += 1;
+        }
+
+        if nibbles != 32 {
+            return Err(ERROR);
+        }
+        Ok(Self(out))
+    }
+}
+
+impl fmt::Display for BootId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, byte) in self.0.iter().enumerate() {
+            if matches!(index, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for BootId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl Serialize for BootId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for BootId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InventoryHash(pub [u8; 32]);
+
+impl InventoryHash {
+    #[must_use]
+    pub fn of(inventory_json: &[u8]) -> Self {
+        let sum = digest(&SHA256, inventory_json);
+        Self(sum.as_ref().try_into().unwrap_or([0; 32]))
+    }
+}
+
+impl fmt::Debug for InventoryHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0.iter().take(6) {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for InventoryHash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for InventoryHash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        URL_SAFE_NO_PAD
+            .decode(text.as_bytes())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("an inventory hash is 32 bytes of base64url"))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -415,13 +703,57 @@ pub enum PreviousRun {
     HostDied,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviousReason {
+    Duplicate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Previous {
+    pub agent_id: i64,
+    pub reason: PreviousReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollRequest<I = Inventory> {
+    pub public_key: PublicKey,
+    pub time: i64,
+    pub boot_id: BootId,
+    pub inventory_hash: InventoryHash,
+    pub inventory: I,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Previous>,
+    #[serde(default)]
+    pub kind: AgentKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshRequest<I = Inventory> {
+    pub agent_id: i64,
+    pub time: i64,
+    pub boot_id: BootId,
+    pub inventory_hash: InventoryHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<I>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_run: Option<PreviousRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RekeyRequest {
+    pub agent_id: i64,
+    pub time: i64,
+    pub new_key: PublicKey,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TokenResponse {
     pub agent_id: i64,
     pub token: String,
     pub expires_in: u32,
     pub refresh_after: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekey: Option<String>,
 }
 
@@ -494,12 +826,31 @@ pub struct FlushDirective {
     pub deadline_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
     #[default]
     Node,
     Cluster,
+}
+
+impl AgentKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Cluster => "cluster",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "node" => Some(Self::Node),
+            "cluster" => Some(Self::Cluster),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,7 +924,7 @@ pub struct PollResponse {
     pub poll_after_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     BadRequest,
@@ -593,13 +944,81 @@ pub enum ErrorCode {
     Unknown,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: ErrorCode,
     #[serde(default)]
     pub message: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inventory {
+    pub hostname: String,
+    pub agent_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_algs: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tags: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Cloud>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kubernetes: Option<Kubernetes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<Network>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cloud {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_ips: Vec<IpAddr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public_ips: Vec<IpAddr>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kubernetes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_ips: Vec<IpAddr>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Network {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<Interface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<Primary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interface {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Primary {
+    pub address: IpAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
 }
 
 #[cfg(test)]

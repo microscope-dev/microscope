@@ -487,6 +487,49 @@ impl RecordSyscalls {
     }
 }
 
+/// Checks whether `name` is a known signal on the host OS (or any supported OS when `any_os` is set).
+#[must_use]
+pub fn is_valid_signal_name(name: &str, any_os: bool) -> bool {
+    if any_os {
+        [
+            microscope_engine::TargetOs::Linux,
+            microscope_engine::TargetOs::Macos,
+        ]
+        .into_iter()
+        .any(|os| microscope_engine::signal_named_for(os, name).is_some())
+    } else {
+        microscope_engine::signal_named(name).is_some()
+    }
+}
+
+/// Validates a sequence of signal action words (e.g. `stop`, `nostop`, `print`, `pass`).
+pub fn validate_signal_actions<'a>(
+    actions: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    let mut policy = microscope_engine::SignalPolicy {
+        stop: true,
+        print: true,
+        pass: true,
+    };
+    for action in actions {
+        crate::present::command_specs::apply_signal_action(&mut policy, action)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Builds a [`microscope_engine::SourcePathMap`] from `(from, to)` prefix rules.
+pub fn build_source_path_map(
+    rules: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+) -> Result<microscope_engine::SourcePathMap, String> {
+    let mut map = microscope_engine::SourcePathMap::new();
+    for (from, to) in rules {
+        map.push(from.as_ref(), to.as_ref())
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(map)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignalActions(String);
 
@@ -499,22 +542,12 @@ impl SignalActions {
 impl<'de> Deserialize<'de> for SignalActions {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let mut policy = microscope_engine::SignalPolicy {
-            stop: true,
-            print: true,
-            pass: true,
-        };
-
-        for action in text.split_whitespace() {
-            super::commands::apply_signal_action(&mut policy, action).map_err(de::Error::custom)?;
-        }
-
+        validate_signal_actions(text.split_whitespace()).map_err(de::Error::custom)?;
         if text.split_whitespace().next().is_none() {
             return Err(de::Error::custom(
                 "expected actions such as \"nostop noprint pass\"",
             ));
         }
-
         Ok(Self(text))
     }
 }

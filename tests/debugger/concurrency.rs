@@ -619,29 +619,21 @@ async fn a_named_threads_start_routine_finishes_when_the_thread_exits() {
 
 #[tokio::test]
 async fn a_main_thread_continued_alone_ends_its_execution_when_it_exits() {
-    let source = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/c/exited-leader.c"
+    let main_exits = support::source_line(
+        "tests/fixtures/c/c-threads.c",
+        "exited-leader: pthread_exit",
     );
-
-    let main_exits = fs::read_to_string(source)
-        .expect("read exited-leader.c")
-        .lines()
-        .collect::<Vec<_>>()
-        .iter()
-        .rposition(|line| line.contains("pthread_exit(NULL);"))
-        .map(|index| u64::try_from(index + 1).expect("line fits u64"))
-        .expect("main's exit");
 
     for ending in ["exits", "is killed", "is shut down"] {
         let mut scenario = Scenario::new(
             format!("main thread exits alone, then the process {ending}"),
-            Scenario::fixture("exited-leader"),
-        );
+            Scenario::fixture("c-threads"),
+        )
+        .with_args(&["exited-leader"]);
 
-        scenario.add_breakpoint("worker").await;
+        scenario.add_breakpoint("exited_leader_worker").await;
         let exit = scenario
-            .add_source_breakpoint("exited-leader.c", main_exits)
+            .add_source_breakpoint("c-threads.c", main_exits)
             .await;
         let reason = scenario
             .run_with_to_stop(LaunchOptions {

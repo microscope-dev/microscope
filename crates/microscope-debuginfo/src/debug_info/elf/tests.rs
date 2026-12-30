@@ -335,53 +335,67 @@ fn only_addressable_symbols_are_cataloged_and_only_trustworthy_code_has_extents(
 }
 
 #[test]
-fn an_untyped_entry_point_names_its_code() {
+fn untyped_code_symbols_name_their_code_for_entrypoints_globals_and_weak_bindings() {
+    use SymbolBinding::{Global, Local, Weak};
+    use SymbolKind::{Function, Unknown};
     use write::SymbolSection::Section;
 
-    let data = object(
-        Architecture::X86_64,
-        |sections| {
-            let text = Section(sections.text);
-            vec![
-                Spec::new("_start", text)
-                    .at(0x00, 0)
-                    .typed(elf::STT_NOTYPE, elf::STB_LOCAL),
-                Spec::new("_dl_start_user", text)
-                    .at(0x08, 0)
-                    .typed(elf::STT_NOTYPE, elf::STB_LOCAL),
-                Spec::new("_dl_start", text)
-                    .at(0x20, 0x10)
-                    .typed(elf::STT_FUNC, elf::STB_LOCAL),
-            ]
-        },
-        &[],
+    type Case = (
+        &'static str,
+        &'static [(&'static str, u64, u64, u8, u8)],
+        &'static [Summary<'static>],
     );
+    let cases: &[Case] = &[
+        (
+            "untyped entry point",
+            &[
+                ("_start", 0x00, 0, elf::STT_NOTYPE, elf::STB_LOCAL),
+                ("_dl_start_user", 0x08, 0, elf::STT_NOTYPE, elf::STB_LOCAL),
+                ("_dl_start", 0x20, 0x10, elf::STT_FUNC, elf::STB_LOCAL),
+            ],
+            &[
+                ("_start", Unknown, Local, Some((0x00, 0x20))),
+                ("_dl_start_user", Unknown, Local, None),
+                ("_dl_start", Function, Local, Some((0x20, 0x30))),
+            ],
+        ),
+        (
+            "global and weak untyped code symbols",
+            &[
+                ("crosscall1", 0x00, 0, elf::STT_NOTYPE, elf::STB_GLOBAL),
+                ("local_label", 0x08, 0, elf::STT_NOTYPE, elf::STB_LOCAL),
+                ("weak_asm", 0x10, 0, elf::STT_NOTYPE, elf::STB_WEAK),
+                ("next_fn", 0x20, 0x10, elf::STT_FUNC, elf::STB_GLOBAL),
+            ],
+            &[
+                ("crosscall1", Unknown, Global, Some((0x00, 0x10))),
+                ("local_label", Unknown, Local, None),
+                ("weak_asm", Unknown, Weak, Some((0x10, 0x20))),
+                ("next_fn", Function, Global, Some((0x20, 0x30))),
+            ],
+        ),
+    ];
 
-    let table = load(&data, &[]);
-    assert_eq!(
-        summary(&table),
-        [
-            (
-                "_start",
-                SymbolKind::Unknown,
-                SymbolBinding::Local,
-                Some((0x00, 0x20))
-            ),
-            (
-                "_dl_start_user",
-                SymbolKind::Unknown,
-                SymbolBinding::Local,
-                None
-            ),
-            (
-                "_dl_start",
-                SymbolKind::Function,
-                SymbolBinding::Local,
-                Some((0x20, 0x30))
-            ),
-        ]
-    );
-    assert_eq!(table.symbols[0].role, microscope_core::CodeRole::Outermost);
+    for &(case, specs, expected) in cases {
+        let data = object(
+            Architecture::X86_64,
+            |sections| {
+                let text = Section(sections.text);
+                specs
+                    .iter()
+                    .map(|&(name, val, sz, ty, bind)| {
+                        Spec::new(name, text).at(val, sz).typed(ty, bind)
+                    })
+                    .collect()
+            },
+            &[],
+        );
+        let table = load(&data, &[]);
+        assert_eq!(summary(&table), expected, "{case}");
+        if case == "untyped entry point" {
+            assert_eq!(table.symbols[0].role, microscope_core::CodeRole::Outermost);
+        }
+    }
 }
 
 #[test]
@@ -584,6 +598,8 @@ fn embedded_symbol_tables_merge_or_explain_why_they_are_unusable() {
 
 #[test]
 fn plt_stubs_count_the_words_they_push() {
+    type StubCase<'a> = (&'a str, Vec<u8>, &'a [(u64, u64, u32)]);
+
     let frames = |code: &[u8]| {
         let mut frames = Vec::new();
         stub_frames(code, 0x1000, &mut frames);
@@ -593,46 +609,62 @@ fn plt_stubs_count_the_words_they_push() {
             .collect::<Vec<_>>()
     };
 
-    let jump_through_got = [0xff, 0x25, 0, 0, 0, 0];
-    let push_index = [0x68, 1, 0, 0, 0];
-    let jump_to_header = [0xe9, 0, 0, 0, 0];
-    let endbr64 = [0xf3, 0x0f, 0x1e, 0xfa];
+    let jmp_got = &[0xff, 0x25, 0, 0, 0, 0][..];
+    let push_idx = &[0x68, 1, 0, 0, 0][..];
+    let jmp_hdr = &[0xe9, 0, 0, 0, 0][..];
+    let endbr64 = &[0xf3, 0x0f, 0x1e, 0xfa][..];
 
-    assert_eq!(
-        frames(&[&jump_through_got[..], &push_index, &jump_to_header].concat()),
-        [(0, 6, 0), (6, 11, 0), (11, 16, 1)]
-    );
+    let cases: &[StubCase<'_>] = &[
+        (
+            "classic lazy stub",
+            [jmp_got, push_idx, jmp_hdr].concat(),
+            &[(0, 6, 0), (6, 11, 0), (11, 16, 1)],
+        ),
+        (
+            "cet lazy stub",
+            [endbr64, push_idx, &[0xf2], jmp_hdr].concat(),
+            &[(0, 4, 0), (4, 9, 0), (9, 15, 1)],
+        ),
+        (
+            "cet direct stub",
+            [endbr64, &[0xf2], jmp_got, &[0x66, 0x90]].concat(),
+            &[(0, 4, 0), (4, 11, 0), (11, 13, 0)],
+        ),
+        (
+            "r11 mov + jmp",
+            [&[0x41, 0xbb, 1, 0, 0, 0][..], jmp_got, &[0xcc; 4]].concat(),
+            &[(0, 6, 0), (6, 12, 0)],
+        ),
+        (
+            "got jmp + nop",
+            [jmp_got, &[0x66, 0x90]].concat(),
+            &[(0, 6, 0), (6, 8, 0)],
+        ),
+        (
+            "sub rsp rejected",
+            [&[0x48, 0x83, 0xec, 0x08][..], jmp_got].concat(),
+            &[],
+        ),
+        (
+            "push r11 rejected",
+            [&[0x41, 0x53][..], jmp_got].concat(),
+            &[],
+        ),
+        (
+            "int3 padding rejected",
+            [endbr64, &[0xcc; 12]].concat(),
+            &[],
+        ),
+        (
+            "excessive pushes rejected",
+            [push_idx, push_idx, push_idx, jmp_hdr].concat(),
+            &[],
+        ),
+    ];
 
-    assert_eq!(
-        frames(&[&endbr64[..], &push_index, &[0xf2], &jump_to_header].concat()),
-        [(0, 4, 0), (4, 9, 0), (9, 15, 1)]
-    );
-    assert_eq!(
-        frames(&[&endbr64[..], &[0xf2], &jump_through_got, &[0x66, 0x90]].concat()),
-        [(0, 4, 0), (4, 11, 0), (11, 13, 0)]
-    );
-
-    assert_eq!(
-        frames(&[&[0x41, 0xbb, 1, 0, 0, 0][..], &jump_through_got, &[0xcc; 4]].concat()),
-        [(0, 6, 0), (6, 12, 0)]
-    );
-
-    assert_eq!(
-        frames(&[&jump_through_got[..], &[0x66, 0x90]].concat()),
-        [(0, 6, 0), (6, 8, 0)]
-    );
-
-    assert_eq!(
-        frames(&[&[0x48, 0x83, 0xec, 0x08][..], &jump_through_got].concat()),
-        []
-    );
-    assert_eq!(frames(&[&[0x41, 0x53][..], &jump_through_got].concat()), []);
-    assert_eq!(frames(&[&endbr64[..], &[0xcc; 12]].concat()), []);
-    assert_eq!(
-        frames(&[&push_index[..], &push_index, &push_index, &jump_to_header].concat()),
-        [],
-        "more pushes than any stub makes"
-    );
+    for (case, code, expected) in cases {
+        assert_eq!(frames(code), *expected, "{case}");
+    }
 }
 
 #[test]
@@ -694,64 +726,6 @@ fn a_plt_past_the_last_address_has_no_stubs() {
 }
 
 #[test]
-fn global_and_weak_untyped_code_symbols_name_their_code() {
-    use write::SymbolSection::Section;
-
-    let data = object(
-        Architecture::X86_64,
-        |sections| {
-            let text = Section(sections.text);
-            vec![
-                Spec::new("crosscall1", text)
-                    .at(0x00, 0)
-                    .typed(elf::STT_NOTYPE, elf::STB_GLOBAL),
-                Spec::new("local_label", text)
-                    .at(0x08, 0)
-                    .typed(elf::STT_NOTYPE, elf::STB_LOCAL),
-                Spec::new("weak_asm", text)
-                    .at(0x10, 0)
-                    .typed(elf::STT_NOTYPE, elf::STB_WEAK),
-                Spec::new("next_fn", text)
-                    .at(0x20, 0x10)
-                    .typed(elf::STT_FUNC, elf::STB_GLOBAL),
-            ]
-        },
-        &[],
-    );
-
-    let table = load(&data, &[]);
-    assert_eq!(
-        summary(&table),
-        [
-            (
-                "crosscall1",
-                SymbolKind::Unknown,
-                SymbolBinding::Global,
-                Some((0x00, 0x10))
-            ),
-            (
-                "local_label",
-                SymbolKind::Unknown,
-                SymbolBinding::Local,
-                None
-            ),
-            (
-                "weak_asm",
-                SymbolKind::Unknown,
-                SymbolBinding::Weak,
-                Some((0x10, 0x20))
-            ),
-            (
-                "next_fn",
-                SymbolKind::Function,
-                SymbolBinding::Global,
-                Some((0x20, 0x30))
-            ),
-        ]
-    );
-}
-
-#[test]
 fn plt_resolver_header_is_symbolized() {
     const HEADER: [u8; 16] = [
         0xff, 0x35, 0xca, 0xef, 0x16, 0x00, // push qword ptr [rip + ...]
@@ -772,4 +746,39 @@ fn plt_resolver_header_is_symbolized() {
     assert_eq!(plt_sym.kind, SymbolKind::Function);
     let extent = plt_sym.extent.expect(".plt header extent");
     assert_eq!(extent.range.end.get() - extent.range.start.get(), 16);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn corrupted_debugdata_and_plt_sections_never_panic(
+        debugdata in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..96),
+        plt_bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..96),
+        plt_addr in proptest::prelude::any::<u64>(),
+    ) {
+        let mut data = object(
+            Architecture::X86_64,
+            |s| vec![Spec::new("f", write::SymbolSection::Section(s.text)).at(0, 0x10)],
+            &[(".gnu_debugdata", debugdata), (".plt.sec", plt_bytes)],
+        );
+        if let Ok(parsed) = object::File::parse(data.as_slice())
+            && let Some(sec) = parsed.section_by_name(".plt.sec")
+        {
+            let idx = sec.index().0;
+            let headers = usize::try_from(u64::from_le_bytes(
+                data[0x28..0x30].try_into().expect("shoff"),
+            ))
+            .expect("usize");
+            let addr_off = headers + idx * 64 + 0x10;
+            if addr_off + 8 <= data.len() {
+                data[addr_off..addr_off + 8].copy_from_slice(&plt_addr.to_le_bytes());
+            }
+        }
+        if let Ok(parsed) = object::File::parse(data.as_slice()) {
+            let _ = load_symbols(&parsed, None, &[]);
+            let _ = plt_frames(&parsed, |_| true);
+            let _ = load_sections(&parsed);
+        }
+    }
 }

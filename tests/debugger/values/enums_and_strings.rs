@@ -1,45 +1,17 @@
 use super::*;
 
-#[tokio::test]
-async fn c_enums_and_raw_unions_preserve_values_names_aliases_and_interpretations() {
-    let fixture = "enums-c-gcc-o0";
-    let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspect_enums").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    for (name, expected, expected_names) in [
-        (
-            "signed_value",
-            microscope::IntegerValue::Signed(-3),
-            &["SIGNED_NEGATIVE"][..],
-        ),
-        (
-            "zero_alias",
-            microscope::IntegerValue::Signed(0),
-            &["SIGNED_ZERO", "SIGNED_ZERO_ALIAS"][..],
-        ),
-        (
-            "flags",
-            microscope::IntegerValue::Unsigned(3),
-            &["FLAG_READ", "FLAG_WRITE"][..],
-        ),
-        (
-            "byte_value",
-            microscope::IntegerValue::Unsigned(255),
-            &["BYTE_MAX"][..],
-        ),
-        ("sequence", microscope::IntegerValue::Unsigned(3), &[][..]),
-    ] {
-        let inspected = dereference_named(&scenario, name, 1).await;
+async fn assert_enum_table(
+    scenario: &Scenario,
+    fixture: &str,
+    cases: &[(&str, microscope::IntegerValue, &[&str])],
+) {
+    for &(name, expected, expected_names) in cases {
+        let inspected = dereference_named(scenario, name, 1).await;
         let microscope::VariableValue::Enumeration { value, matches } =
             available_value(&inspected.state)
         else {
             panic!("{fixture} {name}: value was not an enumeration: {inspected:?}");
         };
-
         assert_eq!(*value, expected, "{fixture} {name}: {inspected:?}");
         assert_eq!(
             matches
@@ -50,12 +22,69 @@ async fn c_enums_and_raw_unions_preserve_values_names_aliases_and_interpretation
             "{fixture} {name}: {inspected:?}"
         );
     }
+}
+
+fn assert_implicit_pointer(variable: &microscope::Variable) {
+    assert!(
+        matches!(
+            variable.state,
+            VariableState::Available {
+                source: microscope::VariableValueSource::ImplicitPointer,
+                raw: None,
+                dereference: microscope::DereferenceState::Available(_),
+                ..
+            }
+        ) && matches!(
+            available_value(&variable.state),
+            microscope::VariableValue::ImplicitPointer
+        ),
+        "{variable:?}"
+    );
+}
+
+#[tokio::test]
+async fn c_enums_and_raw_unions_preserve_values_names_aliases_and_interpretations() {
+    let fixture = "enums-c-gcc-o0";
+    let mut scenario = Scenario::launch(fixture);
+    scenario.run_to("inspect_enums").await;
+
+    assert_enum_table(
+        &scenario,
+        fixture,
+        &[
+            (
+                "signed_value",
+                microscope::IntegerValue::Signed(-3),
+                &["SIGNED_NEGATIVE"],
+            ),
+            (
+                "zero_alias",
+                microscope::IntegerValue::Signed(0),
+                &["SIGNED_ZERO", "SIGNED_ZERO_ALIAS"],
+            ),
+            (
+                "flags",
+                microscope::IntegerValue::Unsigned(3),
+                &["FLAG_READ", "FLAG_WRITE"],
+            ),
+            (
+                "byte_value",
+                microscope::IntegerValue::Unsigned(255),
+                &["BYTE_MAX"],
+            ),
+            ("sequence", microscope::IntegerValue::Unsigned(3), &[]),
+        ],
+    )
+    .await;
 
     let raw = dereference_named(&scenario, "raw", 1).await;
-    let microscope::VariableValue::Union = available_value(&raw.state) else {
-        panic!("{fixture}: raw value was not a union: {raw:?}");
-    };
-
+    assert!(
+        matches!(
+            available_value(&raw.state),
+            microscope::VariableValue::Union
+        ),
+        "{fixture}: raw value was not a union: {raw:?}"
+    );
     let page = record_page(&scenario, &raw.state, 2, fixture).await;
     assert_eq!(
         page.children
@@ -68,53 +97,40 @@ async fn c_enums_and_raw_unions_preserve_values_names_aliases_and_interpretation
         ["integer", "floating"],
         "{fixture}: {raw:?}"
     );
-
     assert_signed(&named_child(&page, "integer").state, 42, fixture);
-
-    let integer = scenario
-        .operation(
-            "inspect a union interpretation",
-            scenario
-                .handle()
-                .inspect(&value_expression(&["raw", "integer"])),
-        )
-        .await;
-
-    assert_signed(&integer.state, 42, fixture);
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
+    assert_signed(
+        &inspect_path(&scenario, &["raw", "integer"]).await.state,
+        42,
+        fixture,
     );
 
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one stop checks every kind of Rust enum the fixture holds"
-)]
 async fn rust_enums_decode_their_variants_and_unit_payloads() {
     let fixture = "enums-rust-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspect_enum").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("inspect_enum").await;
 
-    let fieldless = dereference_named(&scenario, "fieldless", 1).await;
-    assert!(
-        matches!(
-            available_value(&fieldless.state),
-            microscope::VariableValue::Enumeration {
-                value: microscope::IntegerValue::Signed(-3),
-                matches,
-            } if matches.len() == 1 && matches[0].name.as_ref() == "Negative"
-        ),
-        "{fieldless:?}"
-    );
+    assert_enum_table(
+        &scenario,
+        fixture,
+        &[
+            (
+                "fieldless",
+                microscope::IntegerValue::Signed(-3),
+                &["Negative"],
+            ),
+            (
+                "wide",
+                microscope::IntegerValue::Unsigned((1_u128 << 100) + 9),
+                &["Huge"],
+            ),
+        ],
+    )
+    .await;
 
     let value = dereference_named(&scenario, "value", 1).await;
     let microscope::VariableValue::Variant {
@@ -134,20 +150,6 @@ async fn rust_enums_decode_their_variants_and_unit_payloads() {
         active.members[0].name.as_deref(),
         Some("Integer"),
         "{value:?}"
-    );
-
-    let wide = dereference_named(&scenario, "wide", 1).await;
-    assert!(
-        matches!(
-            available_value(&wide.state),
-            microscope::VariableValue::Enumeration {
-                value: microscope::IntegerValue::Unsigned(value),
-                matches,
-            } if *value == (1_u128 << 100) + 9
-                && matches.len() == 1
-                && matches[0].name.as_ref() == "Huge"
-        ),
-        "{fixture}: {wide:?}"
     );
 
     for (name, variant) in [("optional", "Some"), ("empty", "None")] {
@@ -181,48 +183,23 @@ async fn rust_enums_decode_their_variants_and_unit_payloads() {
             ("failed", microscope::VariableValue::Scalar(ScalarValue::Unsigned(5))) => true,
             _ => false,
         };
-
         assert!(decoded, "{fixture} {name}: {payload:?}");
     }
 
     let variant_page = record_page(&scenario, &value.state, 1, fixture).await;
     let integer = named_child(&variant_page, "Integer");
     let payload_page = record_page(&scenario, &integer.state, 1, fixture).await;
-    let payload = named_child(&payload_page, "__0");
-    assert!(
-        matches!(
-            available_value(&payload.state),
-            microscope::VariableValue::Scalar(ScalarValue::Unsigned(42))
-        ),
-        "{value:?}"
+    assert_unsigned(&named_child(&payload_page, "__0").state, 42, fixture);
+
+    assert_unsigned(
+        &inspect_path(&scenario, &["value", "Integer", "__0"])
+            .await
+            .state,
+        42,
+        fixture,
     );
 
-    let selected_payload = scenario
-        .operation(
-            "select active Rust enum payload",
-            scenario
-                .handle()
-                .inspect(&value_expression(&["value", "Integer", "__0"])),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            available_value(&selected_payload.state),
-            microscope::VariableValue::Scalar(ScalarValue::Unsigned(42))
-        ),
-        "{selected_payload:?}"
-    );
-
-    let inactive_payload = scenario
-        .operation(
-            "reject inactive Rust enum payload",
-            scenario
-                .handle()
-                .inspect(&value_expression(&["value", "Unit"])),
-        )
-        .await;
-
+    let inactive_payload = inspect_path(&scenario, &["value", "Unit"]).await;
     assert!(
         matches!(
             inactive_payload.state,
@@ -233,11 +210,7 @@ async fn rust_enums_decode_their_variants_and_unit_payloads() {
         "{inactive_payload:?}"
     );
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -245,45 +218,29 @@ async fn rust_enums_decode_their_variants_and_unit_payloads() {
 async fn go_named_integer_constants_reconstruct_symbolic_values() {
     let fixture = "enums-go-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("main.inspectEnums").await;
+    scenario.bp("main.inspectEnums").await;
     run_go_to_breakpoint(&mut scenario, fixture).await;
 
-    for (name, expected, expected_names) in [
-        (
-            "negative",
-            microscope::IntegerValue::Signed(-3),
-            &["main.StateNegative"][..],
-        ),
-        (
-            "alias",
-            microscope::IntegerValue::Signed(0),
-            &["main.StateZero", "main.StateAlias"][..],
-        ),
-    ] {
-        let inspected = dereference_named(&scenario, name, 1).await;
-        let microscope::VariableValue::Enumeration { value, matches } =
-            available_value(&inspected.state)
-        else {
-            panic!("{fixture} {name}: value was not symbolic: {inspected:?}");
-        };
-
-        assert_eq!(*value, expected, "{fixture} {name}: {inspected:?}");
-        assert_eq!(
-            matches
-                .iter()
-                .map(|enumerator| enumerator.name.as_ref())
-                .collect::<Vec<_>>(),
-            expected_names,
-            "{fixture} {name}: {inspected:?}"
-        );
-    }
+    assert_enum_table(
+        &scenario,
+        fixture,
+        &[
+            (
+                "negative",
+                microscope::IntegerValue::Signed(-3),
+                &["main.StateNegative"],
+            ),
+            (
+                "alias",
+                microscope::IntegerValue::Signed(0),
+                &["main.StateZero", "main.StateAlias"],
+            ),
+        ],
+    )
+    .await;
 
     let unknown = dereference_named(&scenario, "unknown", 1).await;
-    assert_eq!(
-        available_value(&unknown.state),
-        &microscope::VariableValue::Scalar(ScalarValue::Signed(5)),
-        "{fixture}"
-    );
+    assert_signed(&unknown.state, 5, fixture);
 
     resume_go_to_exit(&mut scenario, fixture).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
@@ -293,41 +250,21 @@ async fn go_named_integer_constants_reconstruct_symbolic_values() {
 async fn cpp_scoped_enums_and_unions_preserve_language_semantics() {
     let fixture = "enums-cpp-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspect_enums").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("inspect_enums").await;
 
-    for (name, expected, expected_names) in [
-        (
-            "state",
-            microscope::IntegerValue::Signed(-3),
-            &["Negative"][..],
-        ),
-        (
-            "alias",
-            microscope::IntegerValue::Signed(0),
-            &["Zero", "Alias"][..],
-        ),
-    ] {
-        let inspected = dereference_named(&scenario, name, 1).await;
-        let microscope::VariableValue::Enumeration { value, matches } =
-            available_value(&inspected.state)
-        else {
-            panic!("{fixture} {name}: value was not an enumeration: {inspected:?}");
-        };
-
-        assert_eq!(*value, expected, "{fixture} {name}: {inspected:?}");
-        assert_eq!(
-            matches
-                .iter()
-                .map(|enumerator| enumerator.name.as_ref())
-                .collect::<Vec<_>>(),
-            expected_names,
-            "{fixture} {name}: {inspected:?}"
-        );
-    }
+    assert_enum_table(
+        &scenario,
+        fixture,
+        &[
+            ("state", microscope::IntegerValue::Signed(-3), &["Negative"]),
+            (
+                "alias",
+                microscope::IntegerValue::Signed(0),
+                &["Zero", "Alias"],
+            ),
+        ],
+    )
+    .await;
 
     let raw = dereference_named(&scenario, "raw", 1).await;
     assert!(
@@ -338,11 +275,7 @@ async fn cpp_scoped_enums_and_unions_preserve_language_semantics() {
         "{fixture}: {raw:?}"
     );
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -351,61 +284,33 @@ async fn zig_enums_tagged_unions_and_bare_unions_decode_without_guessing() {
     let fixture = "enums-zig-o0";
     let mut scenario = Scenario::launch(fixture);
     scenario
-        .add_source_breakpoint("tests/fixtures/zig/enums.zig", 27)
+        .run_to_line("tests/fixtures/zig/enums.zig", 27)
         .await;
 
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let state = dereference_named(&scenario, "state", 1).await;
-    let VariableState::Available {
-        value: state_graph, ..
-    } = &state.state
-    else {
-        panic!("{fixture}: state was unavailable: {state:?}");
-    };
-
-    assert!(
-        matches!(
-            state_graph,
-            microscope::VariableValue::Enumeration {
-                value: microscope::IntegerValue::Signed(-3),
-                matches,
-            } if matches.len() == 1 && matches[0].name.as_ref() == "negative"
-        ),
-        "{fixture}: {state:?}"
-    );
+    assert_enum_table(
+        &scenario,
+        fixture,
+        &[("state", microscope::IntegerValue::Signed(-3), &["negative"])],
+    )
+    .await;
 
     let tagged = dereference_named(&scenario, "tagged", 1).await;
-    let VariableState::Available { value: graph, .. } = &tagged.state else {
-        panic!("{fixture}: tagged union was unavailable: {tagged:?}");
-    };
-
     let microscope::VariableValue::Variant {
         active: Some(active),
         ..
-    } = graph
+    } = available_value(&tagged.state)
     else {
         panic!("{fixture}: tagged union did not select an arm: {tagged:?}");
     };
-
-    let integer = active
-        .members
-        .iter()
-        .find(|member| member.name.as_deref() == Some("integer"))
-        .unwrap_or_else(|| panic!("{fixture}: integer arm missing: {tagged:?}"));
-
-    assert_eq!(integer.name.as_deref(), Some("integer"));
-    let tagged_page = record_page(&scenario, &tagged.state, 1, fixture).await;
     assert!(
-        matches!(
-            available_value(&named_child(&tagged_page, "integer").state),
-            microscope::VariableValue::Scalar(ScalarValue::Unsigned(42))
-        ),
-        "{fixture}: {tagged:?}"
+        active
+            .members
+            .iter()
+            .any(|member| member.name.as_deref() == Some("integer")),
+        "{fixture}: integer arm missing: {tagged:?}"
     );
+    let tagged_page = record_page(&scenario, &tagged.state, 1, fixture).await;
+    assert_unsigned(&named_child(&tagged_page, "integer").state, 42, fixture);
 
     let raw = dereference_named(&scenario, "raw", 1).await;
     assert!(
@@ -425,25 +330,13 @@ async fn zig_enums_tagged_unions_and_bare_unions_decode_without_guessing() {
         else {
             panic!("{fixture}: {name} did not select an arm: {inspected:?}");
         };
-
         assert_eq!(active.name.as_deref(), Some(arm), "{inspected:?}");
         assert_eq!(active.members.len(), 1, "{inspected:?}");
         let page = record_page(&scenario, &inspected.state, 1, fixture).await;
-        assert!(
-            matches!(
-                available_value(&page.children[0].state),
-                microscope::VariableValue::Scalar(ScalarValue::Unsigned(value))
-                    if *value == expected
-            ),
-            "{fixture}: {inspected:?}"
-        );
+        assert_unsigned(&page.children[0].state, expected, fixture);
     }
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -455,32 +348,31 @@ async fn zig_enums_tagged_unions_and_bare_unions_decode_without_guessing() {
 async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() {
     let fixture = "pointer-memory-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspect_boundaries").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("inspect_boundaries").await;
 
-    let valid = dereference_named(&scenario, "valid_pointer", 1).await;
-    assert_signed(&valid.state, 42, fixture);
+    assert_signed(
+        &dereference_named(&scenario, "valid_pointer", 1).await.state,
+        42,
+        fixture,
+    );
     let boundary = dereference_named(&scenario, "boundary_pointer", 1).await;
     assert!(
         matches!(
             boundary.state,
-            VariableState::Unavailable(
-                VariableUnavailableReason::MemoryInaccessible {
-                    address,
-                    requested: 4,
-                    completed: 2,
-                    next_address,
-                }
-            ) if next_address.get() == address.get() + 2
+            VariableState::Unavailable(VariableUnavailableReason::MemoryInaccessible {
+                address,
+                requested: 4,
+                completed: 2,
+                next_address,
+            }) if next_address.get() == address.get() + 2
         ),
         "{boundary:?}"
     );
-
-    let valid_after_failure = dereference_named(&scenario, "valid_pointer", 1).await;
-    assert_signed(&valid_after_failure.state, 42, fixture);
+    assert_signed(
+        &dereference_named(&scenario, "valid_pointer", 1).await.state,
+        42,
+        fixture,
+    );
 
     let array = dereference_named(&scenario, "boundary_array", 1).await;
     assert!(
@@ -510,32 +402,18 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
         )),
         "{fixture}: an unmapped child was reported as readable: {unreadable:?}"
     );
-
     assert_eq!(
         child_page(&scenario, &array.state, 2, 2).await,
         unreadable,
         "{fixture}: repeated page evaluation changed at one stop"
     );
 
-    let indexed_readable = scenario
-        .operation(
-            "inspect a readable element at a mapping boundary",
-            scenario
-                .handle()
-                .inspect(&parsed_value_expression("(*boundary_array)[1]")),
-        )
-        .await;
-
-    assert_signed(&indexed_readable.state, 42, fixture);
-    let indexed_unreadable = scenario
-        .operation(
-            "inspect an unreadable element at a mapping boundary",
-            scenario
-                .handle()
-                .inspect(&parsed_value_expression("(*boundary_array)[2]")),
-        )
-        .await;
-
+    assert_signed(
+        &inspect_expr(&scenario, "(*boundary_array)[1]").await.state,
+        42,
+        fixture,
+    );
+    let indexed_unreadable = inspect_expr(&scenario, "(*boundary_array)[2]").await;
     assert!(
         matches!(
             indexed_unreadable.state,
@@ -558,7 +436,6 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
             ),
         )
         .await;
-
     assert_eq!(range.children.len(), 4, "{fixture}: {range:?}");
     assert_signed(&range.children[0].state, 41, fixture);
     assert_signed(&range.children[1].state, 42, fixture);
@@ -573,17 +450,10 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
         "{fixture}: {range:?}"
     );
 
-    let pointer = scenario
-        .operation(
-            "boundary array",
-            scenario.handle().variable("boundary_array"),
-        )
-        .await;
-
+    let pointer = var(&scenario, "boundary_array").await;
     let microscope::VariableValue::Address(boundary) = available_value(&pointer.state) else {
         panic!("{fixture}: boundary array was not an address: {pointer:?}");
     };
-
     let end = VirtualAddress::new(boundary.address.get() + 8);
     let prefix = scenario
         .operation(
@@ -591,17 +461,14 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
             scenario.handle().read_memory(boundary.address, 16),
         )
         .await;
-
     assert_eq!(
         prefix.bytes.as_ref(),
         [41_i32.to_le_bytes(), 42_i32.to_le_bytes()].concat()
     );
-
     let inaccessible = microscope::MemoryReadCompletion::Incomplete {
         next_address: end,
         reason: microscope::MemoryReadUnavailableReason::Inaccessible,
     };
-
     assert_eq!(prefix.completion, inaccessible);
     let none = scenario
         .operation(
@@ -609,15 +476,10 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
             scenario.handle().read_memory(end, 8),
         )
         .await;
-
     assert!(none.bytes.is_empty(), "{none:?}");
     assert_eq!(none.completion, inaccessible);
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -625,19 +487,12 @@ async fn dereference_reads_are_all_or_unavailable_across_an_unmapped_boundary() 
 async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
     let fixture = "variables-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_source_breakpoint("variables.c", 68).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to_line("variables.c", 68).await;
 
     let array = dereference_named(&scenario, "array_pointer", 1).await;
     let reference = available_children(&array.state).clone();
     assert_eq!(reference.total(), 2);
-    let pointer = scenario
-        .operation("pointer", scenario.handle().variable("pointer"))
-        .await;
-
+    let pointer = var(&scenario, "pointer").await;
     let VariableState::Available {
         dereference: microscope::DereferenceState::Available(target),
         ..
@@ -649,7 +504,6 @@ async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
     let first = scenario
         .operation("dereference", scenario.handle().dereference(target.clone()))
         .await;
-
     assert_eq!(
         scenario
             .operation(
@@ -661,16 +515,13 @@ async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
     );
 
     let tail = child_page(&scenario, &array.state, 1, 1).await;
-    assert_eq!(tail.offset, 1);
-    assert_eq!(tail.total, 2);
-    assert_eq!(tail.children.len(), 1);
+    assert_eq!((tail.offset, tail.total, tail.children.len()), (1, 2, 1));
     assert_signed(&tail.children[0].state, 22, fixture);
     assert!(matches!(
         &tail.children[0].relationship,
         ValueChildRelationship::ArrayElement { index: 1, indices }
             if indices.as_ref() == [1]
     ));
-
     assert_eq!(
         child_page(&scenario, &array.state, 1, 1).await,
         tail,
@@ -698,7 +549,6 @@ async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
         scenario.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
-
     assert!(matches!(
         scenario
             .handle()
@@ -712,7 +562,6 @@ async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
             .await,
         Err(Error::StaleStop)
     ));
-
     assert!(matches!(
         scenario.handle().dereference(target).await,
         Err(Error::StaleStop)
@@ -727,21 +576,11 @@ async fn value_child_pages_are_arbitrary_repeatable_bounded_and_stop_scoped() {
 #[tokio::test]
 async fn stop_scoped_capabilities_reject_running_state_before_becoming_stale() {
     let mut scenario = Scenario::launch("spin");
-    scenario.add_breakpoint("main").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("main").await;
 
-    let array = scenario
-        .operation("spin array", scenario.handle().variable("spin_values"))
-        .await;
-
+    let array = var(&scenario, "spin_values").await;
     let children = available_children(&array.state).clone();
-    let pointer = scenario
-        .operation("spin pointer", scenario.handle().variable("spin_pointer"))
-        .await;
-
+    let pointer = var(&scenario, "spin_pointer").await;
     let VariableState::Available {
         dereference: microscope::DereferenceState::Available(target),
         ..
@@ -749,7 +588,6 @@ async fn stop_scoped_capabilities_reject_running_state_before_becoming_stale() {
     else {
         panic!("spin pointer was not dereferenceable: {pointer:?}");
     };
-
     let page = microscope::ValueChildQuery {
         offset: 0,
         limit: 1,
@@ -764,7 +602,6 @@ async fn stop_scoped_capabilities_reject_running_state_before_becoming_stale() {
             .await,
         Err(Error::NotStopped)
     ));
-
     assert!(matches!(
         scenario.handle().dereference(target.clone()).await,
         Err(Error::NotStopped)
@@ -776,7 +613,6 @@ async fn stop_scoped_capabilities_reject_running_state_before_becoming_stale() {
         scenario.handle().value_children(children, page).await,
         Err(Error::StaleStop)
     ));
-
     assert!(matches!(
         scenario.handle().dereference(target).await,
         Err(Error::StaleStop)
@@ -789,114 +625,42 @@ async fn stop_scoped_capabilities_reject_running_state_before_becoming_stale() {
 async fn optimized_implicit_pointer_chains_reconstruct_the_referent_without_an_address() {
     let fixture = "variables-gcc-o2";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_source_breakpoint("variables.c", 80).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let pointer_pointer = scenario
-        .operation(
-            "inspect implicit pointer",
-            scenario.handle().variable("pointer_pointer"),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            pointer_pointer.state,
-            VariableState::Available {
-                source: microscope::VariableValueSource::ImplicitPointer,
-                raw: None,
-                dereference: microscope::DereferenceState::Available(_),
-                ..
-            }
-        ) && matches!(
-            available_value(&pointer_pointer.state),
-            microscope::VariableValue::ImplicitPointer
-        ),
-        "{pointer_pointer:?}"
+    scenario.run_to_line("variables.c", 80).await;
+    assert_implicit_pointer(&var(&scenario, "pointer_pointer").await);
+    assert_signed(
+        &dereference_named(&scenario, "pointer_pointer", 2)
+            .await
+            .state,
+        42,
+        fixture,
     );
-
-    let pointee = dereference_named(&scenario, "pointer_pointer", 2).await;
-    assert_signed(&pointee.state, 42, fixture);
-    let atomic_pointee = scenario
-        .operation(
-            "inspect through implicit pointer chain atomically",
-            scenario
-                .handle()
-                .inspect(&parsed_value_expression("**pointer_pointer")),
-        )
-        .await;
-
-    assert_signed(&atomic_pointee.state, 42, fixture);
+    assert_signed(
+        &inspect_expr(&scenario, "**pointer_pointer").await.state,
+        42,
+        fixture,
+    );
     scenario.shutdown().await;
 
-    let mut offset = Scenario::new(
-        "nonzero implicit pointer offset",
-        Scenario::fixture(fixture),
+    let mut offset = Scenario::launch(fixture);
+    offset.run_to_line("variables.c", 87).await;
+    assert_implicit_pointer(&var(&offset, "byte_pointer").await);
+    assert_unsigned(
+        &dereference_named(&offset, "byte_pointer", 1).await.state,
+        42,
+        fixture,
     );
-
-    offset.add_source_breakpoint("variables.c", 87).await;
-    assert!(matches!(
-        offset.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let byte_pointer = offset
-        .operation(
-            "inspect offset implicit pointer",
-            offset.handle().variable("byte_pointer"),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            byte_pointer.state,
-            VariableState::Available {
-                source: microscope::VariableValueSource::ImplicitPointer,
-                raw: None,
-                dereference: microscope::DereferenceState::Available(_),
-                ..
-            }
-        ) && matches!(
-            available_value(&byte_pointer.state),
-            microscope::VariableValue::ImplicitPointer
-        ),
-        "{byte_pointer:?}"
+    assert_unsigned(
+        &inspect_expr(&offset, "*byte_pointer").await.state,
+        42,
+        fixture,
     );
-
-    let byte = dereference_named(&offset, "byte_pointer", 1).await;
-    assert_eq!(
-        available_value(&byte.state),
-        &microscope::VariableValue::Scalar(ScalarValue::Unsigned(42)),
-        "{byte:?}"
-    );
-
-    let atomic_byte = offset
-        .operation(
-            "inspect through offset implicit pointer atomically",
-            offset
-                .handle()
-                .inspect(&parsed_value_expression("*byte_pointer")),
-        )
-        .await;
-
-    assert!(
-        matches!(
-            available_value(&atomic_byte.state),
-            microscope::VariableValue::Scalar(ScalarValue::Unsigned(42))
-        ),
-        "{atomic_byte:?}"
-    );
-
     offset.shutdown().await;
 }
 
 #[tokio::test]
 async fn go_slices_decode_subranges_empty_and_nil_descriptors() {
     let fixture = "variables-go-o0";
-    let mut scenario = Scenario::new("Go slice descriptors", Scenario::fixture(fixture));
+    let mut scenario = Scenario::launch(fixture);
     scenario.add_source_breakpoint("main.go", 88).await;
     run_go_to_breakpoint(&mut scenario, fixture).await;
 
@@ -905,18 +669,11 @@ async fn go_slices_decode_subranges_empty_and_nil_descriptors() {
         ("empty", Some(4), &[][..]),
         ("nilSlice", Some(0), &[][..]),
     ] {
-        let variable = scenario
-            .operation(
-                "inspect Go slice descriptor",
-                scenario.handle().variable(name),
-            )
-            .await;
-
+        let variable = var(&scenario, name).await;
         assert_slice_values(&scenario, &variable, capacity, expected, fixture).await;
     }
 
     let mut reason = scenario.resume_to_stop().await;
-
     for _ in 0..32 {
         match reason {
             StopReason::Exited(ExitStatus::Code(0)) => break,
@@ -927,7 +684,6 @@ async fn go_slices_decode_subranges_empty_and_nil_descriptors() {
             _ => panic!("{fixture} stopped unexpectedly while exiting: {reason:?}"),
         }
     }
-
     assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
@@ -936,21 +692,9 @@ async fn go_slices_decode_subranges_empty_and_nil_descriptors() {
 async fn readable_invalid_boolean_bytes_are_not_reported_as_unavailable_or_malformed() {
     let fixture = "variables-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspect_invalid_boolean").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("inspect_invalid_boolean").await;
 
-    let value = scenario
-        .operation(
-            "inspect invalid boolean representation",
-            scenario
-                .handle()
-                .inspect(&parsed_value_expression("*invalid")),
-        )
-        .await;
-
+    let value = inspect_expr(&scenario, "*invalid").await;
     assert!(
         matches!(
             value.state,
@@ -963,11 +707,7 @@ async fn readable_invalid_boolean_bytes_are_not_reported_as_unavailable_or_malfo
         "{fixture}: {value:?}"
     );
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -1001,30 +741,17 @@ async fn assert_strings(
 ) {
     let mut scenario = Scenario::launch(fixture);
     if let Some(function) = function {
-        scenario.add_breakpoint(function).await;
+        scenario.run_to(function).await;
     } else {
         let line = source_line(&format!("tests/fixtures/{source}"), "strings stop here");
         let file = source.rsplit('/').next().expect("a file name");
-        scenario.add_source_breakpoint(file, line).await;
+        scenario.run_to_line(file, line).await;
     }
 
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let variables = scenario
-        .operation("variables", scenario.handle().variables())
-        .await;
-
+    let variables = scenario.vars().await;
     for (name, expected) in expected {
-        assert_eq!(
-            &text_of(&variables.variables, name),
-            expected,
-            "{fixture} {name}"
-        );
+        assert_eq!(&text_of(&variables, name), expected, "{fixture} {name}");
     }
-
     scenario.shutdown().await;
 }
 
@@ -1126,22 +853,14 @@ async fn cpp_rust_and_go_strings_read_their_recorded_length() {
 #[tokio::test]
 async fn text_running_into_an_unmapped_page_stops_at_the_page() {
     let mut scenario = Scenario::launch("strings-c-gcc-o0");
-    scenario.add_breakpoint("strings_target").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("strings_target").await;
 
-    let variables = scenario
-        .operation("variables", scenario.handle().variables())
-        .await;
-
-    let edge = text_of(&variables.variables, "edge").expect("text");
+    let variables = scenario.vars().await;
+    let edge = text_of(&variables, "edge").expect("text");
     assert_eq!(&*edge.bytes, b"eeeee");
     let microscope::TextCompletion::Unreadable { address } = edge.completion else {
         panic!("the text continues into an unmapped page: {edge:?}");
     };
-
     assert_eq!(address.get() % 4096, 0);
     scenario.shutdown().await;
 }
@@ -1155,20 +874,15 @@ async fn a_variable_whose_location_wraps_the_address_space_is_unavailable() {
             ..LaunchOptions::default()
         })
         .await;
-
     assert_eq!(entry, StopReason::Entry);
 
     for _ in 0..2 {
         scenario.step_to_stop(StepKind::Instruction).await;
     }
 
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-
+    let loc = location(&scenario).await;
     assert_eq!(
-        location
-            .image
+        loc.image
             .symbol
             .as_ref()
             .map(|symbol| (symbol.name.as_ref(), symbol.offset)),
@@ -1176,20 +890,14 @@ async fn a_variable_whose_location_wraps_the_address_space_is_unavailable() {
         "expected to land on main+0 before the prologue"
     );
 
-    let variables = scenario
-        .operation("variables", scenario.handle().variables())
-        .await;
-
+    let variables = scenario.vars().await;
     let seed = variables
-        .variables
         .iter()
         .find(|variable| variable.name.as_ref() == "seed")
         .expect("main's local variable");
-
     assert!(
         matches!(seed.state, microscope::VariableState::Unavailable(_)),
         "{seed:?}"
     );
-
     scenario.shutdown().await;
 }

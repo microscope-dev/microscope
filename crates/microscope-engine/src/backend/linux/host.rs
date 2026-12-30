@@ -1,11 +1,11 @@
-//! Linux-specific host queries (`/proc`, `openat2`, `eventfd`, `CLOCK_BOOTTIME`,
+//! Linux-specific host queries (`/proc`, `openat2`, `CLOCK_BOOTTIME`,
 //! `TCP_QUICKACK`) matching the symmetric `backend` host contract.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,14 +158,11 @@ pub fn process_exe_link(process: i32) -> io::Result<(PathBuf, PathBuf)> {
 
 #[must_use]
 pub fn live_process_threads(pid: u32) -> Vec<crate::ThreadId> {
-    let mut threads: Vec<crate::ThreadId> = fs::read_dir(format!("/proc/{pid}/task"))
+    super::proc_status::read_process_threads(pid)
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .map(crate::ThreadId::new)
-        .collect();
-    threads.sort_unstable();
-    threads
+        .map(|tid| crate::ThreadId::new(u64::from(tid)))
+        .collect()
 }
 
 pub fn pid_namespace_id(pid: u32) -> std::result::Result<(u64, u64), String> {
@@ -212,14 +209,10 @@ pub fn hardware_cycles_error_detail(error: &io::Error) -> String {
 
 #[must_use]
 pub fn process_began_by(pid: u32, time: i64) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let ticks = stat
-        .rfind(')')
-        .and_then(|end| stat.get(end + 1..))
-        .and_then(|rest| rest.split_whitespace().nth(19))
-        .and_then(|ticks| ticks.parse::<i128>().ok());
+    let ticks = i32::try_from(pid)
+        .ok()
+        .and_then(super::proc_status::process_start_time)
+        .map(i128::from);
     let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
         .ok()
         .flatten()
@@ -496,39 +489,9 @@ fn parse_proc_ipv6(hex: &str) -> Option<std::net::Ipv6Addr> {
     Some(std::net::Ipv6Addr::from(octets))
 }
 
-pub struct WakeSignal(OwnedFd);
-
-impl WakeSignal {
-    pub fn new() -> io::Result<Self> {
-        use rustix::event::EventfdFlags;
-        Ok(Self(rustix::event::eventfd(
-            0,
-            EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK,
-        )?))
-    }
-
-    pub fn signal(&self) {
-        let _ = rustix::io::write(&self.0, &1_u64.to_ne_bytes());
-    }
-
-    pub fn drain(&self) {
-        let mut count = [0; 8];
-        let _ = rustix::io::read(&self.0, &mut count);
-    }
-}
-
-pub fn set_tcp_quickack(stream: &std::net::TcpStream) -> io::Result<()> {
-    rustix::net::sockopt::set_tcp_quickack(stream, true)?;
+pub fn set_tcp_quickack(fd: BorrowedFd<'_>) -> io::Result<()> {
+    rustix::net::sockopt::set_tcp_quickack(fd, true)?;
     Ok(())
-}
-
-pub fn poll_socket_and_wake(
-    socket: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    wake: &WakeSignal,
-) -> io::Result<(bool, bool)> {
-    super::super::unix::poll_two(socket, readable, writable, wake.0.as_fd())
 }
 
 #[must_use]
@@ -722,15 +685,6 @@ pub fn bind_unlistening_tcp_socket() -> io::Result<(OwnedFd, SocketAddr)> {
         .try_into()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-IPv4"))?;
     Ok((socket, address))
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn has_thread_named(name: &str) -> bool {
-    fs::read_dir("/proc/self/task")
-        .expect("tasks")
-        .filter_map(|task| fs::read_to_string(task.ok()?.path().join("comm")).ok())
-        .any(|comm| comm.trim() == name)
 }
 
 #[cfg(test)]

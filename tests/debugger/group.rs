@@ -296,12 +296,12 @@ async fn the_roots_signal_policy_is_every_members() {
 async fn a_program_that_starts_the_named_one_runs_past_its_own_signals() {
     for (follow, first) in [
         (named("exec-target"), "SIG35"),
-        (named("signal-policy"), "SIGUSR1"),
+        (named("c-signals"), "SIGUSR1"),
         (FollowPolicy::default(), "SIGUSR1"),
     ] {
         let context = format!("{follow:?}");
-        let mut group = Group::new("signal-policy", follow);
-        group.launch(&[]).await;
+        let mut group = Group::new("c-signals", follow);
+        group.launch(&["policy"]).await;
 
         let (_, reason) = group.stop().await;
         assert!(
@@ -466,7 +466,8 @@ async fn shutdown_ends_every_process_the_group_launched() {
 
 #[tokio::test]
 async fn an_attached_groups_fork_children_join_and_are_released_with_it() {
-    let mut parent = support::ExternalProcess::spawn(&Scenario::fixture("attach-fork"));
+    let mut parent =
+        support::ExternalProcess::spawn_args(&Scenario::fixture("c-lifecycle"), &["attach-fork"]);
     let group = ProcessGroup::attach(
         parent.process_id(),
         None,
@@ -481,7 +482,7 @@ async fn an_attached_groups_fork_children_join_and_are_released_with_it() {
         events,
         seen: Vec::new(),
     };
-    group.break_at("child_work").await;
+    group.break_at("attach_fork_child_work").await;
     group.inner.continue_all().await.expect("continue the root");
     parent.release();
 
@@ -507,7 +508,7 @@ async fn the_group_misses_no_member_event_however_far_it_falls_behind() {
     use microscope::DebuggerEvent;
     use tokio::sync::broadcast::error::TryRecvError;
 
-    let mut group = Group::new("thread-burst", FollowPolicy::default());
+    let mut group = Group::new("c-threads", FollowPolicy::default());
     group.break_at("burst_done").await;
     let mut probe = group.inner.root().subscribe();
 
@@ -517,7 +518,10 @@ async fn the_group_misses_no_member_event_however_far_it_falls_behind() {
             .enable_all()
             .build()
             .expect("a runtime")
-            .block_on(root.launch())
+            .block_on(root.launch_with(LaunchOptions {
+                arguments: vec!["burst".into()],
+                ..LaunchOptions::default()
+            }))
             .expect("launch the root")
     });
     let deadline = std::time::Instant::now() + DEADLINE;

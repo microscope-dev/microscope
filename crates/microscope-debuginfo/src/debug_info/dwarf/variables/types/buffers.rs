@@ -1,5 +1,6 @@
 //! Pooled `gimli::DebuggingInformationEntry` buffers and direct-child DIE cursor.
 
+use super::super::lock_unpoisoned;
 use super::attrs::malformed;
 use super::{Arc, Reader};
 
@@ -10,18 +11,13 @@ pub(in crate::debug_info::dwarf::variables) struct DieBuffers<'data>(
 
 impl<'data> DieBuffers<'data> {
     pub(super) fn take(&self) -> gimli::DebuggingInformationEntry<Reader<'data>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_unpoisoned(&self.0)
             .pop()
             .unwrap_or_else(gimli::DebuggingInformationEntry::null)
     }
 
     pub(super) fn give_back(&self, entry: gimli::DebuggingInformationEntry<Reader<'data>>) {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(entry);
+        lock_unpoisoned(&self.0).push(entry);
     }
 
     pub(super) fn read(

@@ -1,11 +1,7 @@
 use std::sync::Arc;
 
-use zerocopy::little_endian::{U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 use super::strings::{StrId, Strings, StringsBuilder};
-use super::variables::CodeRange;
-use super::{Builder, Image, NONE, Record, Span, TableKind};
+use super::{Builder, Image, TableKind};
 use microscope_core::{AddressRange, CodeInstanceId, ImageAddress, ResumePoint, ResumePoints};
 
 pub type Decoded = (CodeInstanceId, Result<ResumePoints, Arc<str>>);
@@ -19,72 +15,57 @@ pub struct Resumes {
     pub held: Vec<Held>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ResumeRecord {
-    pub instance: U32,
-    pub dispatch: Span<CodeRange>,
-    pub points: Span<ResumePointRecord>,
-
-    pub malformed: U32,
+#[derive(Debug, Clone, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct ResumesBlob {
+    pub records: Vec<ResumeEntry>,
+    pub held: Vec<HeldEntry>,
 }
 
-impl Record for ResumeRecord {
-    const KIND: TableKind = TableKind::Resumes;
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct ResumeEntry {
+    pub instance: u32,
+    pub body: ResumeBody,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ResumePointRecord {
-    pub state: U64,
-    pub address: U64,
-    pub resumption: Span<CodeRange>,
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) enum ResumeBody {
+    Valid {
+        dispatch: Vec<(u64, u64)>,
+        points: Vec<ResumePointEntry>,
+    },
+    Malformed(u32),
 }
 
-impl Record for ResumePointRecord {
-    const KIND: TableKind = TableKind::ResumePoints;
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct ResumePointEntry {
+    pub state: u64,
+    pub address: u64,
+    pub resumption: Vec<(u64, u64)>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct HeldRecord {
-    pub offset: U64,
-    pub state: U64,
-    pub ranges: Span<CodeRange>,
-}
-
-impl Record for HeldRecord {
-    const KIND: TableKind = TableKind::Held;
+#[derive(Debug, Clone, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct HeldEntry {
+    pub offset: u64,
+    pub state: u64,
+    pub ranges: Vec<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the resume points do not fit an image")]
 pub struct TooMany;
 
-fn number(count: usize) -> Result<u32, TooMany> {
-    u32::try_from(count)
-        .ok()
-        .filter(|count| *count < NONE)
-        .ok_or(TooMany)
+const fn to_range((start, end): (u64, u64)) -> AddressRange<ImageAddress> {
+    AddressRange {
+        start: ImageAddress::new(start),
+        end: ImageAddress::new(end),
+    }
 }
 
-fn pooled(
-    pool: &mut Vec<CodeRange>,
-    ranges: &[AddressRange<ImageAddress>],
-) -> Result<Span<CodeRange>, TooMany> {
-    let first = number(pool.len())?;
-    pool.extend(ranges.iter().map(|range| CodeRange {
-        start: range.start.get().into(),
-        end: range.end.get().into(),
-    }));
-    number(pool.len())?;
-    Ok(Span::new(first, number(ranges.len())?))
+fn encode_ranges(ranges: &[AddressRange<ImageAddress>]) -> Vec<(u64, u64)> {
+    ranges
+        .iter()
+        .map(|range| (range.start.get(), range.end.get()))
+        .collect()
 }
 
 pub fn add_to(
@@ -92,35 +73,33 @@ pub fn add_to(
     strings: &mut StringsBuilder,
     resumes: &Resumes,
 ) -> Result<(), TooMany> {
-    let mut ranges = Vec::new();
-    let mut points = Vec::new();
+    if resumes.points.is_empty() && resumes.held.is_empty() {
+        return Ok(());
+    }
+
     let mut sorted = resumes.points.iter().collect::<Vec<_>>();
     sorted.sort_by_key(|(instance, _)| *instance);
     let mut records = Vec::with_capacity(sorted.len());
     for (instance, decoded) in sorted {
-        let mut record = ResumeRecord {
-            instance: instance.get().into(),
-            dispatch: Span::EMPTY,
-            points: Span::EMPTY,
-            malformed: NONE.into(),
+        let body = match decoded {
+            Ok(decoded) => ResumeBody::Valid {
+                dispatch: encode_ranges(&decoded.dispatch),
+                points: decoded
+                    .points
+                    .iter()
+                    .map(|point| ResumePointEntry {
+                        state: point.state,
+                        address: point.address.get(),
+                        resumption: encode_ranges(&point.resumption),
+                    })
+                    .collect(),
+            },
+            Err(why) => ResumeBody::Malformed(strings.push(why).ok_or(TooMany)?.0),
         };
-
-        match decoded {
-            Ok(decoded) => {
-                record.dispatch = pooled(&mut ranges, &decoded.dispatch)?;
-                record.points = Span::new(number(points.len())?, number(decoded.points.len())?);
-                for point in decoded.points.iter() {
-                    points.push(ResumePointRecord {
-                        state: point.state.into(),
-                        address: point.address.get().into(),
-                        resumption: pooled(&mut ranges, &point.resumption)?,
-                    });
-                }
-            }
-            Err(why) => record.malformed = strings.push(why).ok_or(TooMany)?.0.into(),
-        }
-
-        records.push(record);
+        records.push(ResumeEntry {
+            instance: instance.get(),
+            body,
+        });
     }
 
     let mut held = resumes.held.iter().rev().collect::<Vec<_>>();
@@ -128,94 +107,81 @@ pub fn add_to(
     held.dedup_by_key(|(key, _)| *key);
     let held = held
         .into_iter()
-        .map(|((offset, state), code)| {
-            Ok(HeldRecord {
-                offset: (*offset).into(),
-                state: (*state).into(),
-                ranges: pooled(&mut ranges, code)?,
-            })
+        .map(|((offset, state), code)| HeldEntry {
+            offset: *offset,
+            state: *state,
+            ranges: encode_ranges(code),
         })
-        .collect::<Result<Vec<_>, TooMany>>()?;
+        .collect();
 
     builder
-        .owned_shared(TableKind::ResumeRanges, ranges)
-        .owned_table(records)
-        .owned_table(points)
-        .owned_table(held);
+        .rkyv(TableKind::Resumes, &ResumesBlob { records, held })
+        .map_err(|_| TooMany)?;
     Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ResumeView<'a> {
     strings: Strings<'a>,
-    ranges: &'a [CodeRange],
-    records: &'a [ResumeRecord],
-    points: &'a [ResumePointRecord],
-    held: &'a [HeldRecord],
+    data: &'a ResumesBlob,
 }
 
 impl<'a> ResumeView<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
+        let data = image
+            .caches()
+            .resumes
+            .get_or_init(|| image.decode_rkyv(TableKind::Resumes).unwrap_or_default());
         Self {
             strings: image.strings(),
-            ranges: image.shared(TableKind::ResumeRanges),
-            records: image.table(),
-            points: image.table(),
-            held: image.table(),
+            data,
         }
-    }
-
-    fn ranges(
-        self,
-        ranges: Span<CodeRange>,
-    ) -> impl ExactSizeIterator<Item = AddressRange<ImageAddress>> + 'a {
-        ranges.rows(self.ranges).iter().map(CodeRange::get)
     }
 
     #[must_use]
     pub fn resume_points(self, instance: CodeInstanceId) -> Option<Result<ResumePoints, Arc<str>>> {
         let found = self
+            .data
             .records
-            .binary_search_by_key(&instance.get(), |record| record.instance.get())
+            .binary_search_by_key(&instance.get(), |record| record.instance)
             .ok()?;
-        let record = self.records.get(found)?;
-        if record.malformed.get() != NONE {
-            return Some(Err(self.strings.get(StrId(record.malformed.get())).into()));
+        let record = self.data.records.get(found)?;
+        match &record.body {
+            ResumeBody::Malformed(why) => Some(Err(self.strings.get(StrId(*why)).into())),
+            ResumeBody::Valid { dispatch, points } => Some(Ok(ResumePoints {
+                dispatch: dispatch.iter().copied().map(to_range).collect(),
+                points: points
+                    .iter()
+                    .map(|point| ResumePoint {
+                        state: point.state,
+                        address: ImageAddress::new(point.address),
+                        resumption: point.resumption.iter().copied().map(to_range).collect(),
+                    })
+                    .collect(),
+            })),
         }
-
-        Some(Ok(ResumePoints {
-            dispatch: self.ranges(record.dispatch).collect(),
-            points: record
-                .points
-                .rows(self.points)
-                .iter()
-                .map(|point| ResumePoint {
-                    state: point.state.get(),
-                    address: ImageAddress::new(point.address.get()),
-                    resumption: self.ranges(point.resumption).collect(),
-                })
-                .collect(),
-        }))
     }
 
     pub fn resume_code(
         self,
     ) -> impl Iterator<Item = (AddressRange<ImageAddress>, CodeInstanceId)> + 'a {
-        self.records.iter().flat_map(move |record| {
-            let instance = CodeInstanceId::new(record.instance.get());
-            let points = if record.malformed.get() == NONE {
-                record.points.rows(self.points)
-            } else {
-                &[]
+        self.data.records.iter().flat_map(|record| {
+            let instance = CodeInstanceId::new(record.instance);
+            let (dispatch, points): (&[(u64, u64)], &[ResumePointEntry]) = match &record.body {
+                ResumeBody::Valid { dispatch, points } => (dispatch, points),
+                ResumeBody::Malformed(_) => (&[], &[]),
             };
 
-            self.ranges(record.dispatch)
+            dispatch
+                .iter()
+                .copied()
                 .chain(
                     points
                         .iter()
-                        .flat_map(move |point| self.ranges(point.resumption)),
+                        .flat_map(|point| point.resumption.iter().copied()),
                 )
+                .map(to_range)
                 .filter(|range| range.start < range.end)
                 .map(move |range| (range, instance))
         })
@@ -228,49 +194,38 @@ impl<'a> ResumeView<'a> {
         state: u64,
     ) -> Option<impl ExactSizeIterator<Item = AddressRange<ImageAddress>> + 'a> {
         let found = self
+            .data
             .held
-            .binary_search_by_key(&(offset, state), |held| {
-                (held.offset.get(), held.state.get())
-            })
+            .binary_search_by_key(&(offset, state), |held| (held.offset, held.state))
             .ok()?;
-        let held = self.held.get(found)?;
-        Some(self.ranges(held.ranges))
+        let held = self.data.held.get(found)?;
+        Some(held.ranges.iter().copied().map(to_range))
     }
 }
 
 pub(super) fn validate(image: &Image) -> Result<(), String> {
-    let view = ResumeView::new(image);
+    let Some(blob) = image.access_rkyv::<ResumesBlob>(TableKind::Resumes)? else {
+        return Ok(());
+    };
+    let strings = image.strings();
     let instances = image.table::<super::functions::InstanceRecord>().len();
-    let ranges = view.ranges.len();
-    if !view.records.iter().all(|record| {
-        (record.instance.get() as usize) < instances
-            && if record.malformed.get() == NONE {
-                record.dispatch.within(ranges) && record.points.within(view.points.len())
-            } else {
-                view.strings.contains(StrId(record.malformed.get()))
-                    && record.dispatch == Span::EMPTY
-                    && record.points == Span::EMPTY
+    if !blob.records.iter().all(|record| {
+        (record.instance.to_native() as usize) < instances
+            && match &record.body {
+                ArchivedResumeBody::Valid { .. } => true,
+                ArchivedResumeBody::Malformed(why) => strings.contains(StrId(why.to_native())),
             }
-    }) || !view
+    }) || !blob
         .records
-        .is_sorted_by(|earlier, later| earlier.instance.get() < later.instance.get())
+        .is_sorted_by(|earlier, later| earlier.instance.to_native() < later.instance.to_native())
     {
         return Err("a coroutine's resume points are malformed".into());
     }
 
-    if !view
-        .points
-        .iter()
-        .all(|point| point.resumption.within(ranges))
-    {
-        return Err("a resume point is malformed".into());
-    }
-
-    if !view.held.iter().all(|held| held.ranges.within(ranges))
-        || !view.held.is_sorted_by(|earlier, later| {
-            (earlier.offset.get(), earlier.state.get()) < (later.offset.get(), later.state.get())
-        })
-    {
+    if !blob.held.is_sorted_by(|earlier, later| {
+        (earlier.offset.to_native(), earlier.state.to_native())
+            < (later.offset.to_native(), later.state.to_native())
+    }) {
         return Err("a held range is malformed".into());
     }
 

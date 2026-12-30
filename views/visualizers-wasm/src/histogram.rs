@@ -1,19 +1,15 @@
 use microscope_visualizer::{
     Anchor, Context, Drawing, Input, Line, Marks, Rect, Result, Stroke, Text,
     stats::quantile,
-    text::{num, precise, short},
-    ticks::{Axis, label, nice},
-    value::{Total, Value, exact, numbers},
+    text::{num, short},
+    ticks::nice,
+    value::{Total, Value, numbers},
 };
 
-const HEIGHT: f64 = 260.0;
-const LEFT: f64 = 56.0;
-const TOP: f64 = 44.0;
-const MOST_BINS: f64 = 200.0;
+use crate::chart::{ChartFrame, brief, clamped_width, finite_bounds, log_count_ticks, say};
 
-fn say(v: f64) -> String {
-    exact(&Value::Null, 0, v)
-}
+const HEIGHT: f64 = 260.0;
+const MOST_BINS: f64 = 200.0;
 
 /// Where a sample falls, so the stop before can use the same bins.
 struct Binning {
@@ -65,8 +61,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         mut caption,
     } = data;
     let log = raw.flag("log");
-    let width = f64::from(ctx.width.clamp(320, 1600));
-    let (right, bottom) = (width - 16.0, HEIGHT - 26.0);
+    let frame = ChartFrame::new(clamped_width(ctx), HEIGHT, 56.0, 16.0, 44.0, 26.0);
 
     let most = counts
         .iter()
@@ -74,45 +69,33 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         .copied()
         .fold(1.0, f64::max);
     let y_axis = if log {
-        log_ticks(most)
+        log_count_ticks(most)
     } else {
         nice(0.0, most)
     };
     let to_y = |count: f64| match log {
-        true if count <= 0.0 => bottom,
-        true => bottom - count.log10() / y_axis.hi.log10() * (bottom - TOP),
-        false => bottom - count / y_axis.hi * (bottom - TOP),
+        true if count <= 0.0 => frame.bottom,
+        true => frame.bottom - count.log10() / y_axis.hi.log10() * (frame.bottom - frame.top),
+        false => frame.bottom - count / y_axis.hi * (frame.bottom - frame.top),
     };
     let (xlo, xhi) = (edges[0], edges[counts.len()]);
-    let to_x = |v: f64| LEFT + (v - xlo) / (xhi - xlo) * (right - LEFT);
+    let to_x = |v: f64| frame.left + (v - xlo) / (xhi - xlo) * (frame.right - frame.left);
 
     let mut marks = Marks::new();
-    for &tick in &y_axis.ticks {
-        let y = to_y(tick);
-        marks.add(Line::new([LEFT, y], [right, y]).stroke(if tick == 0.0 {
-            theme.ink3
-        } else {
-            theme.line
-        }));
-        marks.add(
-            Text::new([LEFT - 6.0, y], label(tick))
-                .anchor(Anchor::Right)
-                .size(11.0)
-                .fill(theme.ink3),
-        );
-    }
-    for tick in nice(xlo, xhi)
+    frame.draw_y_grid(&mut marks, theme, &y_axis.ticks, to_y);
+    let x_ticks: Vec<f64> = nice(xlo, xhi)
         .ticks
         .into_iter()
         .filter(|t| (xlo..=xhi).contains(t))
-    {
-        marks.add(
-            Text::new([to_x(tick), bottom + 16.0], label(tick))
-                .anchor(Anchor::BaselineCenter)
-                .size(11.0)
-                .fill(theme.ink3),
-        );
-    }
+        .collect();
+    frame.draw_x_ticks(
+        &mut marks,
+        theme,
+        &x_ticks,
+        to_x,
+        false,
+        frame.bottom + 16.0,
+    );
 
     let mut running = 0.0;
     for (k, &count) in counts.iter().enumerate() {
@@ -123,7 +106,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         let x = x0 + 0.5;
         let w = (x1 - x0 - 1.0).max(0.5);
         let y = to_y(count);
-        let h = (bottom - y).max(0.0);
+        let h = (frame.bottom - y).max(0.0);
         marks.add(
             Rect::new(x..x + w, y..y + h)
                 .fill(theme.series(0))
@@ -137,13 +120,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         );
     }
     if let Some(before) = &before {
-        let mut outline = vec![[LEFT, bottom]];
+        let mut outline = vec![[frame.left, frame.bottom]];
         for (k, &count) in before.iter().enumerate() {
             let y = to_y(count);
             outline.push([to_x(edges[k]), y]);
             outline.push([to_x(edges[k + 1]), y]);
         }
-        outline.push([right, bottom]);
+        outline.push([frame.right, frame.bottom]);
         marks.add(
             Line::through(outline)
                 .stroke(Stroke::new(theme.ink).width(1.0))
@@ -157,16 +140,19 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         let x = to_x(at);
         row = if x - last_x < 64.0 { row + 1.0 } else { 0.0 };
         last_x = x;
-        let end = x > right - 60.0;
+        let end = x > frame.right - 60.0;
         let tip = format!("{name} {}", say(at));
         marks.add(
-            Line::new([x, TOP - 6.0], [x, bottom])
+            Line::new([x, frame.top - 6.0], [x, frame.bottom])
                 .stroke(Stroke::new(theme.ink).width(1.0).dashes(&[3.0, 2.0]))
                 .tooltip(tip.clone()),
         );
         marks.add(
             Text::new(
-                [if end { x - 3.0 } else { x + 3.0 }, TOP - 8.0 - row * 12.0],
+                [
+                    if end { x - 3.0 } else { x + 3.0 },
+                    frame.top - 8.0 - row * 12.0,
+                ],
                 format!("{name} {}", short(at)),
             )
             .anchor(if end {
@@ -197,12 +183,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     if log {
         caption.push("log counts".to_owned());
     }
-    Ok(Drawing {
-        width: width as u32,
-        height: HEIGHT as u32,
-        caption: Some(caption.join(", ")),
-        marks,
-    })
+    Ok(frame.finish(marks, caption))
 }
 
 /// The program's own bins.
@@ -254,12 +235,7 @@ fn sampled(input: &Value<'_>, previous: Option<&Value<'_>>) -> Result<Data> {
     let mut work: Vec<f64> = raw.iter().copied().filter(|v| v.is_finite()).collect();
     let n = work.len();
     let total: f64 = work.iter().sum();
-    let (lo, hi) = work
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-            (if v < lo { v } else { lo }, if v > hi { v } else { hi })
-        });
-    let (mut lo, mut hi) = if n == 0 { (0.0, 1.0) } else { (lo, hi) };
+    let (mut lo, mut hi) = finite_bounds(work.iter().copied()).unwrap_or((0.0, 1.0));
 
     let (bins, how) = if let Some(asked) = input.get("bins") {
         let asked = asked
@@ -363,32 +339,4 @@ fn binned_quantile(counts: &[f64], edges: &[f64], p: f64, n: f64) -> f64 {
         running += count;
     }
     edges[counts.len()]
-}
-
-/// Exact text, cut to six digits once it runs long.
-pub fn brief(v: f64) -> String {
-    shorten(say(v))
-}
-
-pub fn shorten(text: String) -> String {
-    let long = text.contains('e')
-        || text
-            .split_once('.')
-            .is_some_and(|(_, part)| part.len() >= 7);
-    match text.parse::<f64>() {
-        Ok(v) if long && v.is_finite() => num(precise(v, 6)),
-        _ => text,
-    }
-}
-
-fn log_ticks(most: f64) -> Axis {
-    let mut ticks = vec![1.0];
-    while ticks[ticks.len() - 1] < most {
-        ticks.push(ticks[ticks.len() - 1] * 10.0);
-    }
-    Axis {
-        lo: 1.0,
-        hi: ticks[ticks.len() - 1].max(10.0),
-        ticks,
-    }
 }

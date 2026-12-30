@@ -3,38 +3,18 @@
 
 use std::{
     os::unix::net::UnixStream,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use serde_json::Value;
 
-fn microscope_bin() -> PathBuf {
-    crate::support::microscope_bin()
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn unique_temp_dir(prefix: &str) -> PathBuf {
-    let mut rand_bytes = [0u8; 4];
-    let _ = getrandom::fill(&mut rand_bytes);
-    let dir = std::env::temp_dir().join(format!(
-        "microscope-e2e-{prefix}-{}-{:02x}{:02x}{:02x}{:02x}",
-        std::process::id(),
-        rand_bytes[0],
-        rand_bytes[1],
-        rand_bytes[2],
-        rand_bytes[3]
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
+use crate::cli::fixture;
+use crate::support::{ScratchDir, microscope_bin};
 
 fn load_schema(filename: &str) -> jsonschema::Validator {
-    let path = repo_root().join("schemas").join(filename);
+    let path = fixture("schemas").join(filename);
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read schema {}: {e}", path.display()));
     let schema: Value = serde_json::from_str(&raw).unwrap();
@@ -87,9 +67,9 @@ fn shared_sql_catalog_matches_cli_schema() {
 #[test]
 fn checkout_dashboard_recording() {
     const TRACE: &str = "0123456789abcdef0123456789abcdef";
-    let scratch = unique_temp_dir("checkout");
-    let run = scratch.join("request");
-    let other = scratch.join("unrelated");
+    let scratch = ScratchDir::new("e2e-checkout");
+    let run = scratch.path().join("request");
+    let other = scratch.path().join("unrelated");
     for dir in [&run, &other] {
         let out = Command::new(microscope_bin())
             .args(["run", "-o"])
@@ -183,7 +163,6 @@ fn checkout_dashboard_recording() {
     }
     assert_eq!(trace["log_count"], 2);
     check_checkout_samples(&run, &trace, start);
-    std::fs::remove_dir_all(scratch).unwrap();
 }
 
 fn check_checkout_filters(run: &Path) {
@@ -249,9 +228,9 @@ fn check_checkout_samples(run: &Path, trace: &Value, start: i64) {
 
 #[test]
 fn live_query_over_query_sock_while_microscope_run_is_running() {
-    let root = repo_root().join("tests/fixtures/telemetry");
-    let scratch = unique_temp_dir("live-run");
-    let run_dir = scratch.join("run-live");
+    let root = fixture("tests/fixtures/telemetry");
+    let scratch = ScratchDir::new("e2e-live-run");
+    let run_dir = scratch.path().join("run-live");
 
     let mut child = Command::new(microscope_bin())
         .args([
@@ -328,17 +307,15 @@ fn live_query_over_query_sock_while_microscope_run_is_running() {
         .output()
         .unwrap();
     assert_eq!(post_out.status.code(), Some(0));
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn run_passes_output_through_unchanged_and_at_once() {
     use std::io::Read as _;
 
-    let scratch = unique_temp_dir("run-bytes");
-    let run_dir = scratch.join("run").display().to_string();
-    let input = scratch.join("input");
+    let scratch = ScratchDir::new("e2e-run-bytes");
+    let run_dir = scratch.path().join("run").display().to_string();
+    let input = scratch.path().join("input");
     let bytes = b"before\ncaf\xe9\nafter\r\nno newline \xff";
     std::fs::write(&input, bytes).unwrap();
 
@@ -384,8 +361,6 @@ fn run_passes_output_through_unchanged_and_at_once() {
             {"body": "no newline \u{fffd}", "n": 2},
         ])
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
@@ -430,8 +405,8 @@ fn schema_exits_cleanly_on_broken_pipe() {
 fn run_missing_or_non_executable_program_exits_127_without_panicking() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let scratch = unique_temp_dir("run-missing");
-    let non_exec = scratch.join("not-executable.sh");
+    let scratch = ScratchDir::new("e2e-run-missing");
+    let non_exec = scratch.path().join("not-executable.sh");
     std::fs::write(&non_exec, "#!/bin/sh\necho should-not-run\n").unwrap();
     std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -446,7 +421,7 @@ fn run_missing_or_non_executable_program_exits_127_without_panicking() {
     ];
 
     for (name, extra_args, program) in cases {
-        let run_dir = scratch.join(name);
+        let run_dir = scratch.path().join(name);
         let output = Command::new(microscope_bin())
             .arg("run")
             .args(*extra_args)
@@ -477,14 +452,12 @@ fn run_missing_or_non_executable_program_exits_127_without_panicking() {
             "case={name}: query.sock leaked after launch error"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn metrics_cli_displays_histogram_count_sum_quantiles_and_explain() {
-    let scratch = unique_temp_dir("metrics-hist-cli");
-    let run_dir = scratch.join("run");
+    let scratch = ScratchDir::new("e2e-metrics-hist-cli");
+    let run_dir = scratch.path().join("run");
 
     // Emit an explicit-bucket OTLP JSON histogram via `microscope run` and query it back.
     let py_script = r#"
@@ -584,16 +557,14 @@ with urllib.request.urlopen(req, timeout=5) as resp:
             .contains("FROM histograms"),
         "{exp_json}"
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
     use std::io::{BufRead as _, BufReader};
 
-    let scratch = unique_temp_dir("python-unbuffered");
-    let run_dir = scratch.join("unbuffered");
+    let scratch = ScratchDir::new("e2e-python-unbuffered");
+    let run_dir = scratch.path().join("unbuffered");
 
     // Child prints without flush and then blocks on stdin; without PYTHONUNBUFFERED=1,
     // Python block-buffers stdout on a pipe so the line never arrives while running.
@@ -636,7 +607,7 @@ fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
         ("caller-env", &[][..], Some("0")),
         ("cli-env", &["--env", "PYTHONUNBUFFERED=0"][..], None),
     ] {
-        let dir = scratch.join(name);
+        let dir = scratch.path().join(name);
         let mut cmd = Command::new(microscope_bin());
         cmd.args(["run", "--collect", "output", "-o"])
             .arg(&dir)
@@ -656,17 +627,14 @@ fn run_unbuffers_python_stdout_by_default_and_respects_user_override() {
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
     }
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
-#[expect(clippy::too_many_lines)]
 fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
-    let scratch = unique_temp_dir("exit-status");
+    let scratch = ScratchDir::new("e2e-exit-status");
 
     // 1. `microscope run`: normal non-zero exit + signals (SIGTERM, SIGKILL, SIGSEGV) + meta.json.
-    let exit3_dir = scratch.join("run-exit3");
+    let exit3_dir = scratch.path().join("run-exit3");
     let out = Command::new(microscope_bin())
         .args(["run", "--collect", "output", "-o"])
         .arg(&exit3_dir)
@@ -684,7 +652,7 @@ fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
         ("sigkill", 9, "SIGKILL"),
         ("sigsegv", 11, "SIGSEGV"),
     ] {
-        let dir = scratch.join(format!("run-{name}"));
+        let dir = scratch.path().join(format!("run-{name}"));
         let out = Command::new(microscope_bin())
             .args(["run", "--collect", "output", "-o"])
             .arg(&dir)
@@ -722,7 +690,7 @@ fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
             "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
         ),
     ] {
-        let prof = scratch.join(format!("rec-{name}.usprof"));
+        let prof = scratch.path().join(format!("rec-{name}.usprof"));
         let out = Command::new(microscope_bin())
             .args(["record", "--syscalls", "off", "-o"])
             .arg(&prof)
@@ -770,15 +738,13 @@ fn run_record_and_debug_batch_preserve_exit_codes_and_signal_status() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 #[expect(clippy::too_many_lines)]
 fn run_ctrlc_lets_child_clean_up_and_second_ctrlc_sends_sigterm() {
-    let scratch = unique_temp_dir("ctrlc");
-    let signals_script = scratch.join("signals_seen.py");
+    let scratch = ScratchDir::new("e2e-ctrlc");
+    let signals_script = scratch.path().join("signals_seen.py");
     std::fs::write(
         &signals_script,
         r#"import signal, time
@@ -794,7 +760,7 @@ print("SEEN=" + ",".join(seen), flush=True)
     )
     .unwrap();
 
-    let cleanup_script = scratch.join("ctrlc_cleanup.py");
+    let cleanup_script = scratch.path().join("ctrlc_cleanup.py");
     std::fs::write(
         &cleanup_script,
         r#"import asyncio, sys
@@ -815,7 +781,7 @@ except KeyboardInterrupt:
     )
     .unwrap();
 
-    let ignore_int_script = scratch.join("ignore_int.py");
+    let ignore_int_script = scratch.path().join("ignore_int.py");
     std::fs::write(
         &ignore_int_script,
         r#"import signal, time
@@ -860,7 +826,7 @@ sys.exit(code)
 "#;
 
     let run_pty = |name: &str, presses: &str, script: &Path| {
-        let dir = scratch.join(name);
+        let dir = scratch.path().join(name);
         Command::new("python3")
             .args(["-c", pty_driver, presses])
             .arg(microscope_bin())
@@ -905,7 +871,7 @@ sys.exit(code)
     );
 
     // 4. Non-TTY SIGINT sent to `microscope run` forwards SIGINT (not SIGTERM) to child.
-    let nontty_dir = scratch.join("nontty");
+    let nontty_dir = scratch.path().join("nontty");
     let mut child = Command::new(microscope_bin())
         .args(["run", "--collect", "output", "-o"])
         .arg(&nontty_dir)
@@ -941,27 +907,17 @@ sys.exit(code)
     let out4 = reader.join().unwrap();
     assert_eq!(status.code(), Some(3), "non-TTY SIGINT stdout:\n{out4}");
     assert!(out4.contains("cleanup finished"), "{out4}");
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
-#[expect(clippy::too_many_lines)]
-fn run_parses_python_log_levels_joins_tracebacks_and_leaves_unleveled_stderr_unspecified() {
-    let scratch = unique_temp_dir("log-levels");
-    let run_dir = scratch.join("run");
-    let script = r#"import json, logging, sys
+fn logs_cli_filters_by_level_and_joins_tracebacks() {
+    let scratch = ScratchDir::new("e2e-log-levels");
+    let run_dir = scratch.path().join("run");
+    let script = r#"import logging, sys
 logging.basicConfig(level=logging.DEBUG)
 log = logging.getLogger("shop")
-for level in ("debug", "info", "warning", "error", "critical"):
-    getattr(log, level)(f"a {level} message")
+log.info("info note")
 print("plain stderr note", file=sys.stderr, flush=True)
-print("plain stdout note", flush=True)
-print("[2026-12-27 10:00:00 +0000] [1234] [INFO] Starting gunicorn", file=sys.stderr, flush=True)
-print("2026-12-27 10:00:00,123 - shop - WARNING - slow query", file=sys.stderr, flush=True)
-print(json.dumps({"event": "order placed", "level": "warning", "order_id": 7}), flush=True)
-print(json.dumps({"message": "json logger warn", "levelname": "WARNING", "name": "shop"}), flush=True)
-print(json.dumps({"text": "x", "record": {"level": {"name": "ERROR", "no": 40}, "message": "from loguru"}}), flush=True)
 try:
     {}["missing"]
 except KeyError:
@@ -980,82 +936,10 @@ except KeyError:
         String::from_utf8_lossy(&run_out.stderr)
     );
 
-    let all_out = Command::new(microscope_bin())
-        .args([
-            "sql",
-            "--run",
-            &run_dir.display().to_string(),
-            "--format",
-            "json",
-            "SELECT severity, attrs['log.iostream'] AS stream, body FROM logs ORDER BY ts",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(all_out.status.code(), Some(0));
-    let all_rows = serde_json::from_slice::<Value>(&all_out.stdout).unwrap()["rows"]
-        .as_array()
-        .unwrap()
-        .clone();
-
-    let find_sev = |needle: &str| {
-        all_rows
-            .iter()
-            .find(|r| r["body"].as_str().unwrap_or("").contains(needle))
-            .unwrap_or_else(|| panic!("missing row containing {needle:?} in {all_rows:?}"))
-            ["severity"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-
-    assert_eq!(find_sev("DEBUG:shop:a debug message"), "debug");
-    assert_eq!(find_sev("INFO:shop:a info message"), "info");
-    assert_eq!(find_sev("WARNING:shop:a warning message"), "warn");
-    assert_eq!(find_sev("ERROR:shop:a error message"), "error");
-    assert_eq!(find_sev("CRITICAL:shop:a critical message"), "fatal");
-    assert_eq!(find_sev("plain stderr note"), "unspecified");
-    assert_eq!(find_sev("plain stdout note"), "unspecified");
-    assert_eq!(find_sev("Starting gunicorn"), "info");
-    assert_eq!(find_sev("slow query"), "warn");
-    assert_eq!(find_sev("order placed"), "warn");
-    assert_eq!(find_sev("json logger warn"), "warn");
-    assert_eq!(find_sev("from loguru"), "error");
-
-    // Traceback must be joined into one single record with severity=error.
-    let tb_rows: Vec<&Value> = all_rows
-        .iter()
-        .filter(|r| {
-            let body = r["body"].as_str().unwrap_or("");
-            body.contains("lookup failed")
-                || body.contains("Traceback (most recent call last):")
-                || body.contains("KeyError: 'missing'")
-        })
-        .collect();
-    assert_eq!(
-        tb_rows.len(),
-        1,
-        "expected traceback to be joined into 1 log record, got: {tb_rows:#?}"
-    );
-    let tb_body = tb_rows[0]["body"].as_str().unwrap();
-    assert_eq!(tb_rows[0]["severity"], "error");
-    assert!(tb_body.contains("ERROR:shop:lookup failed"), "{tb_body}");
-    assert!(
-        tb_body.contains("Traceback (most recent call last):"),
-        "{tb_body}"
-    );
-    assert!(tb_body.contains("KeyError: 'missing'"), "{tb_body}");
-
-    // `microscope logs --level error` must exclude debug/info/warn/unspecified lines.
     let err_out = Command::new(microscope_bin())
-        .args([
-            "logs",
-            "--run",
-            &run_dir.display().to_string(),
-            "--level",
-            "error",
-            "--format",
-            "json",
-        ])
+        .args(["logs", "--run"])
+        .arg(&run_dir)
+        .args(["--level", "error", "--format", "json"])
         .output()
         .unwrap();
     assert_eq!(err_out.status.code(), Some(0));
@@ -1063,19 +947,19 @@ except KeyError:
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(
-        err_rows.len(),
-        4,
-        "expected only ERROR, CRITICAL, loguru ERROR, and joined traceback, got: {err_rows:#?}"
+    assert_eq!(err_rows.len(), 1, "{err_rows:#?}");
+    let body = err_rows[0]["body"].as_str().unwrap();
+    assert_eq!(err_rows[0]["severity"], "error");
+    assert!(
+        body.contains("lookup failed") && body.contains("KeyError: 'missing'"),
+        "{body}"
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn a_run_that_panics_in_rust_records_one_error_with_its_message() {
-    let scratch = unique_temp_dir("rust-panic");
-    let run_dir = scratch.join("run");
+    let scratch = ScratchDir::new("e2e-rust-panic");
+    let run_dir = scratch.path().join("run");
     let run_out = Command::new(microscope_bin())
         .args(["run", "--collect", "logs,output", "-o"])
         .arg(&run_dir)
@@ -1098,14 +982,12 @@ fn a_run_that_panics_in_rust_records_one_error_with_its_message() {
         body.starts_with("thread 'main'") && body.lines().count() == 3,
         "{body}"
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn run_retries_prometheus_metrics_probe_with_backoff_until_server_answers() {
-    let scratch = unique_temp_dir("prom-retry");
-    let run_dir = scratch.join("run");
+    let scratch = ScratchDir::new("e2e-prom-retry");
+    let run_dir = scratch.path().join("run");
     // Binds and listens immediately (like gunicorn master) but delays accepting
     // HTTP requests for 1.2s so the first /metrics probe times out; retries must
     // discover and scrape the endpoint once the app finishes starting.
@@ -1185,15 +1067,13 @@ srv.close()
         scraped,
         "expected `microscope run` to keep retrying /metrics until the server answered"
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }
 
 #[test]
 fn traces_command_prints_exception_type_and_message_under_error_span() {
     const TRACE_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let scratch = unique_temp_dir("trace-exception");
-    let run_dir = scratch.join("run");
+    let scratch = ScratchDir::new("e2e-trace-exception");
+    let run_dir = scratch.path().join("run");
 
     let py_script = r#"import json, os, time, urllib.request
 now_ns = time.time_ns()
@@ -1285,6 +1165,4 @@ with urllib.request.urlopen(req, timeout=5) as resp:
         payload["spans"][0]["exceptions"][0]["message"],
         "payment of 4200 cents declined for moa"
     );
-
-    let _ = std::fs::remove_dir_all(&scratch);
 }

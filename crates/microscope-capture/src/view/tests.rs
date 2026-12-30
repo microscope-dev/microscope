@@ -2,61 +2,48 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::capture::builder::{CaptureBuilder, LineInput};
+use crate::capture::fixture::CaptureFixture;
 use crate::capture::records::{FrameKind, NONE};
-use crate::model::{Pid, Tid};
 
 use super::{AnswerOptions, CaptureView};
 
 fn sample_view() -> CaptureView {
-    let mut builder = CaptureBuilder::new();
-    builder.setting("program", "/usr/bin/demo");
-    builder.setting("start", "1000");
-    builder.setting("end", "3000");
-    builder.setting(
-        "arguments 0",
-        r#"["/usr/bin/demo","--token","ghp_1234567890abcdef1234567890abcdef1234"]"#,
-    );
-    builder.setting(
-        "command 0",
-        "/usr/bin/demo --token ghp_1234567890abcdef1234567890abcdef1234",
-    );
-    builder.setting("weight", "nanoseconds");
+    let mut f = CaptureFixture::empty();
+    f.setting("program", "/usr/bin/demo")
+        .setting("start", "1000")
+        .setting("end", "3000")
+        .setting(
+            "arguments 0",
+            r#"["/usr/bin/demo","--token","ghp_1234567890abcdef1234567890abcdef1234"]"#,
+        )
+        .setting(
+            "command 0",
+            "/usr/bin/demo --token ghp_1234567890abcdef1234567890abcdef1234",
+        )
+        .setting("weight", "nanoseconds");
 
-    let module = builder.module("/usr/bin/demo", Some("aabbccdd"), [1; 16], 4096);
-    let main_frame = builder.frame(FrameKind::Native, module, 0x1000, 0);
-    let work_frame = builder.frame(FrameKind::Native, module, 0x1100, 0);
-    builder.symbolize(
-        main_frame,
-        NONE,
-        &[LineInput {
-            function: "main",
-            file: Some("/src/demo.rs"),
-            line: 10,
-            column: 1,
-            declared: Some(("/src/demo.rs", 1)),
-            role: 0,
-        }],
+    let module = f.module("/usr/bin/demo", Some("aabbccdd"), [1; 16], 4096);
+    let main_frame = f.frame_in(
+        module,
+        "main",
+        Some("/src/demo.rs"),
+        10,
+        Some(("/src/demo.rs", 1)),
     );
-    builder.symbolize(
-        work_frame,
-        NONE,
-        &[LineInput {
-            function: "do_work",
-            file: Some("/src/demo.rs"),
-            line: 42,
-            column: 1,
-            declared: Some(("/src/demo.rs", 35)),
-            role: 0,
-        }],
+    let work_frame = f.frame_in(
+        module,
+        "do_work",
+        Some("/src/demo.rs"),
+        42,
+        Some(("/src/demo.rs", 35)),
     );
-    let stack = builder.stack(&[work_frame, main_frame]);
-    let thread = builder.thread(Pid::new(100), Tid::new(100), 1000);
-    builder.sample(thread, 1500, 20_000, stack, NONE);
-    builder.sample(thread, 2500, 30_000, stack, NONE);
+    let stack = f.stack(&[work_frame, main_frame]);
+    let thread = f.thread(100, 100, None, 1000);
+    f.sample(thread, 1500, 20_000, stack)
+        .sample(thread, 2500, 30_000, stack);
 
     CaptureView::new(
-        Arc::new(builder.finish()),
+        Arc::new(f.finish()),
         "capture:1".to_owned(),
         "demo.usprof".to_owned(),
         None,
@@ -131,18 +118,18 @@ fn capture_view_answers_core_profile_queries() {
 
 #[test]
 fn hosted_timeline_bounds_lanes_and_cells() {
-    let mut builder = CaptureBuilder::new();
-    builder.setting("start", "0");
-    builder.setting("end", "10000");
-    builder.setting("weight", "nanoseconds");
-    let frame = builder.frame(FrameKind::Native, NONE, 0x1000, 0);
-    let stack = builder.stack(&[frame]);
+    let mut f = CaptureFixture::empty();
+    f.setting("start", "0")
+        .setting("end", "10000")
+        .setting("weight", "nanoseconds");
+    let frame = f.builder_mut().frame(FrameKind::Native, NONE, 0x1000, 0);
+    let stack = f.stack(&[frame]);
     for i in 1..=300_u32 {
-        let t = builder.thread(Pid::new(1), Tid::new(i), 0);
-        builder.sample(t, i64::from(i), 100, stack, NONE);
+        let t = f.thread(1, i, None, 0);
+        f.sample(t, i64::from(i), 100, stack);
     }
     let view = CaptureView::new(
-        Arc::new(builder.finish()),
+        Arc::new(f.finish()),
         "capture:many".into(),
         "many.usprof".into(),
         None,
@@ -249,44 +236,19 @@ proptest::proptest! {
 
 #[test]
 fn hosted_timeline_focus_transform_excludes_filtered_lanes() {
-    let mut focus_builder = CaptureBuilder::new();
-    focus_builder.setting("start", "0");
-    focus_builder.setting("end", "1000");
-    focus_builder.setting("weight", "nanoseconds");
-    let f1 = focus_builder.frame(FrameKind::Native, NONE, 0x1000, 0);
-    focus_builder.symbolize(
-        f1,
-        NONE,
-        &[LineInput {
-            function: "alpha",
-            file: None,
-            line: 0,
-            column: 0,
-            declared: None,
-            role: 0,
-        }],
-    );
-    let f2 = focus_builder.frame(FrameKind::Native, NONE, 0x2000, 0);
-    focus_builder.symbolize(
-        f2,
-        NONE,
-        &[LineInput {
-            function: "beta",
-            file: None,
-            line: 0,
-            column: 0,
-            declared: None,
-            role: 0,
-        }],
-    );
-    let s1 = focus_builder.stack(&[f1]);
-    let s2 = focus_builder.stack(&[f2]);
-    let t1 = focus_builder.thread(Pid::new(1), Tid::new(1), 0);
-    let t2 = focus_builder.thread(Pid::new(1), Tid::new(2), 0);
-    focus_builder.sample(t1, 100, 10, s1, NONE);
-    focus_builder.sample(t2, 200, 10, s2, NONE);
+    let mut f = CaptureFixture::empty();
+    f.setting("start", "0")
+        .setting("end", "1000")
+        .setting("weight", "nanoseconds");
+    let f1 = f.frame_in(NONE, "alpha", None, 0, None);
+    let f2 = f.frame_in(NONE, "beta", None, 0, None);
+    let s1 = f.stack(&[f1]);
+    let s2 = f.stack(&[f2]);
+    let t1 = f.thread(1, 1, None, 0);
+    let t2 = f.thread(1, 2, None, 0);
+    f.sample(t1, 100, 10, s1).sample(t2, 200, 10, s2);
     let focus_view = CaptureView::new(
-        Arc::new(focus_builder.finish()),
+        Arc::new(f.finish()),
         "capture:focus".into(),
         "focus.usprof".into(),
         None,
@@ -312,10 +274,11 @@ fn hosted_timeline_focus_transform_excludes_filtered_lanes() {
 
 #[test]
 fn syscall_losses_includes_skipped_in_summary_and_syscall_summary() {
-    let mut builder = CaptureBuilder::new();
-    builder.count(crate::capture::AccountKind::SyscallsSkipped as u32, 7);
+    let mut f = CaptureFixture::empty();
+    f.builder_mut()
+        .count(crate::capture::AccountKind::SyscallsSkipped as u32, 7);
     let view = CaptureView::new(
-        Arc::new(builder.finish()),
+        Arc::new(f.finish()),
         "capture:skipped".into(),
         "skipped.usprof".into(),
         None,

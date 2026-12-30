@@ -326,7 +326,8 @@ async fn thread_local_symbols_have_no_runtime_address() {
 
 #[tokio::test]
 async fn instructions_outside_every_module_have_no_location() {
-    let mut scenario = Scenario::new("null call", Scenario::fixture("null-call"));
+    let mut scenario =
+        Scenario::new("null call", Scenario::fixture("c-stepping")).with_args(&["null-call"]);
     let stop = scenario.run_to_stop().await;
     assert!(
         matches!(&stop, StopReason::Exception(exception) if exception.code == 11),

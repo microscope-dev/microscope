@@ -8,10 +8,6 @@
 use std::mem::offset_of;
 use std::sync::OnceLock;
 
-use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::declarations::{NamedConstantRecord, VtableRecord};
-use super::extensions::ExtensionEntryRecord;
-use super::facts::{FactsRecord, ThreadLocalRecord};
 use super::format::{self, TableKind};
 use super::functions::{
     EntryRecord, FunctionRecord, GenericRecord, InstanceRecord, Member, RangeRecord, StartRecord,
@@ -21,24 +17,8 @@ use super::lines::{
     ControlBoundary, FileRecord, LineExtra, LineRange, LineRow, LineSequence, RowAddress,
     StatementKey,
 };
-use super::locations::{
-    BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
-    LocationEntryRecord, LocationListRecord, ProcedureRecord,
-};
-use super::packages::{PackageRecord, PackagedRecord};
-use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord};
-use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
-use super::types::{
-    ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
-    MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord,
-    VariantRecord,
-};
 use super::unwind::{FrameSaveRecord, UnwindRecord};
-use super::variables::{
-    CaptureRecord, CodeRange, ConstantRecord, DwarfProcedureRecord, FunctionStartRecord,
-    GlobalRecord, Keyed, ObjectRecord, ScopeRecord, VariableFunctionRecord,
-};
 
 pub(super) type Field = (&'static str, usize, usize);
 
@@ -117,82 +97,23 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     intervals(TableKind::GoCode),
     bytes(TableKind::GoTable),
     record_schema!(TableKind::GoFrameSaves, FrameSaveRecord => [start, end, saved]),
-    record_schema!(TableKind::Facts, FactsRecord => [embedded_reason, runtime_reason, embedded_table, runtime_table, flags, debug_reason, debug_file, address_start, address_end, dwarf_reason, dwarf, locals_reason]),
-    record_schema!(TableKind::ThreadLocals, ThreadLocalRecord => [name, value, reason, place]),
-    record_schema!(TableKind::Packages, PackageRecord => [path, name]),
-    record_schema!(TableKind::PackagedNames, PackagedRecord => [package, local]),
-    names(TableKind::LocalNames),
-    record_schema!(TableKind::Types, TypeRecord => [name, text, base_name, identity, target, parts.first, parts.count, bases.first, bases.count, variants.first, variants.count, discriminant, byte_size, value, bit_size, flags, kind, detail]),
-    record_schema!(TableKind::TypeMembers, MemberRecord => [name, ty, offset, bit_size, declaration.file, declaration.line, declaration.column, layout, accessibility, flags]),
-    record_schema!(TableKind::TypeBases, BaseRecord => [ty, offset, bit_size, layout, accessibility, virtual_base]),
-    record_schema!(TableKind::TypeVariants, VariantRecord => [name, selectors.first, selectors.count, members.first, members.count, default]),
-    record_schema!(TableKind::TypeSelectors, SelectorRecord => [low.bits, low.signed, high.bits, high.signed, range]),
-    record_schema!(TableKind::TypeEnumerators, EnumeratorRecord => [name, value.bits, value.signed]),
-    record_schema!(TableKind::TypeDimensions, DimensionRecord => [lower_bound, count]),
-    items(TableKind::TypeParameters),
-    record_schema!(TableKind::TypeIdentities, IdentityRecord => [path.first, path.count, inline.first, inline.count, base, arguments.first, arguments.count, pack, runtime_type, other_language, language, origin, go_kind, flags]),
-    items(TableKind::IdentityStrings),
-    record_schema!(TableKind::TypeArguments, ArgumentRecord => [value.bits, value.signed, reference, kind]),
-    names(TableKind::TypeNames),
-    names(TableKind::TypeBaseNames),
-    items(TableKind::TypeClasses),
-    names(TableKind::EnumeratorNames),
-    record_schema!(TableKind::GoRuntimeTypes, RuntimeTypeRecord => [offset, ty]),
-    bytes(TableKind::ExpressionBytes),
-    record_schema!(TableKind::Expressions, ExpressionRecord => [bytes, length, unit, addresses.first, addresses.count, procedures.first, procedures.count, version, address_size, dwarf64]),
-    record_schema!(TableKind::IndexedAddresses, IndexedAddressRecord => [index, address]),
-    record_schema!(TableKind::Procedures, ProcedureRecord => [offset, list]),
-    record_schema!(TableKind::LocationLists, LocationListRecord => [entries.first, entries.count]),
-    record_schema!(TableKind::LocationEntries, LocationEntryRecord => [start, end, expression, flags]),
-    record_schema!(TableKind::EvaluationUnits, EvaluationUnitRecord => [offset, base_types.first, base_types.count, language, flags]),
-    record_schema!(TableKind::BaseTypes, BaseTypeRecord => [offset, value_type]),
-    record_schema!(TableKind::ScopeRanges, CodeRange => [start, end]),
-    record_schema!(TableKind::Scopes, ScopeRecord => [ranges.first, ranges.count, instance, go_instance, lexical_depth, frame_base, frame_base_kind]),
-    record_schema!(TableKind::DataObjects, ObjectRecord => [name, declaration.file, declaration.line, declaration.column, scope, ty, escaped, coroutine, value, malformed, debug_info_offset, kind, value_kind, flags]),
-    record_schema!(TableKind::Constants, ConstantRecord => [low, high, kind]),
-    bytes(TableKind::ConstantBytes),
-    record_schema!(TableKind::VariableFunctions, VariableFunctionRecord => [ranges.first, ranges.count, objects.first, objects.count, name, captures.first, captures.count, returned_name, returned_type, other_language, language, returns, flags]),
-    items(TableKind::FunctionObjects),
-    record_schema!(TableKind::Captures, CaptureRecord => [name, offset, ty, malformed]),
-    record_schema!(TableKind::FunctionStarts, FunctionStartRecord => [start, end, prefix_max_end, function]),
-    keyed(TableKind::GoEntries),
-    keyed(TableKind::ObjectOffsets),
-    record_schema!(TableKind::DwarfProcedures, DwarfProcedureRecord => [offset, location, location_kind]),
-    record_schema!(TableKind::Globals, GlobalRecord => [object, qualified_name, linkage_name, external]),
-    record_schema!(TableKind::CallingFunctions, CallingFunctionRecord => [name, frame_base, tail_calls.first, tail_calls.count, frame_base_kind, flags]),
-    items(TableKind::TailCalls),
-    record_schema!(TableKind::CallSites, CallSiteRecord => [function, return_address, target, enters, jump_instruction, jump_lookup, parameters.first, parameters.count, malformed, target_kind, flags]),
-    record_schema!(TableKind::SiteParameters, SiteParameterRecord => [register, parameter, value, data_value, flags]),
-    keyed(TableKind::CallReturns),
-    record_schema!(TableKind::DictionaryIndices, TypeFactRecord => [ty, value]),
-    record_schema!(TableKind::PassedByValue, TypeFactRecord => [ty, value]),
-    record_schema!(TableKind::ComplexParts, ComplexPartRecord => [name, size, ty]),
-    record_schema!(TableKind::DynamicLayouts, DynamicLayoutRecord => [aggregate, first, second, expression, kind]),
-    record_schema!(TableKind::ResumeRanges, CodeRange => [start, end]),
-    record_schema!(TableKind::Resumes, ResumeRecord => [instance, dispatch.first, dispatch.count, points.first, points.count, malformed]),
-    record_schema!(TableKind::ResumePoints, ResumePointRecord => [state, address, resumption.first, resumption.count]),
-    record_schema!(TableKind::Held, HeldRecord => [offset, state, ranges.first, ranges.count]),
-    record_schema!(TableKind::NamedConstants, NamedConstantRecord => [name, value, signed]),
-    record_schema!(TableKind::Vtables, VtableRecord => [address, ty]),
-    items(TableKind::Producers),
+    bytes(TableKind::Facts),
+    bytes(TableKind::Packages),
+    bytes(TableKind::Types),
+    bytes(TableKind::Locations),
+    bytes(TableKind::Variables),
+    bytes(TableKind::Calls),
+    bytes(TableKind::TypeFacts),
+    bytes(TableKind::Resumes),
+    bytes(TableKind::Declarations),
     bytes(TableKind::EmbeddedViews),
-    record_schema!(TableKind::RuntimeDimensions, RuntimeDimensionRecord => [lower.value, lower.kind, lower.byte_size, lower.signed, extent.value, extent.kind, extent.byte_size, extent.signed, stride.value, stride.kind, stride.byte_size, stride.signed, ends]),
     intervals(TableKind::StubFrames),
     intervals(TableKind::RestoredFrames),
     intervals(TableKind::ProvedFrames),
     intervals(TableKind::ProvedFunctions),
-    record_schema!(TableKind::ExtensionEntries, ExtensionEntryRecord => [tag, offset, length]),
-    bytes(TableKind::ExtensionBytes),
+    bytes(TableKind::Extensions),
     bytes(TableKind::CompactUnwind),
 ];
-
-const fn keyed(kind: TableKind) -> TableSchema {
-    record_schema!(kind, Keyed => [key, value])
-}
-
-const fn items(kind: TableKind) -> TableSchema {
-    record_schema!(kind, Item => [value])
-}
 
 const fn bytes(kind: TableKind) -> TableSchema {
     TableSchema {

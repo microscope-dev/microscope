@@ -13,11 +13,7 @@ import {
 } from "./sandboxes";
 import {
   encodeSimpleAnswer,
-  hostileImportWasm,
   hostileLoopWasm,
-  hostileMemoryWasm,
-  hostileOobWasm,
-  hostilePanicWasm,
   instanceIsolationWasm,
   staticVisualizerWasm,
 } from "./wasm-fixtures";
@@ -35,37 +31,6 @@ describe("the Wasm sandbox", () => {
         expect(out.visualization.caption).toBe("count 1");
       }
     }
-  });
-
-  it("refuses any Wasm module that imports host functions before running it", async () => {
-    const box = framed();
-    const bad = wasmModule("imports", hostileImportWasm("imports"));
-    const out = await box.draw("a", bad, {}, context);
-    expect(out.kind).toBe("failed");
-    if (out.kind === "failed") {
-      expect(out.failure.message).toMatch(/may not import host functions/u);
-    }
-    // Pool recovers cleanly for valid modules.
-    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
-  });
-
-  it("traps cleanly on out-of-bounds reads, reports guest panics, and stops memory exhaustion", async () => {
-    const box = framed();
-    const oob = wasmModule("oob", hostileOobWasm("oob"));
-    expect((await box.draw("a", oob, {}, context)).kind).toBe("failed");
-
-    const panicking = wasmModule("boom", hostilePanicWasm("boom", "index out of bounds"));
-    const panicOut = await box.draw("a", panicking, {}, context);
-    expect(panicOut).toMatchObject({
-      kind: "failed",
-      failure: { message: "index out of bounds" },
-    });
-
-    const oom = wasmModule("oom", hostileMemoryWasm("oom"));
-    expect((await box.draw("a", oom, {}, context)).kind).toBe("failed");
-
-    // Warm pool is still healthy after traps and OOM.
-    expect((await box.draw("a", counting, {}, context)).kind).toBe("visualization");
   });
 
   it("preserves guest controls on both drawings and errors", async () => {

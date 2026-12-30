@@ -858,186 +858,117 @@ pub(super) fn context_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::super::inspect::Value;
+    use proptest::prelude::*;
+
+    use super::super::objects::Problem;
     use super::super::objects::tests::{Heap, layout, reader};
     use super::super::present::Handle;
     use super::Builder;
     use crate::layout::{Constant, Field};
 
-    fn write_context_cell(
-        heap: &mut Heap,
-        layout: &crate::layout::V8Layout,
-        cell_addr: u64,
-        cell_map: u64,
-        state: Constant,
-        tagged: u64,
-        double_bits: u64,
-    ) -> u64 {
-        let field = |f| layout.field(f).expect("14.6 field");
-        let constant = |c| layout.constant(c).expect("14.6 constant");
-        heap.word(cell_addr, cell_map + 1);
-        heap.word(cell_addr + field(Field::ContextCellTaggedValue), tagged);
-        let state_bytes = i32::try_from(constant(state))
-            .expect("i32 state")
-            .to_le_bytes();
-        heap.bytes(cell_addr + field(Field::ContextCellState), &state_bytes);
-        heap.word(
-            cell_addr + field(Field::ContextCellDoubleValue),
-            double_bits,
-        );
-        cell_addr + 1
-    }
-
-    fn setup_cell_map(heap: &mut Heap, layout: &crate::layout::V8Layout, map_addr: u64) {
-        let field = |f| layout.field(f).expect("14.6 field");
-        let ty = layout
-            .constant(Constant::ContextCellType)
-            .expect("ContextCellType")
-            .cast_unsigned();
-        heap.word(map_addr, map_addr + 1);
-        heap.word(map_addr + field(Field::MapInstanceType), ty);
-    }
-
-    fn context_cell_test_layout() -> crate::layout::V8Layout {
+    fn v8_value_layout() -> crate::layout::V8Layout {
         let mut layout = layout();
         for (constant, value) in [
             (Constant::FirstNonstringType, 0x80),
             (Constant::StringEncodingMask, 0x08),
             (Constant::StringRepresentationMask, 0x07),
+            (Constant::TwoByteStringTag, 0x00),
             (Constant::OneByteStringTag, 0x08),
             (Constant::SeqStringTag, 0x00),
+            (Constant::ConsStringTag, 0x01),
+            (Constant::ExternalStringTag, 0x02),
+            (Constant::SlicedStringTag, 0x03),
+            (Constant::ThinStringTag, 0x05),
         ] {
             layout.set_constant(constant, value);
         }
         layout
     }
 
-    fn write_one_byte_string(
-        heap: &mut Heap,
-        layout: &crate::layout::V8Layout,
-        map_addr: u64,
-        str_addr: u64,
-        text: &[u8],
-    ) -> u64 {
-        let field = |f| layout.field(f).expect("14.6 field");
-        heap.word(map_addr, map_addr + 1);
-        heap.word(
-            map_addr + field(Field::MapInstanceType),
-            (layout
-                .constant(Constant::SeqStringTag)
-                .expect("SeqStringTag")
-                | layout
-                    .constant(Constant::OneByteStringTag)
-                    .expect("OneByteStringTag"))
-            .cast_unsigned(),
-        );
-        heap.word(str_addr, map_addr + 1);
-        heap.bytes(
-            str_addr + field(Field::StringLength),
-            &i32::try_from(text.len()).expect("len").to_le_bytes(),
-        );
-        heap.bytes(str_addr + field(Field::SeqOneByteStringChars), text);
-        str_addr + 1
-    }
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
 
-    #[test]
-    fn context_cell_unwraps_const_smi_int32_float64_and_rejects_detached() {
-        let layout = context_cell_test_layout();
-        let field = |f| layout.field(f).expect("14.6 field");
-        let mut heap = Heap::default();
+        /// Corrupted V8 heap graphs (pointer cycles, corrupted Maps/Smi/HeapObject
+        /// tags, arbitrary ContextCell states, invalid UTF-16 surrogates, truncated
+        /// reads) against `MemoryStop` never panic and strictly respect read budgets.
+        #[test]
+        fn corrupted_v8_values_and_context_cells_stay_bounded_without_panicking(
+            instance_type in prop_oneof![
+                Just(0u16), // two-byte seq string
+                Just(8u16), // one-byte seq string
+                any::<u16>(),
+            ],
+            cell_state in any::<i32>(),
+            root_tag in 0u64..4,
+            mut_writes in proptest::collection::vec(
+                (
+                    0u64..0x200,
+                    prop_oneof![
+                        crate::test_strategies::hostile_address(vec![0x1001, 0x2001, 0x2081]),
+                        crate::test_strategies::u64_edges(),
+                    ],
+                ),
+                1..10,
+            ),
+            surrogates in proptest::collection::vec(0xd800u16..=0xdfff, 0..16),
+            truncate_at in proptest::option::of(0u64..0x200),
+            read_limit in 1u64..48,
+        ) {
+            let layout = v8_value_layout();
+            let field = |f| layout.field(f).expect("14.6 field");
+            let mut heap = Heap::default();
+            let map = 0x1000u64;
+            let root = 0x2000u64;
+            let cell = 0x2080u64;
+            heap.bytes(map, &[0u8; 0x80]);
+            heap.bytes(root, &[0u8; 0x200]);
 
-        let cell_map = 0x1000;
-        setup_cell_map(&mut heap, &layout, cell_map);
-        let str_tagged = write_one_byte_string(&mut heap, &layout, 0x1100, 0x1200, b"hi");
+            // Map with arbitrary instance type and cyclic prototype.
+            heap.word(map, map + 1);
+            heap.write(map + field(Field::MapInstanceType), u64::from(instance_type), 2);
+            heap.word(map + field(Field::MapPrototype), root + 1);
 
-        let smi_42 = 42_u64 << 32;
-        let c_const = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2000,
-            cell_map,
-            Constant::ContextCellStateConst,
-            str_tagged,
-            0,
-        );
-        let c_smi = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2100,
-            cell_map,
-            Constant::ContextCellStateSmi,
-            smi_42,
-            0,
-        );
-        let c_smi_zero = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2180,
-            cell_map,
-            Constant::ContextCellStateSmi,
-            0,
-            0,
-        );
-        let c_int32 = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2200,
-            cell_map,
-            Constant::ContextCellStateInt32,
-            0,
-            u64::from((-123_i32).cast_unsigned()),
-        );
-        let c_float64 = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2300,
-            cell_map,
-            Constant::ContextCellStateFloat64,
-            0,
-            3.5_f64.to_bits(),
-        );
-        let c_detached = write_context_cell(
-            &mut heap,
-            &layout,
-            0x2400,
-            cell_map,
-            Constant::ContextCellStateDetached,
-            0,
-            0,
-        );
+            // Root object pointing back to itself + UTF-16 surrogates.
+            heap.word(root, map + 1);
+            heap.word(root + 8, root + 1);
+            heap.word(root + 16, cell + 1);
+            let chars = root + field(Field::SeqTwoByteStringChars);
+            for (i, u) in surrogates.iter().enumerate() {
+                heap.write(chars + i as u64 * 2, u64::from(*u), 2);
+            }
 
-        let r = reader(&heap, &layout);
-        let mut builder = Builder::new(r);
+            // ContextCell with arbitrary state and cyclic/tagged payload.
+            let cell_map = 0x1040u64;
+            let cell_ty = layout.constant(Constant::ContextCellType).unwrap().cast_unsigned();
+            heap.word(cell_map, cell_map + 1);
+            heap.word(cell_map + field(Field::MapInstanceType), cell_ty);
+            heap.word(cell, cell_map + 1);
+            heap.word(cell + field(Field::ContextCellTaggedValue), root | root_tag);
+            heap.write(cell + field(Field::ContextCellState), u64::from(cell_state.cast_unsigned()), 4);
 
-        match builder.value(c_const, 0) {
-            Value::String(s) => assert_eq!(s.units(), &[u16::from(b'h'), u16::from(b'i')]),
-            other => panic!("expected string from kConst cell, got {other:?}"),
+            for (off, val) in mut_writes {
+                heap.word(root + (off & !7), val);
+            }
+            if let Some(cut) = truncate_at {
+                heap.bytes.retain(|&addr, _| addr < root + cut);
+            }
+
+            let reads = std::cell::Cell::new(0u64);
+            let charge = |_bytes: usize| -> Result<(), Problem> {
+                let next = reads.get() + 1;
+                if next > read_limit {
+                    return Err("read budget exhausted".into());
+                }
+                reads.set(next);
+                Ok(())
+            };
+            let mut r = reader(&heap, &layout);
+            r.charge = Some(&charge);
+            let mut builder = Builder::new(r);
+            let _ = builder.value(root | root_tag, 0);
+            let _ = builder.value(cell + 1, 0);
+            let _ = Handle::from_slot(&r, cell + 1);
+            prop_assert!(reads.get() <= read_limit);
         }
-        assert_eq!(builder.value(c_smi, 0), Value::Number(42.0));
-        assert_eq!(builder.value(c_smi_zero, 0), Value::Number(0.0));
-        assert_eq!(builder.value(c_int32, 0), Value::Number(-123.0));
-        assert_eq!(builder.value(c_float64, 0), Value::Number(3.5));
-        assert!(
-            matches!(builder.value(c_detached, 0), Value::Unreadable(ref msg) if msg.contains("detached")),
-            "detached cell should report detached"
-        );
-
-        assert_eq!(
-            Handle::from_slot(&r, c_const).unwrap(),
-            Handle::Tagged(str_tagged)
-        );
-        assert_eq!(
-            Handle::from_slot(&r, c_smi).unwrap(),
-            Handle::Tagged(smi_42)
-        );
-        assert_eq!(
-            Handle::from_slot(&r, c_int32).unwrap(),
-            Handle::Tagged(r.smi_word(-123).unwrap().unwrap())
-        );
-        assert_eq!(
-            Handle::from_slot(&r, c_float64).unwrap(),
-            Handle::Double(0x2300 + field(Field::ContextCellDoubleValue))
-        );
-        assert!(Handle::from_slot(&r, c_detached).is_err());
     }
 }

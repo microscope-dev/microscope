@@ -155,6 +155,32 @@ pub(super) fn slice_layout<'data>(
     }
 }
 
+fn die_entry<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    key: DieKey,
+) -> Option<gimli::DebuggingInformationEntry<Reader<'data>>> {
+    builder
+        .units
+        .get(key.unit)?
+        .entry(gimli::UnitOffset(key.offset))
+        .ok()
+}
+
+fn die_type_ref<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    unit_index: usize,
+) -> Option<DieKey> {
+    die_reference_with_signatures(
+        entry.attr_value(gimli::DW_AT_type),
+        unit_index,
+        builder.units,
+        builder.type_signatures,
+    )
+    .ok()
+    .flatten()
+}
+
 fn member_types<'data>(
     builder: &TypeArenaBuilder<'_, 'data>,
     entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
@@ -187,22 +213,18 @@ fn member_types<'data>(
     Some(members)
 }
 
-fn points_to_unsized<'data>(builder: &TypeArenaBuilder<'_, 'data>, pointer: DieKey) -> bool {
+fn points_to_unsized(builder: &TypeArenaBuilder<'_, '_>, pointer: DieKey) -> bool {
     const MAX_DEPTH: usize = 16;
-    let target = |key: DieKey| -> Option<(
-        gimli::DebuggingInformationEntry<Reader<'data>>,
-        Option<DieKey>,
-    )> {
-        let unit = builder.units.get(key.unit)?;
-        let entry = unit.entry(gimli::UnitOffset(key.offset)).ok()?;
-        let target = die_reference_with_signatures(
+    let target = |key: DieKey| {
+        let entry = die_entry(builder, key)?;
+        let next = die_reference_with_signatures(
             entry.attr_value(gimli::DW_AT_type),
             key.unit,
             builder.units,
             builder.type_signatures,
         )
         .ok()?;
-        Some((entry, target))
+        Some((entry, next))
     };
 
     let Some((pointer_entry, Some(mut current))) = target(pointer) else {
@@ -274,15 +296,7 @@ fn tail_overruns<'data>(
         let offset = child
             .attr(gimli::DW_AT_data_member_location)
             .and_then(gimli::Attribute::udata_value);
-        let target = die_reference_with_signatures(
-            child.attr_value(gimli::DW_AT_type),
-            unit_index,
-            builder.units,
-            builder.type_signatures,
-        )
-        .ok()
-        .flatten();
-        last = Some((offset, target));
+        last = Some((offset, die_type_ref(builder, child, unit_index)));
     }
 
     let Some((Some(offset), Some(target))) = last else {
@@ -298,11 +312,7 @@ fn die_byte_size(builder: &TypeArenaBuilder<'_, '_>, mut key: DieKey) -> Option<
     const MAX_DEPTH: usize = 16;
 
     for _ in 0..MAX_DEPTH {
-        let entry = builder
-            .units
-            .get(key.unit)?
-            .entry(gimli::UnitOffset(key.offset))
-            .ok()?;
+        let entry = die_entry(builder, key)?;
         if let Some(size) = entry
             .attr(gimli::DW_AT_byte_size)
             .and_then(gimli::Attribute::udata_value)
@@ -317,45 +327,20 @@ fn die_byte_size(builder: &TypeArenaBuilder<'_, '_>, mut key: DieKey) -> Option<
             return None;
         }
 
-        key = die_reference_with_signatures(
-            entry.attr_value(gimli::DW_AT_type),
-            key.unit,
-            builder.units,
-            builder.type_signatures,
-        )
-        .ok()??;
+        key = die_type_ref(builder, &entry, key.unit)?;
     }
 
     None
 }
 
-fn string_bytes<'data>(builder: &TypeArenaBuilder<'_, 'data>, pointer: DieKey) -> Option<DieKey> {
+fn string_bytes(builder: &TypeArenaBuilder<'_, '_>, pointer: DieKey) -> Option<DieKey> {
     const MAX_DEPTH: usize = 16;
-    let entry = |key: DieKey| {
-        builder
-            .units
-            .get(key.unit)?
-            .entry(gimli::UnitOffset(key.offset))
-            .ok()
-    };
-
-    let target = |entry: &gimli::DebuggingInformationEntry<Reader<'data>>, unit| {
-        die_reference_with_signatures(
-            entry.attr_value(gimli::DW_AT_type),
-            unit,
-            builder.units,
-            builder.type_signatures,
-        )
-        .ok()
-        .flatten()
-    };
-
-    let pointer_entry = entry(pointer)?;
-    let mut current = target(&pointer_entry, pointer.unit)?;
+    let pointer_entry = die_entry(builder, pointer)?;
+    let mut current = die_type_ref(builder, &pointer_entry, pointer.unit)?;
     let mut wrapped = false;
 
     for _ in 0..MAX_DEPTH {
-        let current_entry = entry(current)?;
+        let current_entry = die_entry(builder, current)?;
 
         match current_entry.tag() {
             gimli::DW_TAG_structure_type => {
@@ -377,7 +362,7 @@ fn string_bytes<'data>(builder: &TypeArenaBuilder<'_, 'data>, pointer: DieKey) -
                         .attr(gimli::DW_AT_data_member_location)
                         .and_then(gimli::Attribute::udata_value)
                         == Some(0);
-                    only = Some((at_start, target(child, current.unit)));
+                    only = Some((at_start, die_type_ref(builder, child, current.unit)));
                 }
 
                 let (at_start, member_type) = only?;
@@ -389,7 +374,10 @@ fn string_bytes<'data>(builder: &TypeArenaBuilder<'_, 'data>, pointer: DieKey) -
                 wrapped = true;
             }
             gimli::DW_TAG_array_type if wrapped && array_is_unsized(builder, current) => {
-                let element = entry(target(&current_entry, current.unit)?)?;
+                let element = die_entry(
+                    builder,
+                    die_type_ref(builder, &current_entry, current.unit)?,
+                )?;
                 let byte = element.tag() == gimli::DW_TAG_base_type
                     && element
                         .attr(gimli::DW_AT_byte_size)

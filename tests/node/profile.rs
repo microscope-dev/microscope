@@ -9,7 +9,7 @@ use microscope::profiler::{
     StackEnding, Watch, record_watched,
 };
 
-use crate::support::profile::Snapshotting;
+use crate::support::profile::{Snapshotting, paths_with};
 use crate::support::truth::Report;
 use crate::support::{ScratchDir, node};
 use crate::truth::{Thread, threads};
@@ -32,23 +32,7 @@ pub fn paths(profile: &Profile, source: Source, look: Look) -> BTreeMap<Vec<Stri
 }
 
 pub fn paths_of(profile: &Profile, query: &Query) -> BTreeMap<Vec<String>, u64> {
-    let keys = profile.keys(Granularity::Line);
-    let tree = keys.aggregate(query);
-
-    (0..tree.len())
-        .filter(|node| tree.own[*node] > 0)
-        .map(|node| {
-            let mut path = Vec::new();
-            let mut at = u32::try_from(node).expect("a node");
-            while let Some(&key) = tree.key.get(at as usize) {
-                path.push(reported_name(keys.name(key)));
-                at = tree.parent[at as usize];
-            }
-
-            path.reverse();
-            (path, tree.own[node])
-        })
-        .collect()
+    paths_with(profile, query, reported_name)
 }
 
 pub fn reported_name(name: String) -> String {

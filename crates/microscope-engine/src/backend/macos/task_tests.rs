@@ -5,7 +5,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::protocol::LaunchOptions;
 
@@ -14,31 +13,12 @@ use super::sys::{self, ReceiveRight};
 use super::task::{MacosTask, classify_binary_refusal, classify_pid_refusal};
 use super::threads::{list_threads, read_registers};
 
-static SEQ: AtomicU64 = AtomicU64::new(1);
-
 fn temp_dir(tag: &str) -> PathBuf {
-    let id = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "microscope-task-test-{}-{tag}-{id}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
+    super::test_util::temp_dir("task-test", tag)
 }
 
 fn compile_c(dir: &Path, name: &str, src: &str) -> PathBuf {
-    let c_path = dir.join(format!("{name}.c"));
-    let bin = dir.join(name);
-    fs::write(&c_path, src).expect("write C fixture");
-    let status = Command::new("clang")
-        .args(["-arch", "arm64", "-O0", "-g"])
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&bin)
-        .status()
-        .expect("run clang");
-    assert!(status.success(), "clang failed for {name}");
-    bin
+    super::test_util::compile_c(dir, name, src, &["-O0"])
 }
 
 #[test]

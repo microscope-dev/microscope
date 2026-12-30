@@ -16,7 +16,7 @@ failed=0
 while IFS= read -r file; do
     lines=$(wc -l < "$file")
     if (( lines > max_lines )); then
-        printf 'error: %s has %d lines (limit %d); split or trim instead of appending\n' \
+        printf 'error: %s has %d lines (limit %d); introduce builders, tables, or proptests instead of cloning helpers into an overflow file\n' \
             "$file" "$lines" "$max_lines" >&2
         failed=1
     fi
@@ -45,5 +45,23 @@ for manifest in Cargo.toml crates/*/Cargo.toml; do
         failed=1
     fi
 done
+
+check_suite_cap() {
+    local label=$1 cap=$2
+    shift 2
+    local total
+    total=$(cat "$@" 2>/dev/null | wc -l)
+    if (( total > cap )); then
+        printf 'error: %s has %d total lines (limit %d); keep engine/language semantics in owning suites\n' \
+            "$label" "$total" "$cap" >&2
+        failed=1
+    fi
+}
+
+check_suite_cap "tests/interfaces/" 7000 tests/interfaces/*.rs
+check_suite_cap "tests/dap/" 5800 tests/dap/*.rs
+check_suite_cap "backend/macos/*_tests.rs" 5600 \
+    crates/microscope-engine/src/backend/macos/*_tests.rs \
+    crates/microscope-engine/src/backend/macos/syscalls/tests.rs
 
 (( failed == 0 ))

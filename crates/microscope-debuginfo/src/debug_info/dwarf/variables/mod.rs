@@ -102,6 +102,41 @@ fn row(index: usize) -> u32 {
     row.unwrap_or(u32::MAX)
 }
 
+pub(super) fn lock_unpoisoned<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn remap_object_types(object: &mut DataObject, map_id: impl Fn(TypeId) -> TypeId) {
+    if let TypeResolution::Resolved(id) = &mut object.type_info {
+        *id = map_id(*id);
+    }
+    for ty in [&mut object.escaped, &mut object.coroutine]
+        .into_iter()
+        .flatten()
+    {
+        *ty = map_id(*ty);
+    }
+}
+
+pub(super) fn remap_function_types(function: &mut Function, map_id: impl Fn(TypeId) -> TypeId) {
+    if let Ok(captures) = &mut function.captures {
+        for capture in captures {
+            if let TypeResolution::Resolved(id) = &mut capture.type_info {
+                *id = map_id(*id);
+            }
+        }
+    }
+
+    if let Some(
+        returns::ReturnConvention::SystemV(convention)
+        | returns::ReturnConvention::Aapcs64(convention),
+    ) = &mut function.returns
+        && let TypeResolution::Resolved(id) = &mut convention.ty
+    {
+        *id = map_id(*id);
+    }
+}
+
 #[expect(
     clippy::indexing_slicing,
     reason = "unit indices come from enumerating `units` or from `DieKey`s that `Units` resolved, \
@@ -368,18 +403,10 @@ pub(super) fn load_variable_info<'data>(
     let phase = microscope_infra::span!("variables.evaluation_units");
 
     let pool = std::sync::Mutex::new(LocationsBuilder::default());
-    load_evaluation_units(
-        units,
-        &mut pool.lock().unwrap_or_else(PoisonError::into_inner),
-    )?;
+    load_evaluation_units(units, &mut lock_unpoisoned(&pool))?;
     let unit_count = u32::try_from(units.len()).map_err(|_| DwarfError::TooMany("units"))?;
     let languages = (0..unit_count)
-        .map(|unit| {
-            pool.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .tables()
-                .unit_language(unit)
-        })
+        .map(|unit| lock_unpoisoned(&pool).tables().unit_language(unit))
         .collect::<Vec<_>>();
     drop(phase);
     let phase = microscope_infra::span!("variables.type_arena");

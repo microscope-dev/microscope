@@ -1,4 +1,5 @@
 import { isRecord, sendJson } from "../api";
+import { record, send, str } from "../orgs/shape";
 
 /** A login that needs a second step: a code from an email or from an authenticator app. */
 export interface Challenge {
@@ -62,12 +63,7 @@ export async function signUp(
 
 export async function startSsoWithInvite(path: string, inviteCode?: string): Promise<string> {
   const code = inviteCode?.trim();
-  const body = await sendJson("POST", path, {
-    invite_code: code ? code : null,
-  });
-  if (!isRecord(body) || typeof body.url !== "string") {
-    throw new Error("services answered in an unexpected shape");
-  }
+  const body = await send("POST", path, { invite_code: code || null }, record({ url: str }));
   return body.url;
 }
 

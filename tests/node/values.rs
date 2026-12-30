@@ -177,20 +177,11 @@ async fn all_values(entry: &str) {
 
 const _: () = assert!(LINES.len() == 3, "a values test for each line");
 
-#[tokio::test]
-async fn values_on_26() {
-    all_values(LINES[0]).await;
-}
-
-#[tokio::test]
-async fn values_on_24() {
-    all_values(LINES[1]).await;
-}
-
-#[tokio::test]
-async fn values_on_22() {
-    all_values(LINES[2]).await;
-}
+crate::support::matrix_test!(async all_values => [
+    values_on_26 => LINES[0],
+    values_on_24 => LINES[1],
+    values_on_22 => LINES[2],
+]);
 
 pub async fn kinds(session: &NodeSession, names: &[&str]) -> Vec<Option<VariableKind>> {
     let snapshot = session

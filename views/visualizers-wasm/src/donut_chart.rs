@@ -3,9 +3,11 @@ use std::f64::consts::PI;
 
 use microscope_visualizer::{
     Anchor, Context, Drawing, Input, Line, Marks, Path, Result, Text,
-    text::{descending, fits, fixed, num, precise, round, truncate},
+    text::{descending, fits, fixed, num, precise, truncate},
     value::{Total, Value, entries, name_of},
 };
+
+use crate::chart::{host_width, or_one, plural, previous, spread_y};
 
 const HEIGHT: f64 = 260.0;
 const MOST: usize = 7;
@@ -40,11 +42,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     )?;
     let sum = |slices: &[Slice<'_>]| slices.iter().map(|s| s.value).sum::<f64>();
     let mut shares = HashMap::new();
-    if let Some(old) = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| slices_of(&old.raw(), None).ok())
-    {
+    if let Some(old) = previous(ctx, |old| slices_of(old, None)) {
         let total = sum(&old);
         if total > 0.0 {
             shares.extend(old.into_iter().map(|s| (s.label, s.value / total)));
@@ -83,7 +81,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         });
     }
 
-    let width = round(ctx.host().width.clamp(320.0, 1200.0));
+    let width = host_width(ctx, 1200.0);
     let (cx, cy) = (width / 2.0, HEIGHT / 2.0);
     let outer = f64::min(92.0, HEIGHT / 2.0 - 34.0);
     let inner = outer * 0.62;
@@ -155,10 +153,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 (slice, share, middle, cy + (outer + 14.0) * middle.sin())
             })
             .collect();
-        here.sort_by(|a, b| a.3.total_cmp(&b.3));
-        for k in 1..here.len() {
-            here[k].3 = here[k].3.max(here[k - 1].3 + 26.0);
-        }
+        spread_y(&mut here, |item| item.3, |item, y| item.3 = y, 26.0);
         for (slice, share, middle, y) in here {
             let x = cx + (outer + 14.0) * middle.cos();
             let anchor = if side > 0.0 {
@@ -216,15 +211,11 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     );
 
     let mut caption = vec![
-        format!(
-            "{} {}",
-            slices.len(),
-            if slices.len() == 1 { "slice" } else { "slices" }
-        ),
+        plural(slices.len(), "slice", "slices"),
         format!("total {whole}"),
     ];
     if !rest.is_empty() {
-        let share = sum(&rest) / if total == 0.0 { 1.0 } else { total };
+        let share = sum(&rest) / or_one(total);
         caption.push(format!(
             "{} largest + Other ({}, {})",
             drawn.len(),

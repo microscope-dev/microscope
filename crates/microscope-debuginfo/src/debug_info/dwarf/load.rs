@@ -7,9 +7,10 @@ use super::{
     LoadLimits, ModuleImage, ModuleMetadata, Object, ObjectCode, ObjectSegment, ParallelIterator,
     Path, Reader, RunTimeEndian, Supplementary, TargetDescription, TypeSignatures, UnitCatalog,
     Units, code_bytes, decode_resume_points, describe_unit, describe_unit_offset, die_code_ranges,
-    link_bodies_by_name, load_function_metadata, load_lines_remapped, load_unwind_info,
-    parse_object, profile_cache_key, refine_proved_prologue_entries, skip_zig_header_lines, split,
-    string_attribute, target_description, text, unit_dwarf, variables,
+    endian_of, link_bodies_by_name, load_function_metadata, load_lines_remapped, load_unwind_info,
+    parse_object, profile_cache_key, push_debug_file_inputs, refine_proved_prologue_entries,
+    skip_zig_header_lines, split, string_attribute, target_description, text, unit_dwarf,
+    variables,
 };
 
 pub(super) fn cache_key_for(
@@ -27,11 +28,7 @@ pub(super) fn cache_key_for(
     }
 
     let mut inputs = vec![data];
-    inputs.extend(separate.map(|file| file.data.as_slice()));
-    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
-    if let Supplementary::Found(file) = supplementary {
-        inputs.push(file.data.as_slice());
-    }
+    push_debug_file_inputs(&mut inputs, separate, rejected, Some(supplementary));
 
     let dwarf_data = separate.map_or(data, |file| file.data.as_slice());
     let parsed = parse_object(dwarf_data).ok();
@@ -169,6 +166,12 @@ pub(super) enum DwarfUse {
 
 pub(super) type Sections<'data> = DwarfSections<Cow<'data, [u8]>>;
 
+pub(super) fn dwarf_sections_from_map(
+    mut loaded: HashMap<gimli::SectionId, Cow<'_, [u8]>>,
+) -> std::result::Result<Sections<'_>, DwarfError> {
+    DwarfSections::load(|id| Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[]))))
+}
+
 pub(super) fn load_sections<'data>(
     object: &object::File<'data>,
     limits: LoadLimits,
@@ -185,10 +188,8 @@ pub(super) fn load_sections<'data>(
         .collect();
     let data = crate::debug_info::compressed::read(found, limits.most_decompressed)?;
     let input = data.iter().map(|data| data.len() as u64).sum();
-    let mut loaded = wanted.into_iter().zip(data).collect::<HashMap<_, _>>();
-    let sections = DwarfSections::load(|id| {
-        Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[])))
-    })?;
+    let loaded = wanted.into_iter().zip(data).collect::<HashMap<_, _>>();
+    let sections = dwarf_sections_from_map(loaded)?;
 
     Ok((sections, input))
 }
@@ -282,6 +283,69 @@ fn load_macho_debug_map(
     Some(LoadedMapWithWarning { loaded, warning })
 }
 
+pub(super) fn load_unit_lines<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    primary_units: Option<&std::collections::BTreeSet<usize>>,
+    pcs: Option<&[ImageAddress]>,
+    loaded_debug_map: Option<&super::debug_map::LoadedDebugMap>,
+) -> std::result::Result<Vec<(Files, LineTables)>, DwarfError> {
+    first_error(
+        catalog
+            .units
+            .par_iter()
+            .enumerate()
+            .filter(|(unit_index, unit)| {
+                !is_type_unit(unit)
+                    && primary_units.is_none_or(|primary| primary.contains(unit_index))
+            })
+            .map(|(unit_index, unit)| {
+                let mut unit_files = Files::default();
+                let mut tables = LineTables::default();
+                let program = catalog.units.line_program(unit);
+                let remap = loaded_debug_map.and_then(|loaded| {
+                    let group = catalog.units.group_of(unit_index)?;
+                    loaded.objects.get(group).map(|obj| &obj.remap)
+                });
+                load_lines_remapped(
+                    dwarf,
+                    unit,
+                    program,
+                    &catalog.code,
+                    pcs,
+                    remap,
+                    &mut unit_files,
+                    &mut tables,
+                )
+                .map_err(|error| {
+                    error.within(|| format!("the line program of {}", describe_unit(unit)))
+                })?;
+                Ok::<_, DwarfError>((unit_files, tables))
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn merge_unit_lines(
+    unit_lines: Vec<(Files, LineTables)>,
+    files: &mut Files,
+) -> std::result::Result<LineTables, DwarfError> {
+    let merged = unit_lines
+        .into_iter()
+        .map(|(unit_files, tables)| {
+            let ids = unit_files
+                .paths()
+                .iter()
+                .map(|path| files.intern(path.clone()))
+                .collect::<Vec<_>>();
+            (tables, ids)
+        })
+        .collect::<Vec<_>>();
+    let line_tables = LineTables::concat(&merged)?;
+    crate::model::free(merged, line_tables.rows.len());
+    Ok(line_tables)
+}
+
 fn load_functions_and_lines<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
@@ -296,54 +360,13 @@ fn load_functions_and_lines<'data>(
         },
         || {
             let _phase = microscope_infra::span!("lines");
-            catalog
-                .units
-                .par_iter()
-                .enumerate()
-                .filter(|(_, unit)| !is_type_unit(unit))
-                .map(|(unit_index, unit)| {
-                    let mut unit_files = Files::default();
-                    let mut tables = LineTables::default();
-                    let program = catalog.units.line_program(unit);
-                    let remap = loaded_debug_map.and_then(|loaded| {
-                        let group = catalog.units.group_of(unit_index)?;
-                        loaded.objects.get(group).map(|obj| &obj.remap)
-                    });
-                    load_lines_remapped(
-                        dwarf,
-                        unit,
-                        program,
-                        &catalog.code,
-                        None,
-                        remap,
-                        &mut unit_files,
-                        &mut tables,
-                    )
-                    .map_err(|error| {
-                        error.within(|| format!("the line program of {}", describe_unit(unit)))
-                    })?;
-                    Ok::<_, DwarfError>((unit_files, tables))
-                })
-                .collect::<Vec<_>>()
+            load_unit_lines(dwarf, catalog, None, None, loaded_debug_map)
         },
     );
     let function_metadata = function_metadata?;
-    let unit_lines = first_error(unit_lines)?;
+    let unit_lines = unit_lines?;
     let _phase = microscope_infra::span!("lines.merge");
-
-    let unit_lines = unit_lines
-        .into_iter()
-        .map(|(unit_files, tables)| {
-            let ids = unit_files
-                .paths()
-                .iter()
-                .map(|path| files.intern(path.clone()))
-                .collect::<Vec<_>>();
-            (tables, ids)
-        })
-        .collect::<Vec<_>>();
-    let line_tables = LineTables::concat(&unit_lines)?;
-    crate::model::free(unit_lines, line_tables.rows.len());
+    let line_tables = merge_unit_lines(unit_lines, files)?;
     microscope_infra::count!("line_rows", line_tables.rows.len());
 
     Ok((function_metadata, line_tables))
@@ -993,11 +1016,7 @@ pub(super) fn load_image(
         limits,
     )?;
 
-    let endian = if object.is_little_endian() {
-        RunTimeEndian::Little
-    } else {
-        RunTimeEndian::Big
-    };
+    let endian = endian_of(&object);
 
     let LoadedDwarfBase {
         dwarf,

@@ -417,36 +417,42 @@ fn elf_with_dwarf(dwarf: &mut gimli::write::DwarfUnit) -> Vec<u8> {
 }
 
 fn elf_with_debug_sections(debug: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let mut elf = object::write::Object::new(
-        object::BinaryFormat::Elf,
-        object::Architecture::X86_64,
-        object::Endianness::Little,
-    );
-    let text = elf.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
-    elf.append_section_data(text, &[0xc3; 16], 16);
-
-    let note = elf.add_section(
-        Vec::new(),
-        b".note.gnu.build-id".to_vec(),
-        object::SectionKind::Note,
-    );
     let mut build_id = Vec::new();
     build_id.extend_from_slice(&4_u32.to_le_bytes());
     build_id.extend_from_slice(&20_u32.to_le_bytes());
     build_id.extend_from_slice(&object::elf::NT_GNU_BUILD_ID.to_le_bytes());
     build_id.extend_from_slice(b"GNU\0");
     build_id.extend_from_slice(&[0xab; 20]);
-    elf.append_section_data(note, &build_id, 4);
 
+    let mut sections: Vec<RawElfSection<'_>> = vec![
+        (
+            b".text",
+            object::elf::SHT_PROGBITS,
+            u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
+            0x1000,
+            16,
+            &[0xc3; 16],
+        ),
+        (
+            b".note.gnu.build-id",
+            object::elf::SHT_NOTE,
+            u64::from(object::elf::SHF_ALLOC),
+            0x2000,
+            4,
+            &build_id,
+        ),
+    ];
     for (name, data) in debug.iter().filter(|(_, data)| !data.is_empty()) {
-        let section = elf.add_section(
-            Vec::new(),
-            name.as_bytes().to_vec(),
-            object::SectionKind::Debug,
-        );
-        elf.append_section_data(section, data, 1);
+        sections.push((
+            name.as_bytes(),
+            object::elf::SHT_PROGBITS,
+            0,
+            0,
+            1,
+            data.as_slice(),
+        ));
     }
-    elf.write().unwrap()
+    elf_with_raw_sections(0, &sections)
 }
 
 fn uleb128(out: &mut Vec<u8>, mut value: u64) {
@@ -1088,19 +1094,60 @@ fn gopclntab_supports_go118_magic_in_addition_to_go120() {
     build_note.extend_from_slice(b"GNU\0");
     build_note.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
 
+    let raw = elf_with_raw_sections(
+        0x40_1000,
+        &[
+            (
+                b".text",
+                object::elf::SHT_PROGBITS,
+                u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
+                0x40_1000,
+                16,
+                &[0x90; 0x40],
+            ),
+            (
+                b".note.gnu.build-id",
+                object::elf::SHT_NOTE,
+                u64::from(object::elf::SHF_ALLOC),
+                0x40_2000,
+                4,
+                &build_note,
+            ),
+            (
+                b".gopclntab",
+                object::elf::SHT_PROGBITS,
+                u64::from(object::elf::SHF_ALLOC),
+                0x40_3000,
+                8,
+                &pclntab,
+            ),
+        ],
+    );
+
+    let (index, meta) = crate::parse_object(&raw, &ParseBudget::SERVER).expect("parse Go 1.18 ELF");
+    assert!(meta.has_gopclntab);
+    let resolved = index.lookup(0x40_1008);
+    assert_eq!(resolved.first().map(|f| f.name.as_str()), Some("main.main"));
+}
+
+type RawElfSection<'a> = (&'a [u8], u32, u64, u64, usize, &'a [u8]);
+
+fn elf_with_raw_sections(entry: u64, sections: &[RawElfSection<'_>]) -> Vec<u8> {
     let mut raw = Vec::new();
     let mut writer = object::write::elf::Writer::new(object::Endianness::Little, true, &mut raw);
-    let text_name = writer.add_section_name(b".text");
-    let note_name = writer.add_section_name(b".note.gnu.build-id");
-    let pcln_name = writer.add_section_name(b".gopclntab");
+    let names: Vec<_> = sections
+        .iter()
+        .map(|(name, ..)| writer.add_section_name(name))
+        .collect();
     writer.reserve_file_header();
     writer.reserve_null_section_index();
-    writer.reserve_section_index();
-    let text_off = writer.reserve(0x40, 16);
-    writer.reserve_section_index();
-    let note_off = writer.reserve(build_note.len(), 4);
-    writer.reserve_section_index();
-    let pcln_off = writer.reserve(pclntab.len(), 8);
+    let offsets: Vec<_> = sections
+        .iter()
+        .map(|(_, _, _, _, align, data)| {
+            writer.reserve_section_index();
+            writer.reserve(data.len(), *align)
+        })
+        .collect();
     writer.reserve_shstrtab_section_index();
     writer.reserve_shstrtab();
     writer.reserve_section_headers();
@@ -1110,60 +1157,34 @@ fn gopclntab_supports_go118_magic_in_addition_to_go120() {
             abi_version: 0,
             e_type: object::elf::ET_EXEC,
             e_machine: object::elf::EM_X86_64,
-            e_entry: 0x40_1000,
+            e_entry: entry,
             e_flags: 0,
         })
         .unwrap();
-    writer.write_align(16);
-    writer.write(&[0x90; 0x40]);
-    writer.write_align(4);
-    writer.write(&build_note);
-    writer.write_align(8);
-    writer.write(&pclntab);
+    for (_, _, _, _, align, data) in sections {
+        writer.write_align(*align);
+        writer.write(data);
+    }
     writer.write_shstrtab();
     writer.write_null_section_header();
-    writer.write_section_header(&object::write::elf::SectionHeader {
-        name: Some(text_name),
-        sh_type: object::elf::SHT_PROGBITS,
-        sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
-        sh_addr: 0x40_1000,
-        sh_offset: text_off as u64,
-        sh_size: 0x40,
-        sh_link: 0,
-        sh_info: 0,
-        sh_addralign: 16,
-        sh_entsize: 0,
-    });
-    writer.write_section_header(&object::write::elf::SectionHeader {
-        name: Some(note_name),
-        sh_type: object::elf::SHT_NOTE,
-        sh_flags: u64::from(object::elf::SHF_ALLOC),
-        sh_addr: 0x40_2000,
-        sh_offset: note_off as u64,
-        sh_size: build_note.len() as u64,
-        sh_link: 0,
-        sh_info: 0,
-        sh_addralign: 4,
-        sh_entsize: 0,
-    });
-    writer.write_section_header(&object::write::elf::SectionHeader {
-        name: Some(pcln_name),
-        sh_type: object::elf::SHT_PROGBITS,
-        sh_flags: u64::from(object::elf::SHF_ALLOC),
-        sh_addr: 0x40_3000,
-        sh_offset: pcln_off as u64,
-        sh_size: pclntab.len() as u64,
-        sh_link: 0,
-        sh_info: 0,
-        sh_addralign: 8,
-        sh_entsize: 0,
-    });
+    for ((name, &(_, sh_type, sh_flags, sh_addr, align, data)), offset) in
+        names.into_iter().zip(sections).zip(offsets)
+    {
+        writer.write_section_header(&object::write::elf::SectionHeader {
+            name: Some(name),
+            sh_type,
+            sh_flags,
+            sh_addr,
+            sh_offset: offset as u64,
+            sh_size: data.len() as u64,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: align as u64,
+            sh_entsize: 0,
+        });
+    }
     writer.write_shstrtab_section_header();
-
-    let (index, meta) = crate::parse_object(&raw, &ParseBudget::SERVER).expect("parse Go 1.18 ELF");
-    assert!(meta.has_gopclntab);
-    let resolved = index.lookup(0x40_1008);
-    assert_eq!(resolved.first().map(|f| f.name.as_str()), Some("main.main"));
+    raw
 }
 
 #[test]

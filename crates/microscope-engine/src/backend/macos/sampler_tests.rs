@@ -11,39 +11,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::profiler::{Profile, RecordOptions, SampleSource, StackView, record};
 
 use super::perf::{EventOptions, LaunchOptions, Source, launch};
 
-static SEQ: AtomicU64 = AtomicU64::new(1);
+use super::test_util::compile_c;
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let id = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "microscope-sampler-test-{}-{tag}-{id}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    dir
-}
-
-fn compile_c(dir: &Path, name: &str, src: &str, extra_flags: &[&str]) -> PathBuf {
-    let c_path = dir.join(format!("{name}.c"));
-    let bin = dir.join(name);
-    fs::write(&c_path, src).expect("write C fixture");
-    let status = Command::new("clang")
-        .args(["-arch", "arm64", "-O1", "-g", "-fno-omit-frame-pointer"])
-        .args(extra_flags)
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&bin)
-        .status()
-        .expect("run clang");
-    assert!(status.success(), "clang failed for {name}");
-    bin
+    super::test_util::temp_dir("sampler", tag)
 }
 
 fn default_clock_options(rate: u32) -> RecordOptions {

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+use crate::backend::syscalls::RateLimiter;
 use crate::model::{Pid, Tid};
 use crate::syscalls::captures::{self, Limits, Memory};
 use crate::syscalls::{
@@ -182,45 +183,6 @@ pub(super) struct BreakerConfig {
     pub follow: bool,
     pub stacks: Option<super::stacks::SharedStacks>,
     pub kept_per_second: Option<u32>,
-}
-
-/// Per-second simple rate-limiter for `--syscall-cap`.
-struct RateLimiter {
-    limit: u32,
-    window_start_ns: u64,
-    kept_in_window: u32,
-    dropped_in_window: u64,
-}
-
-impl RateLimiter {
-    const fn new(limit: u32) -> Self {
-        Self {
-            limit,
-            window_start_ns: 0,
-            kept_in_window: 0,
-            dropped_in_window: 0,
-        }
-    }
-
-    /// Returns `(keep, flushed_loss_count)` for an event at `now_ns`.
-    fn allow(&mut self, now_ns: u64) -> (bool, u64) {
-        if self.window_start_ns == 0 {
-            self.window_start_ns = now_ns;
-        }
-        let mut flushed = 0;
-        if now_ns.saturating_sub(self.window_start_ns) >= 1_000_000_000 {
-            flushed = std::mem::take(&mut self.dropped_in_window);
-            self.window_start_ns = now_ns;
-            self.kept_in_window = 0;
-        }
-        if self.kept_in_window < self.limit {
-            self.kept_in_window += 1;
-            (true, flushed)
-        } else {
-            self.dropped_in_window += 1;
-            (false, flushed)
-        }
-    }
 }
 
 /// Raw stack snapshot captured while a thread is stopped on syscall exit,

@@ -3,14 +3,14 @@ use std::collections::HashMap;
 use microscope_visualizer::{
     Anchor, Circle, Color, Context, Drawing, Input, Line, Marks, Rect, Result, Stroke, Text,
     stats::quantile,
-    text::{fits, round, short, truncate},
-    ticks::{Axis, label},
-    value::{Value, exact, name_of, numbers},
+    text::{fits, short, truncate},
+    ticks::Axis,
+    value::{Value, name_of, numbers},
 };
 
+use crate::chart::{ChartFrame, finite_bounds, host_width, line_legend, plural, previous, say};
+
 const HEIGHT: f64 = 280.0;
-const LEFT: f64 = 56.0;
-const TOP: f64 = 26.0;
 const MOST_OUTLIERS: usize = 1_000;
 
 struct Group {
@@ -40,10 +40,6 @@ struct Bars {
     label: String,
 }
 
-fn say(v: f64) -> String {
-    exact(&Value::Null, 0, v)
-}
-
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let theme = &ctx.theme;
     let raw = input.raw();
@@ -57,54 +53,31 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         return Err("`groups` holds no groups".to_owned());
     }
     let errors = errors_of(&raw, &groups)?;
-    let before: HashMap<String, f64> = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| groups_of(&old.raw(), None).ok())
+    let before: HashMap<String, f64> = previous(ctx, |old| groups_of(old, None))
         .map(|old| old.into_iter().map(|g| (g.name, g.stats.median)).collect())
         .unwrap_or_default();
 
-    let ends = groups
-        .iter()
-        .flat_map(|g| [g.stats.min, g.stats.max])
-        .chain(
-            errors
-                .each
-                .iter()
-                .flatten()
-                .flat_map(|(mean, half)| [mean - half, mean + half]),
-        );
-    let (mut lo, mut hi) = ends
-        .filter(|v| v.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
-    if lo > hi {
-        (lo, hi) = (0.0, 1.0);
-    }
+    let (lo, hi) = finite_bounds(
+        groups
+            .iter()
+            .flat_map(|g| [g.stats.min, g.stats.max])
+            .chain(
+                errors
+                    .each
+                    .iter()
+                    .flatten()
+                    .flat_map(|(mean, half)| [mean - half, mean + half]),
+            ),
+    )
+    .unwrap_or((0.0, 1.0));
 
-    let width = round(ctx.host().width.clamp(320.0, 1600.0));
-    let (right, bottom) = (width - 16.0, HEIGHT - 40.0);
+    let frame = ChartFrame::new(host_width(ctx, 1600.0), HEIGHT, 56.0, 16.0, 26.0, 40.0);
     let axis = Axis::around(lo, hi);
-    let to_y = |v: f64| bottom - axis.place(v) * (bottom - TOP);
+    let to_y = |v: f64| frame.to_y(&axis, v);
     let mut marks = Marks::new();
-    for &tick in &axis.ticks {
-        marks.add(
-            Line::new([LEFT, to_y(tick)], [right, to_y(tick)]).stroke(if tick == 0.0 {
-                theme.ink3
-            } else {
-                theme.line
-            }),
-        );
-        marks.add(
-            Text::new([LEFT - 6.0, to_y(tick)], label(tick))
-                .size(11.0)
-                .anchor(Anchor::Right)
-                .fill(theme.ink3),
-        );
-    }
+    frame.draw_y_grid(&mut marks, theme, &axis.ticks, to_y);
 
-    let slot = (right - LEFT) / groups.len() as f64;
+    let slot = (frame.right - frame.left) / groups.len() as f64;
     let bar = (slot * 0.4).clamp(6.0, 36.0);
     let (blue, orange) = (theme.series(0), theme.series(1));
     let (mut outliers, mut hidden) = (0, 0);
@@ -117,7 +90,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         },
     ) in groups.iter().enumerate()
     {
-        let middle = LEFT + slot * k as f64 + slot / 2.0;
+        let middle = frame.left + slot * k as f64 + slot / 2.0;
         let error = errors.each.as_ref().map(|each| each[k]);
         let cx = middle - if error.is_some() { bar / 2.0 } else { 0.0 };
 
@@ -217,15 +190,18 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             );
         }
         marks.add(
-            Text::new([middle, bottom + 15.0], truncate(name, fits(slot, 6.4)))
-                .size(11.0)
-                .anchor(Anchor::BaselineCenter)
-                .fill(theme.ink2)
-                .tooltip(name.clone()),
+            Text::new(
+                [middle, frame.bottom + 15.0],
+                truncate(name, fits(slot, 6.4)),
+            )
+            .size(11.0)
+            .anchor(Anchor::BaselineCenter)
+            .fill(theme.ink2)
+            .tooltip(name.clone()),
         );
         if let Some(n) = stats.n {
             marks.add(
-                Text::new([middle, bottom + 28.0], format!("n={n}"))
+                Text::new([middle, frame.bottom + 28.0], format!("n={n}"))
                     .size(10.0)
                     .anchor(Anchor::BaselineCenter)
                     .fill(theme.ink3),
@@ -233,23 +209,17 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         }
     }
     if errors.each.is_some() {
-        marks.add(
-            Line::new([right - 110.0, 10.0], [right - 98.0, 10.0])
-                .stroke(Stroke::new(orange).width(2.0)),
-        );
-        marks.add(
-            Text::new([right - 94.0, 10.0], format!("mean {}", errors.label))
-                .size(11.0)
-                .anchor(Anchor::Left)
-                .fill(theme.ink2),
+        let text = format!("mean {}", errors.label);
+        line_legend(
+            &mut marks,
+            theme,
+            frame.right - 110.0,
+            10.0,
+            [(text.as_str(), orange)],
         );
     }
 
-    let mut caption = vec![format!(
-        "{} {}",
-        groups.len(),
-        if groups.len() == 1 { "group" } else { "groups" }
-    )];
+    let mut caption = vec![plural(groups.len(), "group", "groups")];
     if groups.iter().any(|g| g.stats.n.is_some()) {
         caption.extend([
             "quartiles: linear (type 7)".to_owned(),
@@ -262,8 +232,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         String::new()
     };
     caption.push(format!(
-        "{outliers} {}{undrawn}",
-        if outliers == 1 { "outlier" } else { "outliers" }
+        "{}{undrawn}",
+        plural(outliers, "outlier", "outliers")
     ));
     let odd: usize = groups.iter().map(|g| g.stats.odd).sum();
     if odd > 0 {
@@ -272,12 +242,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     if !before.is_empty() {
         caption.push("tick = median at the stop before".to_owned());
     }
-    Ok(Drawing {
-        width: (width as u32).max(1),
-        height: HEIGHT as u32,
-        caption: Some(caption.join(", ")),
-        marks,
-    })
+    Ok(frame.finish(marks, caption))
 }
 
 fn groups_of(input: &Value<'_>, path: Option<&str>) -> Result<Vec<Group>> {

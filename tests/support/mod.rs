@@ -127,6 +127,10 @@ impl ExternalProcess {
         Self::handshake(&mut Command::new(path))
     }
 
+    pub fn spawn_args(path: &Path, args: &[&str]) -> Self {
+        Self::handshake(Command::new(path).args(args))
+    }
+
     pub fn exec_gate(program: &Path, arguments: &[&str]) -> Self {
         Self::handshake(
             Command::new("sh")
@@ -199,7 +203,12 @@ impl ExternalProcess {
     }
 
     pub fn spawn_running(path: &Path) -> Self {
+        Self::spawn_running_args(path, &[])
+    }
+
+    pub fn spawn_running_args(path: &Path, args: &[&str]) -> Self {
         let child = Command::new(path)
+            .args(args)
             .spawn()
             .unwrap_or_else(|error| panic!("spawn {}: {error}", path.display()));
 
@@ -426,6 +435,7 @@ pub struct Scenario {
     last_revision: u64,
     last_exit: Option<ExitStatus>,
     stop_check: Option<StopCheck>,
+    default_args: Vec<std::ffi::OsString>,
 }
 
 impl Scenario {
@@ -454,6 +464,16 @@ impl Scenario {
 
     pub fn launch(fixture: &str) -> Self {
         Self::for_fixture(fixture, Self::fixture(fixture))
+    }
+
+    pub fn launch_mode(fixture: &str, mode: &str) -> Self {
+        Self::for_fixture(format!("{fixture}:{mode}"), Self::fixture(fixture)).with_args(&[mode])
+    }
+
+    #[must_use]
+    pub fn with_args(mut self, args: &[&str]) -> Self {
+        self.default_args = args.iter().map(std::ffi::OsString::from).collect();
+        self
     }
 
     pub fn for_fixture(name: impl Into<String>, fixture: impl AsRef<Path>) -> Self {
@@ -499,6 +519,7 @@ impl Scenario {
             last_revision: 0,
             last_exit: None,
             stop_check: None,
+            default_args: Vec::new(),
         }
     }
 
@@ -523,6 +544,76 @@ impl Scenario {
     pub async fn add_breakpoint(&mut self, name: &str) -> Breakpoint {
         self.add_breakpoint_spec(BreakpointSpec::Function(name.to_owned()))
             .await
+    }
+
+    pub async fn bp(&mut self, name: &str) -> Breakpoint {
+        self.add_breakpoint(name).await
+    }
+
+    pub async fn run_to(&mut self, name: &str) -> StopReason {
+        let bp = self.add_breakpoint(name).await;
+        let reason = self.run_to_stop().await;
+        assert!(
+            matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.iter().any(|h| h.breakpoint == bp.id)),
+            "scenario '{}': expected stop at breakpoint {name} ({}), got {reason:?}",
+            self.name,
+            bp.id
+        );
+        reason
+    }
+
+    pub async fn run_to_line(&mut self, path: &str, line: u64) -> StopReason {
+        let bp = self.add_source_breakpoint(path, line).await;
+        let reason = self.run_to_stop().await;
+        assert!(
+            matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.iter().any(|h| h.breakpoint == bp.id)),
+            "scenario '{}': expected stop at {path}:{line} ({}), got {reason:?}",
+            self.name,
+            bp.id
+        );
+        reason
+    }
+
+    pub async fn vars(&self) -> Vec<microscope::Variable> {
+        self.operation("variables", self.handle.variables())
+            .await
+            .variables
+            .to_vec()
+    }
+
+    pub async fn eval(&self, text: &str) -> microscope::Evaluation {
+        let expression =
+            microscope::Expression::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"));
+        self.operation(text, self.handle.evaluate(&expression))
+            .await
+    }
+
+    pub async fn eval_val(&self, text: &str) -> EvaluatedValue {
+        evaluate_value(self, text).await
+    }
+
+    pub async fn eval_i64(&self, text: &str) -> i64 {
+        let v = evaluate_value(self, text).await.signed();
+        i64::try_from(v).unwrap_or_else(|_| panic!("`{text}` value {v} does not fit i64"))
+    }
+
+    pub async fn eval_i128(&self, text: &str) -> i128 {
+        evaluate_value(self, text).await.signed()
+    }
+
+    pub async fn bt(&self) -> Backtrace {
+        self.operation("backtrace", self.handle.backtrace()).await
+    }
+
+    pub async fn step(&mut self, kind: StepKind) -> StopReason {
+        let reason = self.step_to_stop(kind).await;
+        assert_eq!(
+            reason,
+            StopReason::Step { kind },
+            "scenario '{}': expected {kind:?} step stop",
+            self.name
+        );
+        reason
     }
 
     pub async fn add_source_breakpoint(&mut self, path: &str, line: u64) -> Breakpoint {
@@ -588,7 +679,12 @@ impl Scenario {
         self.run_request(true).await
     }
 
-    pub async fn run_with_to_stop(&mut self, options: LaunchOptions) -> StopReason {
+    pub async fn run_with_to_stop(&mut self, mut options: LaunchOptions) -> StopReason {
+        if !self.default_args.is_empty() {
+            let mut arguments = self.default_args.clone();
+            arguments.extend(options.arguments);
+            options.arguments = arguments;
+        }
         let task = self.spawn_request(&format!("run {options:?}"), |handle| async move {
             handle.run_with(options).await
         });
@@ -821,8 +917,13 @@ impl Scenario {
 
     pub async fn start_running_with(
         &mut self,
-        options: LaunchOptions,
+        mut options: LaunchOptions,
     ) -> JoinHandle<Result<StopReason>> {
+        if !self.default_args.is_empty() {
+            let mut arguments = self.default_args.clone();
+            arguments.extend(options.arguments);
+            options.arguments = arguments;
+        }
         let task = self.spawn_request(&format!("run {options:?}"), |handle| async move {
             handle.run_with(options).await
         });
@@ -876,9 +977,23 @@ impl Scenario {
 
     fn run_task(&mut self, launch: bool) -> JoinHandle<Result<StopReason>> {
         let description = if launch { "run" } else { "continue" };
+        let default_args = if launch {
+            self.default_args.clone()
+        } else {
+            Vec::new()
+        };
         self.spawn_request(description, move |handle| async move {
             if launch {
-                handle.run().await
+                if default_args.is_empty() {
+                    handle.run().await
+                } else {
+                    handle
+                        .run_with(LaunchOptions {
+                            arguments: default_args,
+                            ..LaunchOptions::default()
+                        })
+                        .await
+                }
             } else {
                 handle.resume().await
             }
@@ -1253,6 +1368,44 @@ pub fn source_line(path: &str, marker: &str) -> u64 {
 
     u64::try_from(index + 1).expect("line fits u64")
 }
+
+pub fn line_number(path: &Path, marker: &str) -> LineNumber {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let index = text
+        .lines()
+        .position(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("{} has no line containing {marker:?}", path.display()));
+    LineNumber::new(u64::try_from(index + 1).expect("line fits u64")).expect("one-based line")
+}
+
+pub fn line_u32(path: &Path, marker: &str) -> u32 {
+    u32::try_from(line_number(path, marker).get()).expect("line fits u32")
+}
+
+/// Declares one `#[test]` or `#[tokio::test]` function per version/variant so
+/// `cargo nextest` runs each matrix entry as an independent parallel test case.
+#[allow(unused_macros, reason = "used by test binaries that include support")]
+macro_rules! matrix_test {
+    (sync $body:ident => [ $( $suffix:ident => $arg:expr ),* $(,)? ]) => {
+        $(
+            #[test]
+            fn $suffix() {
+                $body($arg);
+            }
+        )*
+    };
+    (async $body:ident => [ $( $suffix:ident => $arg:expr ),* $(,)? ]) => {
+        $(
+            #[tokio::test]
+            async fn $suffix() {
+                $body($arg).await;
+            }
+        )*
+    };
+}
+#[allow(unused_imports, reason = "re-exported for integration test modules")]
+pub(crate) use matrix_test;
 
 #[cfg_attr(not(target_os = "linux"), allow(clippy::missing_const_for_fn))]
 pub fn randomize_addresses() {

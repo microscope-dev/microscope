@@ -232,7 +232,7 @@ fn upload(args: &UploadArgs) -> Result<()> {
 }
 
 fn print_profile(result: &UploadCaptureResult) -> Result<()> {
-    let size = format_bytes(result.byte_len);
+    let size = crate::present::units::format_bytes_iec(result.byte_len);
     let redacted = match result.redacted_count {
         0 => String::new(),
         1 => ", 1 sensitive value redacted".to_owned(),
@@ -295,19 +295,4 @@ pub fn upload_file(
             name,
         },
     )
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "human-readable byte formatting needs only f64 precision"
-)]
-fn format_bytes(bytes: i64) -> String {
-    let b = bytes.max(0) as f64;
-    if b < 1024.0 {
-        format!("{bytes} B")
-    } else if b < 1024.0 * 1024.0 {
-        format!("{:.1} KiB", b / 1024.0)
-    } else {
-        format!("{:.1} MiB", b / (1024.0 * 1024.0))
-    }
 }

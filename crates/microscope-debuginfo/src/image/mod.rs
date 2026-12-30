@@ -34,6 +34,7 @@ mod tests;
 
 use std::marker::PhantomData;
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -110,11 +111,6 @@ impl<T> Span<T> {
     }
 
     #[must_use]
-    pub const fn cast<U>(self) -> Span<U> {
-        Span::new(self.first.get(), self.count.get())
-    }
-
-    #[must_use]
     #[expect(
         clippy::indexing_slicing,
         reason = "views call this only on spans of validated records, and each family's \
@@ -179,11 +175,25 @@ pub fn revisions() -> [u64; 3] {
     ]
 }
 
+#[derive(Debug, Default)]
+struct ImageCaches {
+    packages: OnceLock<packages::PackagesBlob>,
+    declarations: OnceLock<declarations::DeclarationsBlob>,
+    resumes: OnceLock<resumes::ResumesBlob>,
+    type_facts: OnceLock<type_facts::TypeFactsBlob>,
+    calls: OnceLock<calls::CallsBlob>,
+    facts: OnceLock<facts::FactsBlob>,
+    locations: OnceLock<locations::LocationsBlob>,
+    variables: OnceLock<variables::VariablesBlob>,
+    types: OnceLock<types::TypesBlob>,
+}
+
 #[derive(Debug)]
 pub struct Image {
     bytes: AlignedBytes,
     tables: [Option<Placed>; TableKind::COUNT],
     target: microscope_core::TargetDescription,
+    caches: ImageCaches,
 }
 
 impl Image {
@@ -206,6 +216,7 @@ impl Image {
             bytes,
             tables,
             target,
+            caches: ImageCaches::default(),
         };
 
         let small = image.as_bytes().len() < validate::PARALLEL_VALIDATION;
@@ -293,6 +304,44 @@ impl Image {
         );
 
         bytes.unwrap_or_default()
+    }
+
+    const fn caches(&self) -> &ImageCaches {
+        &self.caches
+    }
+
+    pub(super) fn access_rkyv<T>(&self, kind: TableKind) -> Result<Option<&T::Archived>, String>
+    where
+        T: rkyv::Archive,
+        T::Archived: for<'b> rkyv::bytecheck::CheckBytes<
+                rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>,
+            >,
+    {
+        let Some(placed) = self.placed(kind) else {
+            return Ok(None);
+        };
+        let bytes = self
+            .bytes
+            .get(placed.offset..placed.offset + placed.length)
+            .ok_or_else(|| format!("{kind:?} lies outside the image"))?;
+        rkyv::access::<T::Archived, rkyv::rancor::Error>(bytes)
+            .map(Some)
+            .map_err(|error| format!("{kind:?} is malformed: {error}"))
+    }
+
+    #[must_use]
+    pub fn decode_rkyv<T>(&self, kind: TableKind) -> Option<T>
+    where
+        T: rkyv::Archive,
+        T::Archived: for<'b> rkyv::bytecheck::CheckBytes<
+                rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>,
+            > + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+    {
+        let bytes = self.bytes(kind);
+        if bytes.is_empty() {
+            return None;
+        }
+        rkyv::from_bytes::<T, rkyv::rancor::Error>(bytes).ok()
     }
 }
 
@@ -415,6 +464,47 @@ impl<'a> Builder<'a> {
         }
 
         self
+    }
+
+    pub fn rkyv<T>(&mut self, kind: TableKind, value: &T) -> Result<&mut Self, ImageError>
+    where
+        T: for<'b> rkyv::Serialize<
+                rkyv::api::high::HighSerializer<
+                    rkyv::util::AlignedVec,
+                    rkyv::ser::allocator::ArenaHandle<'b>,
+                    rkyv::rancor::Error,
+                >,
+            >,
+    {
+        self.rkyv_with_capacity(kind, value, 0)
+    }
+
+    pub fn rkyv_with_capacity<T>(
+        &mut self,
+        kind: TableKind,
+        value: &T,
+        capacity: usize,
+    ) -> Result<&mut Self, ImageError>
+    where
+        T: for<'b> rkyv::Serialize<
+                rkyv::api::high::HighSerializer<
+                    rkyv::util::AlignedVec,
+                    rkyv::ser::allocator::ArenaHandle<'b>,
+                    rkyv::rancor::Error,
+                >,
+            >,
+    {
+        let bytes = rkyv::api::high::to_bytes_in::<_, rkyv::rancor::Error>(
+            value,
+            rkyv::util::AlignedVec::with_capacity(capacity),
+        )
+        .map_err(|error| ImageError::Malformed(error.to_string()))?;
+        if !bytes.is_empty() {
+            let length = bytes.len();
+            self.add(kind, 1, length, TableBytes::Owned(Box::new(bytes)));
+        }
+
+        Ok(self)
     }
 
     pub fn absorb(&mut self, other: Self) -> &mut Self {

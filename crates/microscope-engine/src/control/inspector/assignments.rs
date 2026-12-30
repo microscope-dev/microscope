@@ -536,11 +536,8 @@ pub(in crate::control) fn javascript_assignment<P: LiveTraceOps>(
         return Err("the thread has a signal to take first; continue it".into());
     }
 
-    let bound =
-        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or("the frame's runtime is no longer loaded")?;
+    let bound = super::bound_runtime(ctrl, inferior, runtime)
+        .ok_or("the frame's runtime is no longer loaded")?;
     let mut budget = crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
     let unavailable = |failure: InterpretedFailure| -> Arc<str> {
         match failure {
@@ -596,11 +593,7 @@ pub(in crate::control) fn await_javascript_assignment<P: LiveTraceOps>(
     runtime: RuntimeId,
     assignment: Option<Assigning>,
 ) {
-    if let Some(inspector) = ctrl
-        .session
-        .inferior_mut()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-    {
+    if let Some(inspector) = super::inspector_mut(ctrl, runtime) {
         inspector.assigning = assignment;
     }
 }
@@ -613,11 +606,7 @@ pub(super) fn assignment_replied<P: LiveTraceOps>(
     use super::super::Edit;
     use super::super::internal_stops::queue_internal_edit;
 
-    let Some(inspector) = ctrl
-        .session
-        .inferior_mut()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-    else {
+    let Some(inspector) = super::inspector_mut(ctrl, runtime) else {
         return Ok(());
     };
     let (Some(_), Some(assignment)) = (inspector.status.link(), inspector.assigning.as_mut())

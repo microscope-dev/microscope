@@ -100,17 +100,3 @@ pub fn write_debug_state(port: &SendRight, state: &ArmDebugState64) -> Result<()
     sys::thread_set_debug_state64(port, state)
         .map_err(|e| map_thread_error("thread_set_state(ARM_DEBUG_STATE64)", e))
 }
-
-#[cfg(test)]
-#[must_use]
-pub fn self_has_thread_named(needle: &str) -> bool {
-    let Ok(self_task) = sys::self_task_send_right() else {
-        return false;
-    };
-    let Ok(ports) = sys::task_threads(&self_task) else {
-        return false;
-    };
-    ports
-        .iter()
-        .any(|port| sys::thread_extended_name(port).as_deref() == Some(needle))
-}

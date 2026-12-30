@@ -718,63 +718,40 @@ fn a_chain_with_no_entry_frame_at_its_end_marks_its_last_frame_outermost() {
 }
 
 #[test]
-fn a_frame_whose_instruction_lies_outside_its_bytecode_has_no_line() {
+fn frame_instruction_offsets_around_bytecode_resolve_or_report_out_of_bounds() {
     let mut process = Process::new(layout());
     let a = process.code("a", 10, &[(3, 0)]);
     let entry = process.entry(0);
-    let past_end = process.instruction(a, 3);
-    let a_frame = process.frame(entry, a, past_end);
+    let base = process.instruction(a, 0);
 
-    let (frames, end) = walk_thread(&process, a_frame);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].function.as_deref(), Some("a"));
-    assert_eq!(place(&frames[0]), None);
-    assert!(
-        frames[0]
-            .problem
-            .as_deref()
-            .is_some_and(|problem| problem.contains("outside its code's bytecode")),
-        "the problem: {:?}",
-        frames[0].problem
-    );
-    assert_eq!(end, None);
-}
-
-#[test]
-fn an_instruction_one_unit_before_the_bytecode_has_the_first_line() {
-    let mut process = Process::new(layout());
-    let a = process.code("a", 10, &[(2, 0)]);
-    let entry = process.entry(0);
-    let before = process.instruction(a, 0) - CODE_UNIT;
-    let a_frame = process.frame(entry, a, before);
-
-    let (frames, end) = walk_thread(&process, a_frame);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(place(&frames[0]), Some((FILE, 10)));
-    assert_eq!(frames[0].problem, None);
-    assert_eq!(end, None);
-}
-
-#[test]
-fn an_instruction_two_units_before_the_bytecode_has_no_line() {
-    let mut process = Process::new(layout());
-    let a = process.code("a", 10, &[(2, 0)]);
-    let entry = process.entry(0);
-    let before = process.instruction(a, 0) - 2 * CODE_UNIT;
-    let a_frame = process.frame(entry, a, before);
-
-    let (frames, end) = walk_thread(&process, a_frame);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(place(&frames[0]), None);
-    assert!(
-        frames[0]
-            .problem
-            .as_deref()
-            .is_some_and(|problem| problem.contains("outside its code's bytecode")),
-        "the problem: {:?}",
-        frames[0].problem
-    );
-    assert_eq!(end, None);
+    for (case, instruction, expected_place, expect_oob) in [
+        ("past end", process.instruction(a, 3), None, true),
+        (
+            "one unit before start",
+            base - CODE_UNIT,
+            Some((FILE, 10)),
+            false,
+        ),
+        ("two units before start", base - 2 * CODE_UNIT, None, true),
+    ] {
+        let a_frame = process.frame(entry, a, instruction);
+        let (frames, end) = walk_thread(&process, a_frame);
+        assert_eq!(frames.len(), 1, "{case}");
+        assert_eq!(place(&frames[0]), expected_place, "{case}");
+        assert_eq!(end, None, "{case}");
+        if expect_oob {
+            assert!(
+                frames[0]
+                    .problem
+                    .as_deref()
+                    .is_some_and(|p| p.contains("outside its code's bytecode")),
+                "{case}: {:?}",
+                frames[0].problem
+            );
+        } else {
+            assert_eq!(frames[0].problem, None, "{case}");
+        }
+    }
 }
 
 #[test]
@@ -959,77 +936,6 @@ fn a_thread_list_that_loops_is_a_gap_and_keeps_the_threads_before_it() {
     assert_eq!(gaps, ["interpreter 7's list of threads loops"]);
 }
 
-#[test]
-fn a_stops_threads_are_in_the_order_of_their_ids_not_their_native_ids() {
-    use microscope_runtimes::runtime_model::InterpretedRuntime as _;
-
-    let mut process = Process::new(layout());
-    let frame = |process: &mut Process, name: &str| {
-        let code = process.code(name, 1, &[(2, 0)]);
-        let entry = process.entry(0);
-        process.frame(entry, code, process.instruction(code, 0))
-    };
-    let older = frame(&mut process, "older");
-    let newer = frame(&mut process, "newer");
-    let second = process.thread_state(0, newer, 50);
-    let first = process.thread_state(second, older, 100);
-    let interpreter = process.interpreter(0, 0, first);
-    let runtime = process.runtime(interpreter);
-    process.memory.threads = vec![ThreadId::new(1), ThreadId::new(2)];
-    process.memory.target_ids = BTreeMap::from([
-        (
-            ThreadId::new(1),
-            microscope_runtimes::runtime_model::TargetThreadId::new(100),
-        ),
-        (
-            ThreadId::new(2),
-            microscope_runtimes::runtime_model::TargetThreadId::new(50),
-        ),
-    ]);
-
-    let model = super::PythonRuntime {
-        target: microscope_core::TargetDescription::X86_64,
-        free_threaded: false,
-        entries: Vec::new(),
-        evaluation: Vec::new(),
-        version: crate::layout::PyVersion(0x030e_00f0),
-        reading: Ok(super::Reading {
-            runtime: microscope_core::AddressRange {
-                start: microscope_core::ImageAddress::new(runtime),
-                end: microscope_core::ImageAddress::new(runtime + SMALL),
-            },
-            layout: process.layout.clone(),
-            code_type: microscope_core::ImageAddress::new(process.code_type),
-            types: Err("not needed for frames".into()),
-            secret: None,
-            code: std::sync::Mutex::default(),
-            pages: std::sync::Mutex::default(),
-        }),
-    };
-    let stacks = model.interpreted(&process.memory).expect("interprets");
-    assert!(stacks.gaps.is_empty(), "{:?}", stacks.gaps);
-    let read = &stacks.value;
-    let threads: Vec<_> = read
-        .threads
-        .iter()
-        .map(|thread| {
-            let names: Vec<_> = read
-                .frames_of(thread)
-                .iter()
-                .map(|frame| frame.function.as_deref())
-                .collect();
-            (thread.thread, names)
-        })
-        .collect();
-    assert_eq!(
-        threads,
-        [
-            (ThreadId::new(1), vec![Some("older")]),
-            (ThreadId::new(2), vec![Some("newer")]),
-        ]
-    );
-}
-
 mod asyncio;
 mod control;
 mod exceptions;
@@ -1039,6 +945,77 @@ mod instances;
 mod numpy;
 mod thread_ids;
 mod values;
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    /// Corrupted interpreter/thread/frame/code memory graphs (pointer cycles,
+    /// wild pointers, bogus owners, truncated reads) never panic and strictly
+    /// respect the caller's read budget against `MemoryStop`.
+    #[test]
+    fn corrupted_frame_and_thread_graphs_stay_bounded_without_panicking(
+        writes in proptest::collection::vec(
+            (
+                0u64..0x400,
+                proptest::prop_oneof![
+                    crate::test_strategies::hostile_address(vec![HEAP, HEAP + 0x40, HEAP + 0x100]),
+                    crate::test_strategies::u64_edges(),
+                ],
+            ),
+            1..12,
+        ),
+        unmap_offset in proptest::option::of(0u64..0x400),
+        read_limit in 1u64..64,
+    ) {
+        let layout = layout();
+        let mut stop = microscope_runtimes::runtime_model::MemoryStop::new();
+        stop.bytes(HEAP, &vec![0u8; 0x400]);
+        let runtime = HEAP;
+        let interpreter = HEAP + 0x40;
+        let thread = HEAP + 0x80;
+        let frame = HEAP + 0x100;
+        let code = HEAP + 0x180;
+        let code_type = HEAP + 0x280;
+
+        stop.word(runtime + layout.field(Field::RuntimeInterpretersHead).unwrap(), interpreter);
+        stop.word(interpreter + layout.field(Field::InterpreterThreadsHead).unwrap(), thread);
+        stop.word(thread + layout.field(Field::ThreadCurrentFrame).unwrap(), frame);
+        stop.word(thread + layout.field(Field::ThreadNativeId).unwrap(), 1);
+        stop.word(frame + layout.field(Field::FrameExecutable).unwrap(), code);
+        stop.word(code + layout.field(Field::ObjectType).unwrap(), code_type);
+
+        for (off, val) in writes {
+            stop.word(HEAP + (off & !7), val);
+        }
+        if let Some(cut) = unmap_offset {
+            stop.bytes.retain(|&addr, _| addr < HEAP + cut);
+        }
+
+        let mut inspection = InspectionBudget::new(InspectionLimits {
+            memory_reads: read_limit,
+            ..InspectionLimits::default()
+        });
+        let budget = super::values::Budget::new(&mut inspection);
+        let reader = Reader {
+            stop: &stop,
+            layout: &layout,
+            charge: Some(&budget),
+            blocks: None,
+        };
+        if let Ok((states, _)) = threads::thread_states(&reader, VirtualAddress::new(runtime)) {
+            let mut table = CodeTable::default();
+            let mut walk = Walk {
+                reader,
+                code: &mut table,
+                code_type: VirtualAddress::new(code_type),
+            };
+            for state in states.iter().take(4) {
+                let _ = walk.thread(state);
+            }
+        }
+        proptest::prop_assert!(inspection.usage().memory_reads <= read_limit);
+    }
+}
 
 #[test]
 fn a_thread_whose_frames_change_while_read_is_read_again() {

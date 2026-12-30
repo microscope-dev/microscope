@@ -383,7 +383,7 @@ fn seal_image(
                 crate::image::unwind::add_to(&mut builder, &mut strings, unwind)?;
             }
 
-            crate::image::extensions::add_to(&mut builder, &metadata.extensions);
+            crate::image::extensions::add_to(&mut builder, &metadata.extensions)?;
             Ok::<_, SealError>(())
         },
     );
@@ -418,7 +418,7 @@ fn encode_without_strings<'a>(
         .files
         .add_to(&mut builder, &mut paths)
         .ok_or("a source path holds a NUL, or the paths do not fit")?;
-    metadata.locations.add_to(&mut builder);
+    metadata.locations.add_to(&mut builder)?;
     crate::image::functions::add_code_to(
         &mut builder,
         &crate::image::functions::Code {

@@ -6,10 +6,14 @@
 
 use std::sync::Arc;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{Instruction, MemorySize, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSection, SectionKind};
 
 use super::symbols::ExtractorSymbols;
+use super::x86_eval::{
+    self, RegFile, imm32_mov as moves_immediate, is_self_test as tests, load_from as load,
+    near_branch as branch,
+};
 use crate::layout::{DispatchTable, EmbeddedBlob, NodeRelease, V8Version};
 use microscope_core::ImageAddress;
 
@@ -74,28 +78,7 @@ fn instructions_within(
         })
         .ok_or_else(|| -> Arc<str> { format!("no code at {address:#x}").into() })?;
 
-    let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
-    let mut kept = Vec::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        let prologue = instruction.mnemonic() == Mnemonic::Endbr64
-            || microscope_debuginfo::debug_info::x86_64::is_push_register(
-                &instruction,
-                Register::RBP,
-            )
-            || microscope_debuginfo::debug_info::x86_64::is_register_move(
-                &instruction,
-                Register::RBP,
-                Register::RSP,
-            );
-        if !prologue {
-            kept.push(instruction);
-        }
-        if matches!(instruction.mnemonic(), Mnemonic::Ret | Mnemonic::Jmp) {
-            break;
-        }
-    }
-    Ok(kept)
+    Ok(x86_eval::decode_accessor(bytes, address))
 }
 
 fn unexpected(what: &str, instruction: Option<&Instruction>) -> Arc<str> {
@@ -114,18 +97,6 @@ fn unexpected(what: &str, instruction: Option<&Instruction>) -> Arc<str> {
 
 fn load_into_rax(instruction: &Instruction, base: Register) -> Option<u64> {
     load(instruction, Register::RAX, base)
-}
-
-fn load(instruction: &Instruction, to: Register, base: Register) -> Option<u64> {
-    (instruction.mnemonic() == Mnemonic::Mov
-        && instruction.op_count() == 2
-        && instruction.op0_kind() == OpKind::Register
-        && instruction.op0_register() == to
-        && instruction.op1_kind() == OpKind::Memory
-        && instruction.memory_base() == base
-        && instruction.memory_index() == Register::None
-        && instruction.segment_prefix() == Register::None)
-        .then(|| instruction.memory_displacement64())
 }
 
 /// Locates V8's `JSDispatchTable` for leaptiering builds (V8 13.6+).
@@ -307,27 +278,6 @@ fn acquires(instruction: &Instruction, group: Register) -> bool {
         && instruction.memory_size() == MemorySize::UInt32
         && instruction.op1_kind() == OpKind::Immediate8to32
         && instruction.immediate(1) == 1
-}
-
-fn branch(instruction: &Instruction, mnemonic: Mnemonic) -> Option<u64> {
-    (instruction.mnemonic() == mnemonic && instruction.op0_kind() == OpKind::NearBranch64)
-        .then(|| instruction.near_branch_target())
-}
-
-fn tests(instruction: &Instruction, register: Register) -> bool {
-    instruction.mnemonic() == Mnemonic::Test
-        && instruction.op0_kind() == OpKind::Register
-        && instruction.op1_kind() == OpKind::Register
-        && instruction.op0_register() == register
-        && instruction.op1_register() == register
-}
-
-fn moves_immediate(instruction: &Instruction, register: Register) -> Option<u64> {
-    (instruction.mnemonic() == Mnemonic::Mov
-        && instruction.op0_kind() == OpKind::Register
-        && instruction.op0_register() == register
-        && instruction.op1_kind() == OpKind::Immediate32)
-        .then(|| instruction.immediate(1))
 }
 
 fn clears(instruction: &Instruction, base: Register) -> Option<u64> {
@@ -554,7 +504,7 @@ fn returns_rax<'a>(
     Err(unexpected(what, None))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
     Unknown,
 
@@ -565,17 +515,6 @@ enum Value {
     Returned(usize),
 }
 
-const CALLER_SAVED: [Register; 8] = [
-    Register::RCX,
-    Register::RDX,
-    Register::RSI,
-    Register::RDI,
-    Register::R8,
-    Register::R9,
-    Register::R10,
-    Register::R11,
-];
-
 struct Flow {
     calls: Vec<u64>,
     code: Option<Value>,
@@ -583,7 +522,7 @@ struct Flow {
 }
 
 fn follow(instructions: &[Instruction], what: &str) -> Result<Flow, Arc<str>> {
-    let mut registers = Registers([Value::Unknown; 16]);
+    let mut registers = RegFile::new();
     registers.set(Register::RSI, Value::CodeOut);
     registers.set(Register::RDX, Value::SizeOut);
     let mut flow = Flow {
@@ -618,22 +557,20 @@ fn follow(instructions: &[Instruction], what: &str) -> Result<Flow, Arc<str>> {
             (Mnemonic::Sub | Mnemonic::Add, OpKind::Register)
                 if instruction.op0_register() == Register::RSP => {}
             (Mnemonic::Pop, OpKind::Register) => {
-                registers.set(register(0).ok_or_else(refused)?, Value::Unknown);
+                registers.clear(register(0).ok_or_else(refused)?);
             }
             (Mnemonic::Xor, OpKind::Register) if register(0) == register(1) => {
-                registers.set(register(0).ok_or_else(refused)?, Value::Unknown);
+                registers.clear(register(0).ok_or_else(refused)?);
             }
             (Mnemonic::Mov, OpKind::Register) => {
                 let (Some(to), Some(from)) = (register(0), register(1)) else {
                     return Err(refused());
                 };
-                registers.set(to, registers.get(from));
+                registers.set(to, registers.get_or(from, Value::Unknown));
             }
             (Mnemonic::Call, OpKind::NearBranch64) => {
                 flow.calls.push(instruction.near_branch_target());
-                for saved in CALLER_SAVED {
-                    registers.set(saved, Value::Unknown);
-                }
+                registers.clobber_caller_saved();
                 registers.set(Register::RAX, Value::Returned(flow.calls.len() - 1));
             }
             (Mnemonic::Mov, OpKind::Memory) => store(instruction, &registers, &mut flow, what)?,
@@ -644,35 +581,9 @@ fn follow(instructions: &[Instruction], what: &str) -> Result<Flow, Arc<str>> {
     Err(unexpected(what, None))
 }
 
-struct Registers([Value; 16]);
-
-impl Registers {
-    fn get(&self, register: Register) -> Value {
-        let register = register.full_register();
-        self.0
-            .get(register.number())
-            .copied()
-            .filter(|_| register.is_gpr64())
-            .unwrap_or(Value::Unknown)
-    }
-
-    fn set(&mut self, register: Register, value: Value) {
-        let register = register.full_register();
-        debug_assert!(
-            register.is_gpr64(),
-            "setting {register:?}, which is not a general-purpose register"
-        );
-        if register.is_gpr64()
-            && let Some(slot) = self.0.get_mut(register.number())
-        {
-            *slot = value;
-        }
-    }
-}
-
 fn store(
     instruction: &Instruction,
-    registers: &Registers,
+    registers: &RegFile<Value>,
     flow: &mut Flow,
     what: &str,
 ) -> Result<(), Arc<str>> {
@@ -683,8 +594,8 @@ fn store(
         return Err(unexpected(what, Some(instruction)));
     }
 
-    let source = registers.get(instruction.op1_register());
-    let stored = match registers.get(instruction.memory_base()) {
+    let source = registers.get_or(instruction.op1_register(), Value::Unknown);
+    let stored = match registers.get_or(instruction.memory_base(), Value::Unknown) {
         Value::CodeOut => &mut flow.code,
         Value::SizeOut => &mut flow.size,
         _ => return Err(unexpected(what, Some(instruction))),
@@ -941,7 +852,8 @@ mod tests {
     use super::*;
 
     fn decode(bytes: &[u8]) -> Vec<Instruction> {
-        let mut decoder = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE);
+        let mut decoder =
+            iced_x86::Decoder::with_ip(64, bytes, 0x1000, iced_x86::DecoderOptions::NONE);
         std::iter::from_fn(|| decoder.can_decode().then(|| decoder.decode())).collect()
     }
 

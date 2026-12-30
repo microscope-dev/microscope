@@ -107,3 +107,9 @@
 .close:hover {
   background: var(--bg-hover);
 }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

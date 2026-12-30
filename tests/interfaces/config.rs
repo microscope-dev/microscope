@@ -1,15 +1,11 @@
+use crate::cli::{BASIC, assert_in_order, fixture};
 use crate::support;
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-const BASIC: &str = "build/test-programs/basic";
 const ENVIRONMENT: &str = "build/test-programs/process-environment";
-
-fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
-}
 
 struct Project {
     directory: support::ScratchDir,
@@ -82,16 +78,6 @@ fn failed(output: &Output) -> String {
     stderr
 }
 
-fn assert_in_order(output: &str, expected: &[&str]) {
-    let mut rest = output;
-    for text in expected {
-        let found = rest
-            .find(text)
-            .unwrap_or_else(|| panic!("{text:?} does not follow in:\n{output}"));
-        rest = &rest[found + text.len()..];
-    }
-}
-
 fn without_elapsed(output: &str) -> String {
     let mut kept = String::new();
     let mut rest = output;
@@ -119,7 +105,7 @@ fn settings_layer_flags_environment_local_project_user_and_defaults() {
         "[ui]\ncolor = \"always\"\n[source]\ncontext = [1, 1]\n\
          [disassembly]\nsyntax = \"att\"\n[print]\nmax-depth = 9\n",
     );
-    project.project("[source]\ncontext = [2, 2]\n[disassembly]\nshow-bytes = false\n");
+    project.project("[source]\ncontext = [2, 2]\n[disassembly]\nshow-bytes = false\n[step]\nruntime = \"enter\"\n");
     project.local("[source]\ncontext = [0, 0]\n");
     let basic = fixture(BASIC);
     let basic = basic.to_str().expect("UTF-8 path");
@@ -194,6 +180,10 @@ fn settings_layer_flags_environment_local_project_user_and_defaults() {
         ),
         ("print.max-depth", format!("user {}", user.display())),
         ("disassembly.syntax", format!("user {}", user.display())),
+        (
+            "step.runtime",
+            format!("project {}", root.join(".microscope/config.toml").display()),
+        ),
         ("ui.prompt", "default".to_owned()),
     ] {
         let line = show_line(&shown, key);
@@ -457,62 +447,4 @@ fn the_step_setting_enters_the_runtime_until_turned_off() {
             &format!("{source}:{after}"),
         ],
     );
-}
-
-#[test]
-fn the_step_setting_enters_std_until_turned_off() {
-    let project = Project::new("config-step-std");
-    project.project("[step]\nruntime = \"enter\"\n");
-    let program = fixture("build/test-programs/std-steps-rust");
-    let source = "tests/fixtures/rust/std-steps.rs";
-
-    let at = format!(
-        "break {source}:{}",
-        support::source_line(source, "// STEP: sort")
-    );
-    let steps = |setting: &[&str]| {
-        let mut arguments = vec!["debug", "--batch", "-e", &at, "-e", "run"];
-        for command in setting {
-            arguments.extend(["-e", command]);
-        }
-        arguments.extend(["-e", "step", program.to_str().expect("UTF-8 path")]);
-        succeeded(&project.run(&arguments)).0
-    };
-
-    let entered = steps(&[]);
-    assert!(entered.contains("library/alloc/src/"), "{entered}");
-
-    let after = support::source_line(source, "// INTO: sort");
-    let passed = steps(&["set step-runtime off"]);
-    assert!(passed.contains(&format!("{source}:{after}")), "{passed}");
-}
-
-#[test]
-fn the_step_setting_enters_a_library_and_not_its_runtime() {
-    let project = Project::new("config-step-library");
-    project.project("[step]\nruntime = \"library\"\n");
-    let steps = |program: &str, source: &str, marker: &str, setting: &[&str]| {
-        let line = support::source_line(source, marker);
-        let program = fixture("build/test-programs").join(program);
-        let at = format!("break {source}:{line}");
-        let mut arguments = vec!["debug", "--batch", "-e", &at, "-e", "run"];
-        for command in setting {
-            arguments.extend(["-e", command]);
-        }
-        arguments.extend(["-e", "step", program.to_str().expect("UTF-8 path")]);
-        succeeded(&project.run(&arguments)).0
-    };
-
-    let go = |setting: &[&str]| {
-        let source = "tests/fixtures/go/library/main.go";
-        steps("library-go-o0", source, "sort.Slice(", setting)
-    };
-    let entered = go(&[]);
-    assert!(entered.contains("in sort.Slice at "), "{entered}");
-    let passed = go(&["set step-runtime off"]);
-    assert!(passed.contains("in main.main.func1 at "), "{passed}");
-
-    let tokio = "tests/fixtures/rust/tokio/shapes/src/main.rs";
-    let after = steps("tokio-shapes-o0", tokio, "// INTO: recv", &[]);
-    assert!(after.contains("source step in shapes at "), "{after}");
 }

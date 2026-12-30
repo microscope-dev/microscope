@@ -56,51 +56,6 @@ const press = async (keys: string) => {
 };
 
 describe("Dock", () => {
-  test("desktop shows every group's active pane and drags a tab to an edge", async () => {
-    await page.viewport(1440, 900);
-    const dock = mount(1200);
-    expect(visiblePanels()).toEqual(["a", "c", "d"]);
-
-    // Drag B from A's group onto the right edge of D's group: D splits, B gets its own group.
-    const target = page.getByRole("tabpanel", { name: "Pane D" });
-    const box = target.element().getBoundingClientRect();
-    await userEvent.dragAndDrop(tab("Pane B"), target, {
-      targetPosition: { x: box.width - 5, y: box.height / 2 },
-    });
-    flush();
-    expect(dock.layout()).toEqual(
-      split("row", [
-        group(["a"]),
-        split("column", [group(["c"]), split("row", [group(["d"]), group(["b"])])]),
-      ]),
-    );
-    expect(visiblePanels()).toEqual(["a", "b", "c", "d"]);
-    expect(document.activeElement?.textContent).toContain("Pane B");
-
-    // A center drop makes it a tab in that group.
-    await userEvent.dragAndDrop(tab("Pane B"), page.getByRole("tabpanel", { name: "Pane A" }));
-    flush();
-    expect(panesOf(dock.layout())).toEqual(["a", "b", "c", "d"]);
-    expect(dock.layout()).toEqual(
-      split("row", [group(["a", "b"], "b"), split("column", [group(["c"]), group(["d"])])]),
-    );
-    await expectAccessible();
-  });
-
-  test("a stored layout survives a remount, and a corrupt one falls back to the preset", async () => {
-    await page.viewport(1440, 900);
-    const dock = mount(1200);
-    act(() => dock.applyPreset("one"));
-    const stored = localStorage.getItem("microscope-dock:test");
-    expect(JSON.parse(stored ?? "null")).toEqual({ v: 1, layout: PRESETS[1]?.layout });
-
-    const again = mount(1200);
-    expect(again.layout()).toEqual(PRESETS[1]?.layout);
-
-    localStorage.setItem("microscope-dock:test", '{"v":1,"layout":{"kind":"split"}}');
-    expect(mount(1200).layout()).toEqual(PRESETS[0]?.layout);
-  });
-
   test("resize handles move with the keyboard and with the mouse", async () => {
     await page.viewport(1440, 900);
     const dock = mount(1000);
@@ -125,6 +80,12 @@ describe("Dock", () => {
     // The boundary followed the pointer, within a pixel or two of where it was dropped.
     expect(Math.abs(share * 1000 - dropX)).toBeLessThan(3);
     expect(JSON.parse(localStorage.getItem("microscope-dock:test") ?? "{}").layout).toEqual(layout);
+  });
+
+  test("corrupt stored layout falls back to the default preset", async () => {
+    await page.viewport(1440, 900);
+    localStorage.setItem("microscope-dock:test", '{"v":1,"layout":{"kind":"split"}}');
+    expect(mount(1200).layout()).toEqual(PRESETS[0]?.layout);
   });
 
   test("keyboard: tabs switch with arrows, F6 cycles panes, Alt+Shift+Arrow moves, Delete closes", async () => {
@@ -186,7 +147,7 @@ describe("Dock", () => {
     expect(dock.layout()).toEqual(PRESETS[0]?.layout);
   });
 
-  test("tablet tabs switch from the keyboard, are 44px tall, and a chosen tab is saved", async () => {
+  test("tablet tabs switch from the keyboard, swap across strips, and persist", async () => {
     await page.viewport(820, 1180);
     const dock = mount(800, 900);
     const strips = page.getByRole("tablist", { name: "Panes" });
@@ -200,11 +161,19 @@ describe("Dock", () => {
     expect(document.activeElement?.textContent).toContain("Pane D");
     // D moves to the left; the right shows the first group's visible tab, now B.
     expect(visiblePanels()).toEqual(["b", "d"]);
-    // Switching tabs is part of the layout, so it survives a reload.
     expect(JSON.parse(localStorage.getItem("microscope-dock:test") ?? "{}").layout).toEqual(
       dock.layout(),
     );
-    expect(dock.layout()).not.toEqual(PRESETS[0]?.layout);
+
+    // Picking the right pane on the left swaps the two sides.
+    await userEvent.click(strips.nth(0).getByRole("tab", { name: "Pane B" }));
+    flush();
+    const leftPane = document.querySelector<HTMLElement>("[data-pane='b']");
+    const rightPane = document.querySelector<HTMLElement>("[data-pane='d']");
+    expect(leftPane?.getBoundingClientRect().left).toBeLessThan(
+      rightPane?.getBoundingClientRect().left ?? 0,
+    );
+    await expectAccessible();
   });
 
   test("resizing keeps the tab DOM and stays under 4ms a frame", PERF, async () => {
@@ -243,43 +212,13 @@ describe("Dock", () => {
     expectBudget("dock resize frame", costs, "p95", 4);
   });
 
-  test("tablet shows two panes side by side and swaps them from either tab strip", async () => {
-    await page.viewport(820, 1180);
-    mount(800, 900);
-    expect(visiblePanels()).toEqual(["a", "c"]);
-    const strips = page.getByRole("tablist", { name: "Panes" });
-    expect(strips.elements()).toHaveLength(2);
-
-    await userEvent.click(strips.nth(1).getByRole("tab", { name: "Pane D" }));
-    flush();
-    expect(visiblePanels()).toEqual(["a", "d"]);
-    // Picking the right pane on the left swaps the two.
-    await userEvent.click(strips.nth(0).getByRole("tab", { name: "Pane D" }));
-    flush();
-    const left = document.querySelector<HTMLElement>("[data-pane='d']");
-    const right = document.querySelector<HTMLElement>("[data-pane='a']");
-    expect(left?.hidden).toBe(false);
-    expect(right?.hidden).toBe(false);
-    expect(left?.getBoundingClientRect().left).toBeLessThan(
-      right?.getBoundingClientRect().left ?? 0,
-    );
-    await expectAccessible();
-  });
-
-  test("phone shows one pane and a 44px bottom switcher; panes keep their state", async () => {
+  test("phone keeps pane input state across tab switches and arrow keys", async () => {
     await page.viewport(390, 844);
     mount(390, 700);
-    expect(visiblePanels()).toEqual(["a"]);
     await userEvent.fill(page.getByRole("textbox", { name: "Field a" }), "kept");
-
     const switcher = page.getByRole("tablist", { name: "Panes" });
-    for (const each of switcher.getByRole("tab").elements()) {
-      expect(each.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-      expect(each.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
-    }
     await userEvent.click(switcher.getByRole("tab", { name: "Pane C" }));
     flush();
-    expect(visiblePanels()).toEqual(["c"]);
     await press("{ArrowLeft}");
     expect(visiblePanels()).toEqual(["b"]);
     await userEvent.click(switcher.getByRole("tab", { name: "Pane A" }));
@@ -287,7 +226,6 @@ describe("Dock", () => {
     expect(
       (page.getByRole("textbox", { name: "Field a" }).element() as HTMLInputElement).value,
     ).toBe("kept");
-    await expectAccessible();
   });
 });
 

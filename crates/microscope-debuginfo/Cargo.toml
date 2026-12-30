@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 aws-lc-rs.workspace = true
+bytecheck.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
 foldhash.workspace = true
@@ -31,12 +32,15 @@ microscope-symbols.workspace = true
 object = { workspace = true, features = ["write"] }
 rayon.workspace = true
 regex.workspace = true
+rkyv.workspace = true
 rustls.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
 twox-hash.workspace = true
 ureq.workspace = true
+yaxpeax-arch.workspace = true
+yaxpeax-arm.workspace = true
 zerocopy.workspace = true
 zstd.workspace = true
 

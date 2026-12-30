@@ -2,13 +2,14 @@
 //! construction, and `DyldCache` fallback loading.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
 use object::macho;
 use object::read::macho::{MachHeader as _, Segment as _};
 use object::{LittleEndian, ReadRef};
+use zerocopy::FromBytes as _;
+use zerocopy::little_endian::U64;
 
 use crate::control::{TargetError, backend_error};
 use crate::debug_info::dyld_cache::SharedCache;
@@ -20,16 +21,17 @@ use crate::{
 };
 
 use super::elf::{
-    CoreDump, CoreError, CoreFileMapping, CoreMemoryError, FileBacking, ImageMappings,
+    CoreDump, CoreError, CoreFileMapping, CoreMemoryError, FileBacking, ImageEvidence,
+    ImageMappings, ImageVerification,
 };
 use super::files::{ModuleFile, ModuleLocator, hex, open_explicit};
-use super::macho::{MachoCoreImage, VM_PROT_WRITE, trim_cstr, u64_at};
+use super::macho::{MachoCoreImage, VM_PROT_WRITE, trim_cstr};
+use super::model::CONTENT_COMPARE_CHUNK;
 use super::post_mortem::{
-    ImageFile, LibraryImage, MemoryModule, PlacedFile, Rejected, Rejection, ResolvedModules,
-    candidates, choose_unproven, core_module, loaded_state,
+    ImageFile, LibraryImage, MemoryModule, ResolvedModules, candidates, classify_verification,
+    core_module, loaded_state, resolve_candidates,
 };
 
-const CONTENT_COMPARE_CHUNK: u64 = 64 * 1024;
 const MAX_FRAME_CHAIN_DEPTH: usize = 128;
 
 const ESSENTIAL_SHARED_CACHE_DYLIBS: [&str; 6] = [
@@ -41,16 +43,43 @@ const ESSENTIAL_SHARED_CACHE_DYLIBS: [&str; 6] = [
     "/usr/lib/system/libsystem_malloc.dylib",
 ];
 
+struct OpenedMacho<'data, R> {
+    offset: u64,
+    slice: SliceRef<R>,
+    header: &'data macho::MachHeader64<LittleEndian>,
+    endian: LittleEndian,
+}
+
+fn open_macho_slice<'data, R: ReadRef<'data>>(
+    data: R,
+    len: u64,
+) -> Result<OpenedMacho<'data, R>, String> {
+    let (offset, size) = extract_macho_slice_range(data, len)
+        .map_err(|error| format!("the file is not a 64-bit arm64 Mach-O image: {error}"))?;
+    let slice = SliceRef::new(data, offset, size);
+    let header = macho::MachHeader64::<LittleEndian>::parse(slice, 0)
+        .map_err(|error| format!("the file is not a 64-bit Mach-O image: {error}"))?;
+    let endian = header
+        .endian()
+        .map_err(|_| "the Mach-O file is not little-endian".to_owned())?;
+    Ok(OpenedMacho {
+        offset,
+        slice,
+        header,
+        endian,
+    })
+}
+
 pub fn macho_uuid(data: &[u8]) -> Option<[u8; 16]> {
     macho_uuid_from_reader(data, data.len() as u64)
 }
 
 pub fn macho_uuid_from_reader<'data, R: ReadRef<'data>>(data: R, len: u64) -> Option<[u8; 16]> {
-    let (offset, size) = extract_macho_slice_range(data, len).ok()?;
-    let slice = SliceRef::new(data, offset, size);
-    let header = macho::MachHeader64::<LittleEndian>::parse(slice, 0).ok()?;
-    let endian = header.endian().ok()?;
-    let mut commands = header.load_commands(endian, slice, 0).ok()?;
+    let opened = open_macho_slice(data, len).ok()?;
+    let mut commands = opened
+        .header
+        .load_commands(opened.endian, opened.slice, 0)
+        .ok()?;
     while let Ok(Some(cmd)) = commands.next() {
         if cmd.cmd() == macho::LC_UUID
             && let Ok(Some(uuid)) = cmd.uuid()
@@ -62,11 +91,8 @@ pub fn macho_uuid_from_reader<'data, R: ReadRef<'data>>(data: R, len: u64) -> Op
 }
 
 pub(super) fn macho_filetype(data: &[u8]) -> Option<u32> {
-    let (offset, size) = extract_macho_slice_range(data, data.len() as u64).ok()?;
-    let slice = SliceRef::new(data, offset, size);
-    let header = macho::MachHeader64::<LittleEndian>::parse(slice, 0).ok()?;
-    let endian = header.endian().ok()?;
-    Some(header.filetype(endian))
+    let opened = open_macho_slice(data, data.len() as u64).ok()?;
+    Some(opened.header.filetype(opened.endian))
 }
 
 pub(super) fn recorded_macho_uuid(
@@ -84,23 +110,6 @@ pub(super) fn recorded_macho_uuid(
     }
 }
 
-pub(super) enum MachoEvidence {
-    BuildId,
-    SavedContent { compared: u64 },
-    Mismatch(String),
-    Unverifiable,
-}
-
-pub(super) enum MachoVerification {
-    Placed {
-        image: ImageMappings,
-        load_bias: LoadBias,
-        evidence: MachoEvidence,
-        read_only: Vec<Range<u64>>,
-    },
-    Unplaced(String),
-}
-
 struct MachoSegmentLayout {
     name: String,
     vmaddr: u64,
@@ -116,14 +125,12 @@ struct ParsedMachoFile {
 }
 
 fn parse_macho_file_layout(file: &[u8]) -> Result<ParsedMachoFile, String> {
-    let (slice_offset, slice_size) = extract_macho_slice_range(file, file.len() as u64)
-        .map_err(|error| format!("the file is not a 64-bit arm64 Mach-O image: {error}"))?;
-    let macho_slice = SliceRef::new(file, slice_offset, slice_size);
-    let header = macho::MachHeader64::<LittleEndian>::parse(macho_slice, 0)
-        .map_err(|error| format!("the file is not a 64-bit Mach-O image: {error}"))?;
-    let endian = header
-        .endian()
-        .map_err(|_| "the Mach-O file is not little-endian".to_owned())?;
+    let OpenedMacho {
+        offset: slice_offset,
+        slice: macho_slice,
+        header,
+        endian,
+    } = open_macho_slice(file, file.len() as u64)?;
     if header.cputype(endian) != macho::CPU_TYPE_ARM64 {
         return Err("the Mach-O file is not an arm64 image".to_owned());
     }
@@ -171,10 +178,10 @@ pub(super) fn verify_macho_file(
     core: &CoreDump,
     recorded: &MachoCoreImage,
     file: &[u8],
-) -> Result<MachoVerification, CoreError> {
+) -> Result<ImageVerification, CoreError> {
     let parsed = match parse_macho_file_layout(file) {
         Ok(parsed) => parsed,
-        Err(detail) => return Ok(MachoVerification::Unplaced(detail)),
+        Err(detail) => return Ok(ImageVerification::Unplaced(detail)),
     };
 
     let Some(text_seg) = parsed
@@ -183,13 +190,13 @@ pub(super) fn verify_macho_file(
         .find(|seg| seg.name == "__TEXT")
         .or_else(|| parsed.segments.first())
     else {
-        return Ok(MachoVerification::Unplaced(
+        return Ok(ImageVerification::Unplaced(
             "the Mach-O file has no loadable segments".to_owned(),
         ));
     };
 
     let Some(slide) = recorded.load_address.checked_sub(text_seg.vmaddr) else {
-        return Ok(MachoVerification::Unplaced(format!(
+        return Ok(ImageVerification::Unplaced(format!(
             "the Mach-O __TEXT address {:#x} exceeds the dumped load address {:#x}",
             text_seg.vmaddr, recorded.load_address
         )));
@@ -247,13 +254,13 @@ pub(super) fn verify_macho_file(
 
     let recorded_uuid = recorded_macho_uuid(core, recorded)?;
     let evidence = match (recorded_uuid, parsed.uuid) {
-        (Some(expected), Some(actual)) if expected == actual => MachoEvidence::BuildId,
-        (Some(_), Some(_)) => MachoEvidence::Mismatch("the Mach-O LC_UUID differs".to_owned()),
-        (Some(_), None) => MachoEvidence::Mismatch("the Mach-O file has no LC_UUID".to_owned()),
+        (Some(expected), Some(actual)) if expected == actual => ImageEvidence::BuildId,
+        (Some(_), Some(_)) => ImageEvidence::Mismatch("the Mach-O LC_UUID differs".to_owned()),
+        (Some(_), None) => ImageEvidence::Mismatch("the Mach-O file has no LC_UUID".to_owned()),
         (None, _) => compare_macho_read_only(core, &image, &read_only, file)?,
     };
 
-    Ok(MachoVerification::Placed {
+    Ok(ImageVerification::Placed {
         image,
         load_bias,
         evidence,
@@ -266,7 +273,7 @@ fn compare_macho_read_only(
     image: &ImageMappings,
     read_only: &[Range<u64>],
     file: &[u8],
-) -> Result<MachoEvidence, CoreError> {
+) -> Result<ImageEvidence, CoreError> {
     let mut compared = 0_u64;
     for mapping in &image.mappings {
         for ro in read_only {
@@ -290,7 +297,7 @@ fn compare_macho_read_only(
                         .zip(usize::try_from(count).ok())
                         .and_then(|(s, n)| file.get(s..s.checked_add(n)?))
                     else {
-                        return Ok(MachoEvidence::Mismatch(
+                        return Ok(ImageEvidence::Mismatch(
                             "a Mach-O segment lies outside the file".to_owned(),
                         ));
                     };
@@ -305,7 +312,7 @@ fn compare_macho_read_only(
                         .zip(expected)
                         .position(|(left, right)| left != right)
                     {
-                        return Ok(MachoEvidence::Mismatch(format!(
+                        return Ok(ImageEvidence::Mismatch(format!(
                             "saved read-only bytes differ from the Mach-O file at {:#x}",
                             current + diff as u64
                         )));
@@ -317,67 +324,9 @@ fn compare_macho_read_only(
         }
     }
     if compared == 0 {
-        Ok(MachoEvidence::Unverifiable)
+        Ok(ImageEvidence::Unverifiable)
     } else {
-        Ok(MachoEvidence::SavedContent { compared })
-    }
-}
-
-enum MachoExamined {
-    Proven(ImageFile),
-    Rejected(Rejected<PlacedFile>),
-}
-
-fn examine_macho(
-    core: &CoreDump,
-    recorded: &MachoCoreImage,
-    file: ModuleFile,
-) -> EngineResult<MachoExamined> {
-    let ModuleFile {
-        path, data, inode, ..
-    } = file;
-    let data: Arc<[u8]> = data.into();
-    let (image, load_bias, evidence, read_only) = match verify_macho_file(core, recorded, &data)? {
-        MachoVerification::Placed {
-            image,
-            load_bias,
-            evidence,
-            read_only,
-        } => (image, load_bias, evidence, read_only),
-        MachoVerification::Unplaced(detail) => {
-            return Ok(MachoExamined::Rejected(Rejected {
-                path,
-                rejection: Rejection::Unplaced(detail),
-            }));
-        }
-    };
-
-    let placed = PlacedFile {
-        path: path.clone(),
-        data,
-        inode,
-        image,
-        load_bias,
-        read_only,
-    };
-
-    match evidence {
-        MachoEvidence::BuildId => Ok(MachoExamined::Proven(
-            placed.with_identity(ModuleIdentity::BuildId),
-        )),
-        MachoEvidence::SavedContent { compared } => Ok(MachoExamined::Proven(
-            placed.with_identity(ModuleIdentity::SavedContent {
-                compared_bytes: compared,
-            }),
-        )),
-        MachoEvidence::Mismatch(detail) => Ok(MachoExamined::Rejected(Rejected {
-            path,
-            rejection: Rejection::Mismatch(placed, detail),
-        })),
-        MachoEvidence::Unverifiable => Ok(MachoExamined::Rejected(Rejected {
-            path,
-            rejection: Rejection::Unverifiable(placed),
-        })),
+        Ok(ImageEvidence::SavedContent { compared })
     }
 }
 
@@ -387,23 +336,19 @@ fn resolve_macho_image(
     candidate_files: impl Iterator<Item = EngineResult<ModuleFile>>,
     allow: bool,
 ) -> EngineResult<Option<ImageFile>> {
-    let mut examined = BTreeSet::new();
-    let mut rejected = Vec::new();
-
-    for candidate in candidate_files {
-        let candidate = candidate?;
-        if !examined.insert(candidate.path.clone()) {
-            continue;
-        }
-        let searched = candidate.searched;
-        match examine_macho(core, recorded, candidate)? {
-            MachoExamined::Proven(file) => return Ok(Some(file)),
-            MachoExamined::Rejected(candidate) if allow || !searched => rejected.push(candidate),
-            MachoExamined::Rejected(_) => {}
-        }
-    }
-
-    Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
+    resolve_candidates(
+        candidate_files,
+        allow,
+        |_| true,
+        |candidate| {
+            let ModuleFile {
+                path, data, inode, ..
+            } = candidate;
+            let data: Arc<[u8]> = data.into();
+            let verification = verify_macho_file(core, recorded, &data)?;
+            Ok(classify_verification(path, data, inode, verification, None))
+        },
+    )
 }
 
 fn pick_main_image_index(
@@ -472,12 +417,10 @@ pub(super) fn collect_active_code_addresses(core: &CoreDump) -> Vec<u64> {
             if core.read_saved(fp, &mut pair).is_err() {
                 break;
             }
-            let Ok(next_fp) = u64_at(&pair, 0) else {
+            let Ok([next_fp, saved_lr]) = <[U64; 2]>::read_from_bytes(&pair) else {
                 break;
             };
-            let Ok(saved_lr) = u64_at(&pair, 8) else {
-                break;
-            };
+            let (next_fp, saved_lr) = (next_fp.get(), saved_lr.get());
             if saved_lr != 0 {
                 addrs.push(core.strip_address(saved_lr));
             }
@@ -748,7 +691,7 @@ pub(super) fn fuzz_modules(core: &CoreDump, data: &[u8]) -> Vec<FileBacking> {
     let mut backings = Vec::new();
     for image in core.macho_images() {
         let _ = recorded_macho_uuid(core, image);
-        if let Ok(MachoVerification::Placed {
+        if let Ok(ImageVerification::Placed {
             image, read_only, ..
         }) = verify_macho_file(core, image, &data_arc)
         {

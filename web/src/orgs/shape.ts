@@ -16,9 +16,18 @@ export const nullable =
   (value): value is T | null =>
     value === null || check(value);
 
+export const optional =
+  <T>(check: Check<T>): Check<T | undefined> =>
+  (value): value is T | undefined =>
+    value === undefined || check(value);
+
+export const nullish =
+  <T>(check: Check<T>): Check<T | null | undefined> =>
+  (value): value is T | null | undefined =>
+    value === null || value === undefined || check(value);
+
 /** A field services leaves out when it is false. */
-export const flag: Check<boolean | undefined> = (value): value is boolean | undefined =>
-  value === undefined || typeof value === "boolean";
+export const flag: Check<boolean | undefined> = optional(bool);
 
 export const oneOf =
   <const T extends string>(...values: readonly T[]): Check<T> =>
@@ -29,6 +38,11 @@ export const list =
   <T>(check: Check<T>): Check<T[]> =>
   (value): value is T[] =>
     Array.isArray(value) && value.every((each) => check(each));
+
+export const dict =
+  <T>(check: Check<T>): Check<Record<string, T>> =>
+  (value): value is Record<string, T> =>
+    isRecord(value) && Object.values(value).every((each) => check(each));
 
 type Shape = Record<string, Check<unknown>>;
 export type Of<S extends Shape> = { [K in keyof S]: S[K] extends Check<infer T> ? T : never };

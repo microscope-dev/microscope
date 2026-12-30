@@ -13,15 +13,7 @@ fn values_of(reason: &StopReason, watchpoint: WatchpointId) -> Vec<u64> {
 const LOCALS: [&str; 2] = ["watch-locals-gcc-o0", "watch-locals-clang-o0"];
 
 fn locals_line(needle: &str) -> u64 {
-    let source = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/watch-locals.c"),
-    )
-    .expect("read locals fixture");
-    let index = source
-        .lines()
-        .position(|line| line.trim() == needle)
-        .unwrap_or_else(|| panic!("watch-locals.c has no line {needle:?}"));
-    u64::try_from(index + 1).expect("line fits u64")
+    support::source_line("tests/fixtures/c/watch-locals.c", needle)
 }
 
 async fn watch_local(scenario: &mut Scenario, name: &str, access: WatchAccess) -> Watchpoint {
@@ -48,7 +40,6 @@ async fn hits_until_invalidated(
                 let [hit] = hits.as_ref() else {
                     panic!("one hit per stop: {hits:?}");
                 };
-
                 assert_eq!(hit.watchpoint, watchpoint);
                 values.push(value(hit.current.as_ref()));
             }
@@ -56,7 +47,6 @@ async fn hits_until_invalidated(
                 let [entry] = invalidated.as_ref() else {
                     panic!("one invalidation: {invalidated:?}");
                 };
-
                 assert_eq!(entry.watchpoint.id, watchpoint);
                 assert!(scenario.snapshot().await.watchpoints.is_empty());
                 return (values, entry.reason, true);
@@ -80,6 +70,56 @@ async fn hits_until_invalidated(
     }
 }
 
+enum StopTarget<'a> {
+    Function(&'a str),
+    Line(&'a str),
+}
+
+async fn assert_local_scope_exits(
+    start: StopTarget<'_>,
+    clear_start_bp: bool,
+    local: &str,
+    after: StopTarget<'_>,
+    expected_values: &[u64],
+    owner_exit_on_bp: bool,
+) {
+    for fixture in LOCALS {
+        let mut scenario = Scenario::launch(fixture);
+        match start {
+            StopTarget::Function(name) => run_to(&mut scenario, name).await,
+            StopTarget::Line(needle) => {
+                scenario
+                    .run_to_line("watch-locals.c", locals_line(needle))
+                    .await;
+            }
+        }
+        if clear_start_bp {
+            scenario.remove_all_breakpoints().await;
+        }
+        let watchpoint = watch_local(&mut scenario, local, WatchAccess::Write).await;
+        match after {
+            StopTarget::Function(name) => {
+                scenario.bp(name).await;
+            }
+            StopTarget::Line(needle) => {
+                scenario
+                    .add_source_breakpoint("watch-locals.c", locals_line(needle))
+                    .await;
+            }
+        }
+
+        let (values, reason, at_hit) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
+        assert_eq!(values, expected_values, "{fixture}");
+        let expected_reason = if owner_exit_on_bp && !at_hit {
+            WatchpointInvalidation::OwnerThreadExited
+        } else {
+            WatchpointInvalidation::ScopeExited
+        };
+        assert_eq!(reason, expected_reason, "{fixture}");
+        scenario.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn frame_watchpoints_end_when_their_activation_returns() {
     for (fixture, access) in [
@@ -93,7 +133,7 @@ async fn frame_watchpoints_end_when_their_activation_returns() {
         scenario
             .add_source_breakpoint("watch-locals.c", locals_line("local += 2;"))
             .await;
-        scenario.add_breakpoint("after_return").await;
+        scenario.bp("after_return").await;
         let mut events = scenario.handle().subscribe();
 
         assert_eq!(
@@ -104,7 +144,6 @@ async fn frame_watchpoints_end_when_their_activation_returns() {
             values_of(&scenario.resume_to_stop().await, watchpoint.id),
             [11]
         );
-
         assert!(matches!(
             scenario.resume_to_stop().await,
             StopReason::Breakpoint { .. }
@@ -129,119 +168,71 @@ async fn frame_watchpoints_end_when_their_activation_returns() {
 
 #[tokio::test]
 async fn recursive_activations_keep_their_own_frame_watchpoint() {
-    for fixture in LOCALS {
-        let mut scenario = Scenario::launch(fixture);
-        run_to(&mut scenario, "recurse").await;
-        scenario
-            .operation(
-                "stop breaking on deeper calls",
-                scenario.handle().remove_all_breakpoints(),
-            )
-            .await;
-
-        let watchpoint = watch_local(&mut scenario, "frame_value", WatchAccess::Write).await;
-        scenario.add_breakpoint("after_return").await;
-
-        let (values, reason, _) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
-        assert_eq!(values, [2, 203, 303], "{fixture}");
-        assert_eq!(reason, WatchpointInvalidation::ScopeExited, "{fixture}");
-        scenario.shutdown().await;
-    }
+    assert_local_scope_exits(
+        StopTarget::Function("recurse"),
+        true,
+        "frame_value",
+        StopTarget::Function("after_return"),
+        &[2, 203, 303],
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn block_watchpoints_end_when_execution_leaves_the_block() {
-    for fixture in LOCALS {
-        let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("watch-locals.c", locals_line("inner += 1;"))
-            .await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-        let watchpoint = watch_local(&mut scenario, "inner", WatchAccess::Write).await;
-
-        scenario
-            .add_source_breakpoint("watch-locals.c", locals_line("reused += 1;"))
-            .await;
-
-        let (values, reason, _) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
-        assert_eq!(values, [6], "{fixture}");
-        assert_eq!(reason, WatchpointInvalidation::ScopeExited, "{fixture}");
-        scenario.shutdown().await;
-    }
+    assert_local_scope_exits(
+        StopTarget::Line("inner += 1;"),
+        false,
+        "inner",
+        StopTarget::Line("reused += 1;"),
+        &[6],
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn a_tail_call_replacing_the_activation_ends_its_watchpoints() {
-    for fixture in LOCALS {
-        let mut scenario = Scenario::launch(fixture);
-        run_to(&mut scenario, "tail_caller").await;
-        let watchpoint = watch_local(&mut scenario, "mine", WatchAccess::Write).await;
-
-        scenario.add_breakpoint("tail_callee").await;
-
-        let (values, reason, _) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
-        assert_eq!(values, [1, 2], "{fixture}");
-        assert_eq!(reason, WatchpointInvalidation::ScopeExited, "{fixture}");
-        scenario.shutdown().await;
-    }
+    assert_local_scope_exits(
+        StopTarget::Function("tail_caller"),
+        false,
+        "mine",
+        StopTarget::Function("tail_callee"),
+        &[1, 2],
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn longjmp_past_an_activation_ends_its_watchpoints() {
-    for fixture in LOCALS {
-        let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("watch-locals.c", locals_line("doomed += 1;"))
-            .await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-        let watchpoint = watch_local(&mut scenario, "doomed", WatchAccess::Write).await;
-        scenario.add_breakpoint("after_longjmp").await;
-
-        let (values, reason, _) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
-        assert_eq!(values, [2], "{fixture}");
-        assert_eq!(reason, WatchpointInvalidation::ScopeExited, "{fixture}");
-        scenario.shutdown().await;
-    }
+    assert_local_scope_exits(
+        StopTarget::Line("doomed += 1;"),
+        false,
+        "doomed",
+        StopTarget::Function("after_longjmp"),
+        &[2],
+        false,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn a_frame_watchpoint_ends_with_its_owner_thread() {
-    for fixture in LOCALS {
-        let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("watch-locals.c", locals_line("owned += 1;"))
-            .await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-        let watchpoint = watch_local(&mut scenario, "owned", WatchAccess::Write).await;
-        scenario.add_breakpoint("after_owner_exit").await;
-
-        let (values, reason, at_hit) = hits_until_invalidated(&mut scenario, watchpoint.id).await;
-        assert_eq!(values, [4], "{fixture}");
-
-        assert_eq!(
-            reason,
-            if at_hit {
-                WatchpointInvalidation::ScopeExited
-            } else {
-                WatchpointInvalidation::OwnerThreadExited
-            },
-            "{fixture}"
-        );
-        scenario.shutdown().await;
-    }
+    assert_local_scope_exits(
+        StopTarget::Line("owned += 1;"),
+        false,
+        "owned",
+        StopTarget::Function("after_owner_exit"),
+        &[4],
+        true,
+    )
+    .await;
 }
 
 async fn run_to_stolen_slots(scenario: &mut Scenario) {
-    scenario.add_breakpoint("slots_taken").await;
+    scenario.bp("slots_taken").await;
     match scenario.run_to_stop().await {
         StopReason::Breakpoint { .. } => {}
         StopReason::Exited(ExitStatus::Code(77)) => panic!(
@@ -254,7 +245,7 @@ async fn run_to_stolen_slots(scenario: &mut Scenario) {
 
 #[tokio::test]
 async fn kernel_capacity_exhaustion_is_reported_without_arming_anything() {
-    let mut scenario = Scenario::new("slot thief", Scenario::fixture("watch-slot-thief-main"));
+    let mut scenario = Scenario::launch("watch-slot-thief-main");
     run_to_stolen_slots(&mut scenario).await;
     let main = selected_thread(&mut scenario).await;
     let mut events = scenario.handle().subscribe();
@@ -285,14 +276,10 @@ async fn kernel_capacity_exhaustion_is_reported_without_arming_anything() {
 
 #[tokio::test]
 async fn arming_rolls_back_every_thread_when_a_later_thread_has_no_capacity() {
-    let mut scenario = Scenario::new(
-        "slot thief worker",
-        Scenario::fixture("watch-slot-thief-worker"),
-    );
+    let mut scenario = Scenario::launch("watch-slot-thief-worker");
     run_to_stolen_slots(&mut scenario).await;
     let main = selected_thread(&mut scenario).await;
-    let threads = scenario.snapshot().await.threads;
-    assert_eq!(threads.len(), 2);
+    assert_eq!(scenario.snapshot().await.threads.len(), 2);
 
     let refused = scenario
         .handle()
@@ -315,7 +302,8 @@ struct AttachTarget {
 
 impl AttachTarget {
     fn spawn() -> Self {
-        let process = support::ExternalProcess::spawn(&Scenario::fixture("watch-attach"));
+        let process =
+            support::ExternalProcess::spawn_args(&Scenario::fixture("c-traps"), &["watch-attach"]);
         let watched = process
             .ready_line()
             .strip_prefix("READY 0x")
@@ -325,7 +313,8 @@ impl AttachTarget {
     }
 
     fn orphan_watchpoint(&self) {
-        let status = std::process::Command::new(Scenario::fixture("watch-orphaner"))
+        let status = std::process::Command::new(Scenario::fixture("c-traps"))
+            .arg("watch-orphaner")
             .arg(self.process.process_id().get().to_string())
             .arg(format!("{:x}", self.watched))
             .status()
@@ -443,7 +432,6 @@ async fn watchpoints_work_across_the_rust_and_zig_matrix() {
 
         let changes = watch(&scenario, global, WatchAccess::Change).await;
         let mut values = BTreeMap::<_, Vec<_>>::new();
-
         loop {
             match scenario.resume_to_stop().await {
                 StopReason::Watchpoint { hits } => {
@@ -468,36 +456,23 @@ async fn watchpoints_work_across_the_rust_and_zig_matrix() {
 #[tokio::test]
 async fn go_watchpoints_follow_goroutines_onto_new_threads() {
     let mut scenario = Scenario::launch("watch-go-o0");
-    scenario.add_breakpoint("main.watchReady").await;
+    scenario.bp("main.watchReady").await;
     let mut reason = scenario.run_to_stop().await;
     while matches!(&reason, StopReason::Exception(exception) if exception.code == 23) {
         reason = scenario.resume_to_stop().await;
     }
-
     assert!(
         matches!(reason, StopReason::Breakpoint { .. }),
         "{reason:?}"
     );
     let watchpoint = watch(&scenario, "main.watchedCounter", WatchAccess::Write).await;
 
-    let source = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go/watch/main.go"),
-    )
-    .expect("read the fixture's source");
-    let declared = source
-        .lines()
-        .position(|line| line.contains("local := int64(5)"))
-        .expect("the fixture declares local");
-    scenario
-        .add_source_breakpoint(
-            "main.go",
-            u64::try_from(declared + 2).expect("lines fit u64"),
-        )
-        .await;
+    let after_local =
+        support::source_line("tests/fixtures/go/watch/main.go", "local := int64(5)") + 1;
+    scenario.add_source_breakpoint("main.go", after_local).await;
 
     let mut hit_count = 0;
     let mut writers = BTreeSet::new();
-
     loop {
         match scenario.resume_to_stop().await {
             StopReason::Watchpoint { .. } => {
@@ -516,16 +491,8 @@ async fn go_watchpoints_follow_goroutines_onto_new_threads() {
     assert_eq!(hit_count, 21);
     assert!(writers.len() >= 2, "goroutines ran on several threads");
 
-    scenario
-        .operation("remove all", scenario.handle().remove_all_watchpoints())
-        .await;
-    scenario
-        .operation(
-            "remove breakpoints",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
-
+    unwatch_all(&scenario).await;
+    scenario.remove_all_breakpoints().await;
     loop {
         match scenario.resume_to_stop().await {
             StopReason::Exited(ExitStatus::Code(0)) => break,
@@ -533,7 +500,6 @@ async fn go_watchpoints_follow_goroutines_onto_new_threads() {
             other => panic!("unexpected stop {other:?}"),
         }
     }
-
     scenario.shutdown().await;
 }
 
@@ -607,8 +573,13 @@ async fn invalid_requests_fail_with_typed_errors_and_leave_state_unchanged() {
             .await,
         Err(Error::WatchpointNotFound(99))
     ));
-    let removed = scenario.handle().remove_all_watchpoints().await;
-    assert!(removed.is_ok_and(|removed| removed.is_empty()));
+    assert!(
+        scenario
+            .handle()
+            .remove_all_watchpoints()
+            .await
+            .is_ok_and(|removed| removed.is_empty())
+    );
     assert!(matches!(
         scenario
             .handle()
@@ -622,16 +593,8 @@ async fn invalid_requests_fail_with_typed_errors_and_leave_state_unchanged() {
         "failed requests publish nothing"
     );
 
-    let stale = scenario
-        .operation(
-            "resolve",
-            scenario
-                .handle()
-                .resolve_watch_target(&expression("watch_i32")),
-        )
-        .await;
-    let kind = StepKind::Instruction;
-    assert_eq!(scenario.step_to_stop(kind).await, StopReason::Step { kind });
+    let stale = resolve(&scenario, "watch_i32").await;
+    scenario.step(StepKind::Instruction).await;
     assert!(matches!(
         scenario
             .handle()
@@ -655,13 +618,7 @@ async fn values_without_watchable_memory_are_refused_with_typed_errors() {
         ),
     ] {
         let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("variables-parameters.c", 22)
-            .await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to_line("variables-parameters.c", 22).await;
 
         for &(name, expected) in refusals {
             let result = scenario
@@ -676,7 +633,6 @@ async fn values_without_watchable_memory_are_refused_with_typed_errors() {
                 _ => panic!("{fixture} {name}: expected {expected}, got {result:?}"),
             }
         }
-
         assert!(scenario.snapshot().await.watchpoints.is_empty());
         scenario.shutdown().await;
     }
@@ -692,27 +648,13 @@ async fn values_without_watchable_memory_are_refused_with_typed_errors() {
         "{result:?}"
     );
 
-    let pointer = scenario
-        .operation(
-            "resolve record pointer",
-            scenario
-                .handle()
-                .resolve_watch_target(&expression("record")),
-        )
-        .await;
+    let pointer = resolve(&scenario, "record").await;
     assert_eq!(pointer.byte_size(), 8);
     assert!(
         matches!(pointer.scope(), WatchScope::Frame { .. }),
         "{pointer:?}"
     );
-    let member = scenario
-        .operation(
-            "resolve record member",
-            scenario
-                .handle()
-                .resolve_watch_target(&expression("record.inner")),
-        )
-        .await;
+    let member = resolve(&scenario, "record.inner").await;
     assert_eq!(member.byte_size(), 8);
     assert_eq!(member.scope(), &WatchScope::Location);
     scenario.shutdown().await;
@@ -732,8 +674,7 @@ async fn values_without_watchable_memory_are_refused_with_typed_errors() {
 
 #[tokio::test]
 async fn unloading_a_module_ends_watchpoints_on_its_static_storage() {
-    let fixture = "globals-shared";
-    let mut scenario = Scenario::launch(fixture);
+    let mut scenario = Scenario::launch("globals-shared");
     run_to(&mut scenario, "after_load").await;
     let library = scenario
         .operation("list modules", scenario.handle().loaded_modules())
@@ -750,7 +691,7 @@ async fn unloading_a_module_ends_watchpoints_on_its_static_storage() {
     let pointed = watch(&scenario, "*cross_module_pointer", WatchAccess::Write).await;
     assert_eq!(pointed.address, owned.address);
     assert_eq!(pointed.scope, WatchScope::Location);
-    scenario.add_breakpoint("after_unload").await;
+    scenario.bp("after_unload").await;
     let mut events = scenario.handle().subscribe();
 
     assert!(matches!(
@@ -773,12 +714,7 @@ async fn unloading_a_module_ends_watchpoints_on_its_static_storage() {
         std::slice::from_ref(&pointed)
     );
 
-    scenario
-        .operation(
-            "remove pointer watchpoint",
-            scenario.handle().remove_watchpoint(pointed.id),
-        )
-        .await;
+    unwatch(&scenario, pointed.id).await;
     resume_to_exit(&mut scenario).await;
     scenario.shutdown().await;
 }
@@ -803,19 +739,16 @@ async fn attached_processes_arm_threads_they_create_later() {
 
     let mut values = Vec::new();
     let mut writers = BTreeSet::new();
-
     loop {
         let reason = tokio::time::timeout(support::DEADLINE, handle.resume())
             .await
             .expect("resume timed out")
             .expect("resume attached target");
-
         match reason {
             StopReason::Watchpoint { hits } => {
                 let [hit] = hits.as_ref() else {
                     panic!("one writer at a time: {hits:?}");
                 };
-
                 assert_eq!(hit.watchpoint, watchpoint.id);
                 values.push(value(hit.current.as_ref()));
                 writers.insert(hit.thread);
@@ -837,7 +770,6 @@ async fn attached_processes_arm_threads_they_create_later() {
 }
 
 type Change = (String, u64, u64);
-
 type Watched<'a> = (&'a str, Option<&'a str>);
 
 fn gdb_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<Change> {
@@ -852,12 +784,10 @@ fn gdb_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<Change> {
     ] {
         command.args(["-ex", setup]);
     }
-
     for (expression, condition) in expressions {
         let condition = condition.map_or_else(String::new, |condition| format!(" if {condition}"));
         command.args(["-ex", &format!("watch {expression}{condition}")]);
     }
-
     for _ in 0..48 {
         command.args(["-ex", "continue"]);
     }
@@ -876,12 +806,10 @@ fn gdb_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<Change> {
             .and_then(|rest| rest.split_whitespace().next())
             .and_then(|value| value.parse::<u64>().ok())
     };
-
     let lines = text
         .lines()
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>();
-
     lines
         .windows(3)
         .filter_map(|window| {
@@ -907,7 +835,6 @@ async fn microscope_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<C
             condition: condition.map(|text| microscope::Condition::parse(text).expect("condition")),
             ..WatchpointOptions::default()
         };
-
         let watchpoint = scenario
             .operation(
                 &format!("watch {expression}"),
@@ -923,7 +850,6 @@ async fn microscope_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<C
     }
 
     let mut changes = Vec::new();
-
     loop {
         match scenario.resume_to_stop().await {
             StopReason::Watchpoint { hits } => {
@@ -941,7 +867,6 @@ async fn microscope_changes(fixture: &str, expressions: &[Watched<'_>]) -> Vec<C
             other => panic!("{fixture}: unexpected stop {other:?}"),
         }
     }
-
     scenario.shutdown().await;
     changes
 }
@@ -982,7 +907,6 @@ async fn conditional_change_watchpoints_report_the_changes_gdb_reports() {
         ];
         let expected = gdb_changes(fixture, &expressions);
         assert!(expected.len() >= 10, "{fixture}: {expected:?}");
-
         assert!(
             expected
                 .iter()
@@ -1010,12 +934,7 @@ async fn steady_step_script_with(
     use StepKind::{Instruction, IntoSource, Out, OverInstruction, OverSource};
     let mut scenario = Scenario::launch(fixture);
     run_to(&mut scenario, "steady_stores").await;
-    scenario
-        .operation(
-            "remove breakpoints",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
+    scenario.remove_all_breakpoints().await;
     if let Some(access) = access {
         scenario
             .operation(
@@ -1054,7 +973,6 @@ async fn steady_step_script_with(
             Some("steady_store" | "steady_stores") => kind,
             _ => break,
         };
-
         let reason = scenario.step_to_stop(kind).await;
         stops.push((reason, program_counter(&scenario).await));
     }
@@ -1134,12 +1052,7 @@ async fn a_debugger_write_is_what_the_next_store_is_judged_against() {
     assert_single_hit(&scenario.resume_to_stop().await, watchpoint.id, 1, 2);
     assert_single_hit(&scenario.resume_to_stop().await, watchpoint.id, 2, 42);
 
-    scenario
-        .operation(
-            "remove watchpoint",
-            scenario.handle().remove_watchpoint(watchpoint.id),
-        )
-        .await;
+    unwatch(&scenario, watchpoint.id).await;
     resume_to_exit(&mut scenario).await;
     scenario.shutdown().await;
 }
@@ -1160,16 +1073,11 @@ async fn racing_threads_report_changes_from_the_value_each_stop_observed() {
     const ITERATIONS: u64 = 40;
     const CHURN: u64 = 16;
 
-    let mut scenario = Scenario::new("watch changes", Scenario::fixture("watch-threads"));
+    let mut scenario = Scenario::launch("watch-threads");
     run_to(&mut scenario, "before_threads").await;
     let locked = watch(&scenario, "locked_counter", WatchAccess::Change).await;
     let racing = watch(&scenario, "racing_counter", WatchAccess::Change).await;
-    scenario
-        .operation(
-            "remove breakpoints",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
+    scenario.remove_all_breakpoints().await;
 
     let mut locked_values = Vec::new();
     let mut racing_stops = 0;
@@ -1191,11 +1099,9 @@ async fn racing_threads_report_changes_from_the_value_each_stop_observed() {
             assert!(hit.changed(), "{hit:?}");
             assert_eq!(value(hit.previous.as_ref()), observed[&hit.watchpoint]);
         }
-
         if let Some(hit) = stop_hits.iter().find(|hit| hit.watchpoint == locked.id) {
             locked_values.push(value(hit.current.as_ref()));
         }
-
         racing_stops += u64::from(stop_hits.iter().any(|hit| hit.watchpoint == racing.id));
         observed = BTreeMap::from([
             (locked.id, global(&scenario, "locked_counter").await),
@@ -1207,7 +1113,6 @@ async fn racing_threads_report_changes_from_the_value_each_stop_observed() {
         locked_values,
         (1..=WORKERS * ITERATIONS + CHURN).collect::<Vec<_>>()
     );
-
     assert!(
         (1..=WORKERS * ITERATIONS).contains(&racing_stops),
         "{racing_stops} racing stops"
@@ -1220,13 +1125,8 @@ async fn stores_that_change_nothing_never_stop_threads_receiving_signals() {
     let mut scenario = Scenario::launch("watch-steady");
     run_to(&mut scenario, "main").await;
     let watchpoint = watch(&scenario, "steady", WatchAccess::Change).await;
-    scenario
-        .operation(
-            "remove breakpoints",
-            scenario.handle().remove_all_breakpoints(),
-        )
-        .await;
-    scenario.add_breakpoint("finished").await;
+    scenario.remove_all_breakpoints().await;
+    scenario.bp("finished").await;
 
     let mut signals = 0;
     let mut reason = scenario.resume_to_stop().await;

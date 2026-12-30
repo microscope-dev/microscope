@@ -1,13 +1,13 @@
 use super::{
     Arc, Capture, CodeInstanceId, DW_AT_GO_CLOSURE_OFFSET, DataObject, DieKey, DieWalk, DwarfError,
     DwarfSet, Files, Function, HashMap, HashMapExt, ImageAddress, IntoParallelRefMutIterator,
-    Locals, Metadata, MetadataAbsence, Names, Paged, ParallelIterator, PoisonError, Reader,
-    RustScope, Scope, SourceLanguage, SourceLocation, TypeArenaBuilder, TypeId, TypeResolution,
-    Units, VariableKind, WalkContext, Walked, abi_returns, copy_data_object_value, copy_name,
-    copy_optional_location, data_object_scope_ranges, debug_info_offset, declaration_with_origins,
-    declared_file, dedup, die, die_code_ranges, die_reference, fused_block_ranges, identity,
-    is_type_scope, origin_chain, returns, row, source_language, strict_flag, string_with_origins,
-    type_with_origins, types, unit_at, unit_dwarf, unit_producer, visibility,
+    Locals, Metadata, MetadataAbsence, Names, Paged, ParallelIterator, Reader, RustScope, Scope,
+    SourceLanguage, SourceLocation, TypeArenaBuilder, TypeId, TypeResolution, Units, VariableKind,
+    WalkContext, Walked, abi_returns, copy_data_object_value, copy_name, copy_optional_location,
+    data_object_scope_ranges, debug_info_offset, declaration_with_origins, declared_file, dedup,
+    die, die_code_ranges, die_reference, fused_block_ranges, identity, is_type_scope, origin_chain,
+    remap_function_types, remap_object_types, returns, row, source_language, strict_flag,
+    string_with_origins, type_with_origins, types, unit_at, unit_dwarf, unit_producer, visibility,
 };
 
 #[expect(
@@ -211,11 +211,7 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
         });
         let frame_base = copy_optional_location(
             self.cx.dwarf,
-            &mut self
-                .types
-                .pool
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
+            &mut self.types.lock_pool(),
             self.unit_index,
             self.unit,
             entry.attr_value(gimli::DW_AT_frame_base),
@@ -385,11 +381,7 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
                 if let Some(parent) = parent.filter(|parent| parent.defined) {
                     self.walked.calls.site(
                         self.cx.dwarf,
-                        &mut self
-                            .types
-                            .pool
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner),
+                        &mut self.types.lock_pool(),
                         units,
                         self.unit_index,
                         entry,
@@ -401,11 +393,7 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
             gimli::DW_TAG_call_site_parameter | gimli::DW_TAG_GNU_call_site_parameter => {
                 self.walked.calls.parameter(
                     self.cx.dwarf,
-                    &mut self
-                        .types
-                        .pool
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner),
+                    &mut self.types.lock_pool(),
                     units,
                     self.unit_index,
                     entry,
@@ -416,11 +404,7 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
                 if let Some(offset) = debug_info_offset(units, self.unit_index, entry) {
                     let location = copy_optional_location(
                         self.cx.dwarf,
-                        &mut self
-                            .types
-                            .pool
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner),
+                        &mut self.types.lock_pool(),
                         self.unit_index,
                         self.unit,
                         entry.attr_value(gimli::DW_AT_location),
@@ -693,51 +677,43 @@ impl<'data> UnitWalker<'_, '_, '_, 'data> {
         name_error: Option<Arc<str>>,
     ) -> std::result::Result<(), DwarfError> {
         let units = &self.cx.catalog.units;
-        self.types
-            .budget
-            .charge("data objects", size_of::<DataObject>())?;
-
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "a scope's function is the index the walk pushed it at"
-        )]
-        let owner = &mut self.walked.functions[scope.function];
-        owner.objects.push(row(self.walked.objects.len()));
-        self.walked.objects.push(DataObject {
-            debug_info_offset: debug_info_offset(units, self.unit_index, entry),
-            kind,
-            name: self.walked.names.intern(name),
-            declaration: declaration.as_ref().ok().cloned().flatten(),
-            ranges,
-            go_declaration,
-            instance: scope.instance,
-            lexical_depth: scope.lexical_depth,
-            order: self.walked.order,
-            type_info,
-            escaped,
-            hidden,
-            coroutine: None,
-            value: copy_data_object_value(
-                self.cx.dwarf,
-                &mut self
-                    .types
-                    .pool
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-                self.unit_index,
-                self.unit,
-                entry,
-            ),
-            frame_base: scope.frame_base.clone(),
-            malformed: declaration
-                .err()
-                .map(|error| error.to_string().into())
-                .or(scope_error)
-                .or_else(|| scope.malformed.clone())
-                .or(chain_error)
-                .or(name_error),
-        });
-        Ok(())
+        let value = copy_data_object_value(
+            self.cx.dwarf,
+            &mut self.types.lock_pool(),
+            self.unit_index,
+            self.unit,
+            entry,
+        );
+        record_data_object(
+            &mut self.types.budget,
+            &mut self.walked.functions,
+            &mut self.walked.objects,
+            scope.function,
+            DataObject {
+                debug_info_offset: debug_info_offset(units, self.unit_index, entry),
+                kind,
+                name: self.walked.names.intern(name),
+                declaration: declaration.as_ref().ok().cloned().flatten(),
+                ranges,
+                go_declaration,
+                instance: scope.instance,
+                lexical_depth: scope.lexical_depth,
+                order: self.walked.order,
+                type_info,
+                escaped,
+                hidden,
+                coroutine: None,
+                value,
+                frame_base: scope.frame_base.clone(),
+                malformed: declaration
+                    .err()
+                    .map(|error| error.to_string().into())
+                    .or(scope_error)
+                    .or_else(|| scope.malformed.clone())
+                    .or(chain_error)
+                    .or(name_error),
+            },
+        )
     }
 
     fn has_result(&self, scope: &Scope, name: &str) -> bool {
@@ -863,6 +839,38 @@ fn go_compilers(name: &str) -> bool {
     name.starts_with(['.', '#'])
 }
 
+fn record_data_object(
+    budget: &mut crate::debug_info::dwarf::budget::Meter,
+    functions: &mut [Function],
+    objects: &mut Paged<DataObject>,
+    function: usize,
+    object: DataObject,
+) -> std::result::Result<(), DwarfError> {
+    budget.charge("data objects", size_of::<DataObject>())?;
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a scope's function is the index the walk pushed it at"
+    )]
+    let owner = &mut functions[function];
+    owner.objects.push(row(objects.len()));
+    objects.push(object);
+    Ok(())
+}
+
+fn is_rust_hidden(
+    rust: Option<RustScope>,
+    kind: VariableKind,
+    name: &str,
+    rust_unnamed: bool,
+    declared_line: Option<microscope_core::LineNumber>,
+    awaitee: Option<microscope_core::LineNumber>,
+) -> bool {
+    rust.is_some()
+        && (rust_temporary(name, rust_unnamed)
+            || (rust == Some(RustScope::AsyncCaptures) && kind == VariableKind::Local)
+            || (name == "result" && declared_line.is_some() && declared_line == awaitee))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "classifies compiler-generated/hidden status from language flags, scope, DIE, and declaration line"
@@ -890,12 +898,14 @@ fn classify_variable_visibility(
         .filter(|_| !compilers);
     let name = written.unwrap_or(name);
     let hidden = compilers
-        || (scope.rust.is_some()
-            && (rust_temporary(&name, rust_unnamed)
-                || (scope.rust == Some(RustScope::AsyncCaptures) && kind == VariableKind::Local)
-                || (&*name == "result"
-                    && declared_line.is_some()
-                    && declared_line == scope.awaitee)));
+        || is_rust_hidden(
+            scope.rust,
+            kind,
+            &name,
+            rust_unnamed,
+            declared_line,
+            scope.awaitee,
+        );
     (name, compilers, hidden)
 }
 
@@ -1013,30 +1023,10 @@ pub(super) fn remap_catalog(
         .pages_mut()
         .par_iter_mut()
         .flatten()
-        .for_each(|object| {
-            remap.resolution(&mut object.type_info);
-            for ty in [&mut object.escaped, &mut object.coroutine]
-                .into_iter()
-                .flatten()
-            {
-                *ty = remap.id(*ty);
-            }
-        });
+        .for_each(|object| remap_object_types(object, |id| remap.id(id)));
 
     for function in functions {
-        if let Ok(captures) = &mut function.captures {
-            for capture in captures {
-                remap.resolution(&mut capture.type_info);
-            }
-        }
-
-        if let Some(
-            returns::ReturnConvention::SystemV(convention)
-            | returns::ReturnConvention::Aapcs64(convention),
-        ) = &mut function.returns
-        {
-            remap.resolution(&mut convention.ty);
-        }
+        remap_function_types(function, |id| remap.id(id));
     }
 }
 
@@ -1091,7 +1081,7 @@ fn add_abstract_only_variables<'data>(
             continue;
         }
 
-        let Some(name) = string_attribute_of(dwarf, unit, entry)? else {
+        let Some(name) = copy_name(dwarf, unit, entry)? else {
             if kind == VariableKind::Parameter
                 && routine.scope.rust.is_some()
                 && let Some(instance) = routine.scope.code_instance
@@ -1125,42 +1115,38 @@ fn add_abstract_only_variables<'data>(
             DwarfError::MalformedVariable("data-object DIE order overflows".into())
         })?;
         let hidden = (targets.go && go_compilers(&name))
-            || (routine.scope.rust.is_some()
-                && (rust_temporary(&name, false)
-                    || (routine.scope.rust == Some(RustScope::AsyncCaptures)
-                        && kind == VariableKind::Local)
-                    || (&*name == "result"
-                        && declared_line.is_some()
-                        && declared_line == awaitee)));
-        targets
-            .types
-            .budget
-            .charge("data objects", size_of::<DataObject>())?;
-
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "a scope's function is the index the walk pushed it at"
-        )]
-        let owner = &mut targets.functions[routine.scope.function];
-        owner.objects.push(row(targets.objects.len()));
-        targets.objects.push(DataObject {
-            debug_info_offset: None,
-            kind,
-            name: targets.names.intern(name),
-            declaration,
-            ranges: Arc::clone(&routine.scope.ranges),
-            go_declaration: None,
-            instance: routine.scope.instance,
-            lexical_depth: routine.scope.lexical_depth,
-            order: *targets.order,
-            type_info,
-            escaped: None,
-            hidden,
-            coroutine: None,
-            value: Metadata::Absent(MetadataAbsence::NoLocation),
-            frame_base: routine.scope.frame_base.clone(),
-            malformed: routine.scope.malformed.clone(),
-        });
+            || is_rust_hidden(
+                routine.scope.rust,
+                kind,
+                &name,
+                false,
+                declared_line,
+                awaitee,
+            );
+        record_data_object(
+            &mut targets.types.budget,
+            targets.functions,
+            targets.objects,
+            routine.scope.function,
+            DataObject {
+                debug_info_offset: None,
+                kind,
+                name: targets.names.intern(name),
+                declaration,
+                ranges: Arc::clone(&routine.scope.ranges),
+                go_declaration: None,
+                instance: routine.scope.instance,
+                lexical_depth: routine.scope.lexical_depth,
+                order: *targets.order,
+                type_info,
+                escaped: None,
+                hidden,
+                coroutine: None,
+                value: Metadata::Absent(MetadataAbsence::NoLocation),
+                frame_base: routine.scope.frame_base.clone(),
+                malformed: routine.scope.malformed.clone(),
+            },
+        )?;
     }
 
     Ok(())
@@ -1187,7 +1173,7 @@ fn origin_awaitee<'data>(
     while let Ok(Some(child)) = children.next() {
         let entry = child.entry();
         if entry.tag() == gimli::DW_TAG_variable
-            && string_attribute_of(dwarf, unit, entry)
+            && copy_name(dwarf, unit, entry)
                 .ok()
                 .flatten()
                 .is_some_and(|name| &*name == "__awaitee")
@@ -1266,19 +1252,6 @@ fn rust_temporary(name: &str, unnamed_parameter: bool) -> bool {
         || name
             .strip_prefix("__")
             .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn string_attribute_of<'data>(
-    dwarf: &DwarfSet<'data>,
-    unit: &gimli::Unit<Reader<'data>>,
-    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-) -> std::result::Result<Option<Arc<str>>, DwarfError> {
-    entry
-        .attr_value(gimli::DW_AT_name)
-        .map(|value| unit_dwarf(dwarf, unit).attr_string(unit, value))
-        .transpose()
-        .map_err(DwarfError::from)
-        .map(|value| value.map(|value| Arc::<str>::from(value.to_string_lossy().as_ref())))
 }
 
 pub(super) fn rust_vtable<'data>(

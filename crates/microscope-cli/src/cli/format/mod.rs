@@ -532,7 +532,6 @@ fn counted_options(
 
 struct Table {
     headings: Vec<String>,
-
     right: &'static [usize],
     rows: Vec<(Vec<String>, Vec<String>)>,
 }
@@ -551,81 +550,27 @@ impl Table {
     }
 
     fn render(self, beneath: usize, renderer: Renderer<'_>) -> String {
-        let columns = self.headings.len();
-
-        let shown = if self.rows.iter().all(|(cells, _)| {
-            columns
-                .checked_sub(1)
-                .and_then(|last| cells.get(last))
-                .is_none_or(String::is_empty)
-        }) {
-            columns - 1
-        } else {
-            columns
-        };
-
-        let widths = (0..shown)
-            .map(|column| {
-                self.rows
-                    .iter()
-                    .filter_map(|(cells, _)| cells.get(column))
-                    .map(|cell| visible_width(cell))
-                    .chain(self.headings.get(column).map(String::len))
-                    .max()
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>();
-
-        let indent = widths
-            .iter()
-            .take(beneath)
-            .map(|width| width + 2)
-            .sum::<usize>();
-
-        let line = |cells: &[String]| {
-            let mut line = String::new();
-            for (column, (cell, width)) in cells.iter().zip(&widths).enumerate() {
-                let padding = " ".repeat(width - visible_width(cell));
-                if column > 0 {
-                    line.push_str("  ");
-                }
-
-                if self.right.contains(&column) {
-                    line.push_str(&padding);
-                    line.push_str(cell);
-                } else {
-                    line.push_str(cell);
-                    if column + 1 < shown {
-                        line.push_str(&padding);
-                    }
-                }
-            }
-
-            line.trim_end().to_owned()
-        };
-
-        let headings = self
+        let columns = self
             .headings
             .iter()
-            .map(|heading| renderer.paint(Role::Muted, heading).to_string())
-            .collect::<Vec<_>>();
-        let mut lines = vec![line(&headings)];
-
-        for (cells, under) in &self.rows {
-            lines.push(line(cells));
-            lines.extend(
-                under
-                    .iter()
-                    .map(|text| format!("{}{text}", " ".repeat(indent))),
-            );
+            .enumerate()
+            .map(|(col, heading)| {
+                let heading = renderer.paint(Role::Muted, heading).to_string();
+                if self.right.contains(&col) {
+                    crate::present::table::Column::right(heading)
+                } else {
+                    crate::present::table::Column::left(heading)
+                }
+            })
+            .collect();
+        let mut table = crate::present::table::Table::new(columns)
+            .drop_empty_last(true)
+            .beneath_column(beneath);
+        for (cells, under) in self.rows {
+            table.row_with_beneath(cells, under);
         }
-
-        lines.join("\n")
+        table.render()
     }
-}
-
-fn visible_width(text: &str) -> usize {
-    super::terminal::plain(text).chars().count()
 }
 
 fn watch_scope_suffix(scope: &WatchScope) -> String {

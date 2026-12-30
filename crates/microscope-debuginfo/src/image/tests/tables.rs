@@ -6,13 +6,9 @@ fn locations_read_back_as_they_were_pooled() {
     use super::locations::{ExpressionId, LocationListId, LocationTables};
 
     let mut pool = sample_locations();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let read = LocationTables::new(&image);
-    let (expressions, lists) = (
-        image.table::<ExpressionRecord>().len(),
-        image.table::<LocationListRecord>().len(),
-    );
+    let (expressions, lists) = (read.expression_count(), read.list_count());
     assert_eq!((expressions, lists), (3, 3));
     assert_eq!(
         read_locations(read, expressions, lists),
@@ -217,39 +213,28 @@ proptest::proptest! {
 
 #[test]
 fn validation_rejects_locations_that_disagree() {
+    use super::locations::LocationsBlob;
+
+    let loc = |change: fn(&mut LocationsBlob)| tampered_rkyv(TableKind::Locations, change);
     assert_malformed(&[
         (
-            "an unknown unit flag",
-            tampered(
-                TableKind::EvaluationUnits,
-                |u: &mut [EvaluationUnitRecord]| {
-                    u[0].flags |= 0x80;
-                },
-            ),
+            "an unknown base type code",
+            loc(|l| l.base_types[0].value_type = 0),
             "evaluation unit",
         ),
         (
             "base types out of order",
-            tampered(TableKind::BaseTypes, |b: &mut [BaseTypeRecord]| {
-                b.swap(0, 1);
-            }),
+            loc(|l| l.base_types.swap(0, 1)),
             "evaluation unit",
         ),
         (
             "an empty range",
-            tampered(
-                TableKind::LocationEntries,
-                |e: &mut [LocationEntryRecord]| {
-                    e[1].end = e[1].start;
-                },
-            ),
+            loc(|l| l.entries[1].end = l.entries[1].start),
             "location list",
         ),
         (
             "bytes past the pool",
-            tampered(TableKind::Expressions, |x: &mut [ExpressionRecord]| {
-                x[2].length = 5.into();
-            }),
+            loc(|l| l.expressions[2].bytes_len = 5),
             "expression",
         ),
     ]);
@@ -263,12 +248,11 @@ fn variables_read_back_as_they_were_encoded() {
     };
 
     let input = super::sample::sample_variables();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = VariableView::new(&image);
 
-    assert_eq!(image.table::<ScopeRecord>().len(), 4);
-    assert_eq!(image.table::<CodeRange>().len(), 5);
+    assert_eq!(view.scope_count(), 4);
+    assert_eq!(view.range_count(), 5);
 
     for (index, expected) in input.objects.iter().enumerate() {
         let object = view.object(ObjectId(u32::try_from(index).unwrap()));
@@ -497,8 +481,7 @@ proptest::proptest! {
 fn globals_read_back_with_their_names() {
     use super::variables::{ObjectId, VariableView};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = VariableView::new(&image);
     assert_eq!(view.global_count(), 1);
     let global = view.global_entry(0).unwrap();
@@ -512,36 +495,28 @@ fn globals_read_back_with_their_names() {
 
 #[test]
 fn validation_rejects_variables_that_disagree() {
+    use super::variables::VariablesBlob;
+
+    let vars = |change: fn(&mut VariablesBlob)| tampered_rkyv(TableKind::Variables, change);
     assert_malformed(&[
         (
             "empty code",
-            tampered(TableKind::ScopeRanges, |r: &mut [CodeRange]| {
-                r[0].end = r[0].start;
-            }),
+            vars(|v| v.ranges[0].1 = v.ranges[0].0),
             "code is empty",
         ),
         (
             "code past the table",
-            tampered(TableKind::Scopes, |s: &mut [ScopeRecord]| {
-                s[0].ranges.count = 9.into();
-            }),
+            vars(|v| v.scopes[0].ranges_count = 9),
             "scope",
         ),
         (
             "an unknown kind",
-            tampered(TableKind::DataObjects, |o: &mut [ObjectRecord]| {
-                o[0].kind = 5;
-            }),
+            vars(|v| v.objects[0].kind = 5),
             "data object",
         ),
         (
             "a wrong prefix",
-            tampered(
-                TableKind::FunctionStarts,
-                |s: &mut [FunctionStartRecord]| {
-                    s[1].prefix_max_end = 0x100c.into();
-                },
-            ),
+            vars(|v| v.starts[1].prefix_max_end = 0x100c),
             "function starts",
         ),
     ]);
@@ -552,8 +527,7 @@ fn calls_read_back_as_they_were_encoded() {
     use super::calls::{CallView, SiteId};
 
     let input = super::sample::sample_calls();
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = CallView::new(&image);
 
     for (index, expected) in (0_u32..).zip(&input.functions) {
@@ -609,37 +583,28 @@ fn a_calling_function_the_image_lacks_describes_no_tail_calls() {
 
 #[test]
 fn validation_rejects_calls_that_disagree() {
+    use super::calls::{CallsBlob, SiteTargetEntry};
+
+    let calls = |change: fn(&mut CallsBlob)| tampered_rkyv(TableKind::Calls, change);
     assert_malformed(&[
         (
-            "an unknown flag",
-            tampered(
-                TableKind::CallingFunctions,
-                |f: &mut [CallingFunctionRecord]| {
-                    f[0].flags = 2;
-                },
-            ),
+            "a calling function name past the pool",
+            calls(|c| c.functions[0].name = Some(9999)),
             "calling",
         ),
         (
             "a value of no expression",
-            tampered(
-                TableKind::SiteParameters,
-                |p: &mut [SiteParameterRecord]| {
-                    p[0].value = 3.into();
-                },
-            ),
+            calls(|c| c.parameters[0].value = Some(3)),
             "parameter",
         ),
         (
-            "an unknown target",
-            tampered(TableKind::CallSites, |s: &mut [CallSiteRecord]| {
-                s[0].target_kind = 5;
-            }),
+            "a computed target of no list",
+            calls(|c| c.sites[0].target = SiteTargetEntry::Computed(999)),
             "call site is",
         ),
         (
             "returns out of order",
-            tampered(TableKind::CallReturns, |r: &mut [Keyed]| r.swap(0, 1)),
+            calls(|c| c.returns.swap(0, 1)),
             "where calls return",
         ),
     ]);
@@ -650,8 +615,7 @@ fn type_facts_read_back_by_their_keys() {
     use super::locations::ExpressionId;
     use super::type_facts::{LayoutChild, TypeFactsView};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = TypeFactsView::new(&image);
     let ty = microscope_core::TypeId::new;
     assert_eq!(
@@ -695,32 +659,28 @@ fn type_facts_read_back_by_their_keys() {
 
 #[test]
 fn validation_rejects_type_facts_that_disagree() {
+    use super::type_facts::TypeFactsBlob;
+
+    let tf = |change: fn(&mut TypeFactsBlob)| tampered_rkyv(TableKind::TypeFacts, change);
     assert_malformed(&[
         (
             "indices out of order",
-            tampered(
-                TableKind::DictionaryIndices,
-                |f: &mut [TypeFactRecord]| {
-                    f.swap(0, 1);
-                },
-            ),
+            tf(|t| t.dictionary.swap(0, 1)),
             "type fact",
         ),
         (
             "a part of no type",
-            tampered(TableKind::ComplexParts, |p: &mut [ComplexPartRecord]| {
-                p[0].ty = 999.into();
-            }),
+            tf(|t| t.complex[0].ty = 999),
             "complex",
         ),
         (
-            "an unknown child",
-            tampered(
-                TableKind::DynamicLayouts,
-                |l: &mut [DynamicLayoutRecord]| {
-                    l[2].kind = 8;
-                },
-            ),
+            "a layout of no expression",
+            tf(|t| t.layouts[0].expression = 999),
+            "run-time layout",
+        ),
+        (
+            "layouts out of order",
+            tf(|t| t.layouts.swap(0, 1)),
             "run-time layout",
         ),
     ]);
@@ -731,8 +691,7 @@ fn declarations_read_back_by_name_and_address() {
     use super::declarations::DeclarationView;
     use microscope_core::IntegerValue::{Signed, Unsigned};
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = DeclarationView::new(&image);
     assert_eq!(view.constant("runtime._Grunning"), Some(Signed(-1)));
     assert_eq!(view.constant("max"), Some(Unsigned(u128::MAX)));
@@ -758,21 +717,29 @@ fn declarations_read_back_by_name_and_address() {
 
 #[test]
 fn validation_rejects_declarations_that_disagree() {
-    let constant =
-        |change: fn(&mut [NamedConstantRecord])| tampered(TableKind::NamedConstants, change);
+    use super::declarations::DeclarationsBlob;
+
+    let decl = |change: fn(&mut DeclarationsBlob)| tampered_rkyv(TableKind::Declarations, change);
     assert_malformed(&[
         (
             "constants out of order",
-            constant(|c| c.swap(0, 1)),
+            decl(|d| d.constants.swap(0, 1)),
             "named constant",
         ),
-        ("a sign", constant(|c| c[0].signed = 2), "named constant"),
+        (
+            "a constant name past the pool",
+            decl(|d| d.constants[0].name = 9999),
+            "named constant",
+        ),
         (
             "a vtable of no type",
-            tampered(TableKind::Vtables, |v: &mut [VtableRecord]| {
-                v[0].ty = 999.into();
-            }),
+            decl(|d| d.vtables[0].1 = 999),
             "vtable",
+        ),
+        (
+            "duplicate producers",
+            decl(|d| d.producers.push(d.producers[0])),
+            "producer",
         ),
     ]);
 }
@@ -782,8 +749,7 @@ fn resumes_read_back_by_instance_and_state() {
     use super::resumes::ResumeView;
     use super::sample::sample_resumes;
 
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = ResumeView::new(&image);
     let given = sample_resumes();
     let instance = CodeInstanceId::new;
@@ -828,27 +794,36 @@ fn resumes_read_back_by_instance_and_state() {
 
 #[test]
 fn validation_rejects_resumes_that_disagree() {
-    let resume = |change: fn(&mut [ResumeRecord])| tampered(TableKind::Resumes, change);
+    use super::resumes::{ResumeBody, ResumesBlob};
+
+    let resume = |change: fn(&mut ResumesBlob)| tampered_rkyv(TableKind::Resumes, change);
     assert_malformed(&[
         (
             "instances out of order",
-            resume(|r| r.swap(0, 1)),
+            resume(|r| r.records.swap(0, 1)),
             "resume points",
         ),
         (
-            "points past the table",
-            resume(|r| r[0].points.count = 4.into()),
+            "an instance out of range",
+            resume(|r| r.records[0].instance = 999),
+            "resume points",
+        ),
+        (
+            "a malformed message past the pool",
+            resume(|r| r.records[0].body = ResumeBody::Malformed(9999)),
             "resume points",
         ),
         (
             "held out of order",
-            tampered(TableKind::Held, |h: &mut [HeldRecord]| h.swap(0, 1)),
+            resume(|r| r.held.swap(0, 1)),
             "held range",
         ),
     ]);
 
-    tampered(TableKind::ResumeRanges, |r: &mut [CodeRange]| {
-        r[0].end = 0.into();
+    resume(|r| {
+        if let ResumeBody::Valid { dispatch, .. } = &mut r.records[0].body {
+            dispatch[0].1 = 0;
+        }
     })
     .unwrap();
 }

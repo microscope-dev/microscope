@@ -422,10 +422,16 @@ pub struct CacheArgs {
 }
 
 pub fn parse_environment_variable(text: &str) -> std::result::Result<(OsString, OsString), String> {
-    match text.split_once('=') {
-        Some((name, value)) if !name.is_empty() => Ok((name.into(), value.into())),
-        _ => Err(format!("expected NAME=VALUE, found '{text}'")),
+    let Some((name, value)) = text.split_once('=') else {
+        return Err(format!("expected NAME=VALUE, found '{text}'"));
+    };
+    if name.is_empty() {
+        return Err("environment variable name before '=' must not be empty".to_owned());
     }
+    if name.contains('\0') || value.contains('\0') {
+        return Err("environment variable must not contain NUL bytes".to_owned());
+    }
+    Ok((name.into(), value.into()))
 }
 
 fn parse_source_map(text: &str) -> std::result::Result<(PathBuf, PathBuf), String> {

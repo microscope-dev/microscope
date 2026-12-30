@@ -8,18 +8,9 @@ use microscope::{
 use tokio::sync::broadcast;
 
 use crate::session::{LINES, NodeSession};
-use crate::support::node;
+use crate::support::{line_number, node};
 
 const FIXTURE: &str = "breakpoints.js";
-
-fn line_of(marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.contains(marker))
-        .expect("a marked line");
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
-}
 
 #[derive(Debug, Clone, Copy)]
 enum Planted {
@@ -42,7 +33,7 @@ impl Planted {
     fn request(self) -> (BreakpointSpec, BreakpointOptions) {
         let at = |marker| BreakpointSpec::Source {
             path: node::fixture(FIXTURE),
-            line: line_of(marker),
+            line: line_number(&node::fixture(FIXTURE), marker),
         };
         let pending = BreakpointOptions {
             pending: true,
@@ -82,7 +73,7 @@ impl Planted {
             Self::Misspelled => (
                 BreakpointSpec::Source {
                     path: "node/breakpoint.js".into(),
-                    line: line_of("AREA_LINE"),
+                    line: line_number(&node::fixture(FIXTURE), "AREA_LINE"),
                 },
                 pending,
             ),
@@ -197,7 +188,7 @@ impl Run {
         assert_eq!(recorded.language, SourceLanguage::JavaScript, "{context}");
         assert_eq!(
             recorded.place.as_ref().map(|place| u64::from(place.line)),
-            Some(line_of(marker).get()),
+            Some(line_number(&node::fixture(FIXTURE), marker).get()),
             "{context}: {frame:?}"
         );
     }

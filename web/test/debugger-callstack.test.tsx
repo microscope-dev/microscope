@@ -1,66 +1,12 @@
-import { createRoot, createSignal, flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import type { Connection } from "../src/debugger/connection";
 import { CallStack, Tasks, Threads } from "../src/debugger/panes/Execution";
 import { VariablesPane, WatchPane } from "../src/debugger/panes/Values";
-import type { SessionStatus } from "../src/debugger/protocol";
-import { createDebugSession, type DebugSession, type Frame } from "../src/debugger/session";
-import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
+import type { DebugSession, Frame } from "../src/debugger/session";
+import { createTestSession } from "./debugger-harness";
 import { expectAccessible, render } from "./render";
-
-function fakeConnection(
-  handler: (command: string, args?: unknown) => Reply["body"],
-  initialStatus: SessionStatus = "running",
-) {
-  const eventListeners = new Set<(event: string, body: unknown) => void>();
-  const stateListeners = new Set<(state: ConnectionState) => void>();
-  const openState: ConnectionState = {
-    kind: "open",
-    hello: {
-      client: 1,
-      role: "control",
-      version: "0.1.0",
-      capabilities: null,
-      status: initialStatus,
-      stop: null,
-      process: null,
-      breakpoints: null,
-      links: null,
-    },
-  };
-  const [status, setStatus] = createSignal<SessionStatus>(initialStatus);
-  const transport: DebuggerTransport = {
-    request: (command, args) => Promise.resolve({ body: handler(command, args), bytes: null }),
-    onEvent: (listener) => {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
-    },
-    onState: (listener) => {
-      stateListeners.add(listener);
-      return () => stateListeners.delete(listener);
-    },
-    state: () => openState,
-    presence: () => null,
-    close: () => {},
-  };
-  const connection: Connection = {
-    transport: () => transport,
-    state: () => openState,
-    status,
-    presence: () => null,
-  };
-  const emit = (event: string, body: unknown) => {
-    if (event === "stopped") {
-      setStatus("stopped");
-    }
-    for (const listener of eventListeners) {
-      listener(event, body);
-    }
-  };
-  return { connection, emit };
-}
 
 test("session selects the first non-subtle frame on stop and thread selection", async () => {
   const stacks = new Map<number, unknown[]>([
@@ -100,31 +46,26 @@ test("session selects the first non-subtle frame on stop and thread selection", 
     ],
   ]);
 
-  const { connection, emit } = fakeConnection((command, args) => {
-    if (command === "threads") {
-      return {
-        threads: [
-          { id: 1, name: "main" },
-          { id: 2, name: "worker" },
-          { id: 3, name: "io" },
-        ],
-      };
-    }
-    if (command === "stackTrace") {
-      const threadId = (args as { threadId: number }).threadId;
-      return { stackFrames: stacks.get(threadId) ?? [] };
-    }
-    return {};
-  });
-
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
+  const { session, emit, dispose } = createTestSession(
+    (command, args) => {
+      if (command === "threads") {
+        return {
+          threads: [
+            { id: 1, name: "main" },
+            { id: 2, name: "worker" },
+            { id: 3, name: "io" },
+          ],
+        };
+      }
+      if (command === "stackTrace") {
+        const threadId = (args as { threadId: number }).threadId;
+        return { stackFrames: stacks.get(threadId) ?? [] };
+      }
+      return {};
+    },
+    { status: "running" },
+  );
   try {
-    flush();
-
     emit("stopped", { reason: "breakpoint", threadId: 1 });
     await expect.poll(() => session.frame()?.name).toBe("handleOrder");
     expect(session.frameIndex()).toBe(2);
@@ -264,59 +205,37 @@ test("VariablesPane and WatchPane never query or display stale frame references 
   const evalRequests: number[] = [];
   let releaseSecondStack: () => void = () => {};
 
-  const eventListeners = new Set<(event: string, body: unknown) => void>();
-  const [status, setStatus] = createSignal<SessionStatus>("running");
-  const openState: ConnectionState = {
-    kind: "open",
-    hello: {
-      client: 1,
-      role: "control",
-      version: "0.1.0",
-      capabilities: null,
-      status: "running",
-      stop: null,
-      process: null,
-      breakpoints: null,
-      links: null,
-    },
-  };
-  const transport: DebuggerTransport = {
-    request: (command, args) => {
+  const { session, emit, dispose } = createTestSession(
+    (command, args) => {
       if (command === "threads") {
-        return Promise.resolve({ body: { threads: [{ id: 1, name: "main" }] }, bytes: null });
+        return { threads: [{ id: 1, name: "main" }] };
       }
       if (command === "stackTrace") {
         if (stopNumber === 1) {
-          return Promise.resolve({
-            body: {
+          return {
+            stackFrames: [
+              {
+                id: 88,
+                name: "outer",
+                line: 9,
+                column: 1,
+                source: { name: "a.cjs", path: "/a.cjs" },
+              },
+            ],
+          };
+        }
+        return new Promise((resolve) => {
+          releaseSecondStack = () =>
+            resolve({
               stackFrames: [
                 {
-                  id: 88,
+                  id: 92,
                   name: "outer",
-                  line: 9,
+                  line: 10,
                   column: 1,
                   source: { name: "a.cjs", path: "/a.cjs" },
                 },
               ],
-            },
-            bytes: null,
-          });
-        }
-        return new Promise<Reply>((resolve) => {
-          releaseSecondStack = () =>
-            resolve({
-              body: {
-                stackFrames: [
-                  {
-                    id: 92,
-                    name: "outer",
-                    line: 10,
-                    column: 1,
-                    source: { name: "a.cjs", path: "/a.cjs" },
-                  },
-                ],
-              },
-              bytes: null,
             });
         });
       }
@@ -326,23 +245,15 @@ test("VariablesPane and WatchPane never query or display stale frame references 
         if (stopNumber === 2 && frameId === 88) {
           return Promise.reject(new Error("frame reference 88 is stale"));
         }
-        return Promise.resolve({
-          body: {
-            scopes: [{ name: "Locals", variablesReference: frameId * 10, expensive: false }],
-          },
-          bytes: null,
-        });
+        return { scopes: [{ name: "Locals", variablesReference: frameId * 10, expensive: false }] };
       }
       if (command === "variables") {
         const ref = (args as { variablesReference: number }).variablesReference;
-        return Promise.resolve({
-          body: {
-            variables: [
-              { name: "r", value: ref === 880 ? "1" : "2", type: "number", variablesReference: 0 },
-            ],
-          },
-          bytes: null,
-        });
+        return {
+          variables: [
+            { name: "r", value: ref === 880 ? "1" : "2", type: "number", variablesReference: 0 },
+          ],
+        };
       }
       if (command === "evaluate") {
         const frameId = (args as { frameId: number }).frameId;
@@ -350,47 +261,12 @@ test("VariablesPane and WatchPane never query or display stale frame references 
         if (stopNumber === 2 && frameId === 88) {
           return Promise.reject(new Error("frame reference 88 is stale"));
         }
-        return Promise.resolve({
-          body: { result: frameId === 88 ? "1" : "2", type: "number", variablesReference: 0 },
-          bytes: null,
-        });
+        return { result: frameId === 88 ? "1" : "2", type: "number", variablesReference: 0 };
       }
-      if (command === "next") {
-        return Promise.resolve({ body: {}, bytes: null });
-      }
-      return Promise.resolve({ body: {}, bytes: null });
+      return {};
     },
-    onEvent: (listener) => {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
-    },
-    onState: () => () => {},
-    state: () => openState,
-    presence: () => null,
-    close: () => {},
-  };
-  const connection: Connection = {
-    transport: () => transport,
-    state: () => openState,
-    status,
-    presence: () => null,
-  };
-  const emit = (event: string, body: unknown) => {
-    if (event === "stopped") {
-      setStatus("stopped");
-    } else if (event === "continued") {
-      setStatus("running");
-    }
-    for (const listener of eventListeners) {
-      listener(event, body);
-    }
-  };
-
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
+    { status: "running" },
+  );
   session.addWatch("r");
 
   render(() => (

@@ -434,16 +434,9 @@ fn value_summary(type_info: &TypeInfo, value: &VariableValue, children: &ValueCh
             discriminant,
             active,
         } => {
-            let active = active.as_ref().map_or("<no matching variant>", |variant| {
-                variant
-                    .name
-                    .as_deref()
-                    .or_else(|| match variant.members.as_ref() {
-                        [member] => member.name.as_deref(),
-                        _ => None,
-                    })
-                    .unwrap_or("<unnamed variant>")
-            });
+            let active = active
+                .as_deref()
+                .map_or("<no matching variant>", walk::variant_name);
 
             discriminant.map_or_else(
                 || format!("{{<{active}; {total} fields>}}"),
@@ -472,6 +465,7 @@ const fn is_leaf(value: &VariableValue) -> bool {
 
 mod expand;
 mod layout;
+pub mod walk;
 mod watched;
 
 pub use super::ptype::type_definition;

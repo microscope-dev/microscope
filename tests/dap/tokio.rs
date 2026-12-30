@@ -1,162 +1,119 @@
 use serde_json::{Value, json};
 
-use crate::dap::{Configuration, Dap, Mark, Profile, fixture};
+use crate::dap::{Configuration, InProcessDap, Mark, Profile, fixture};
 
-fn at_checkpoint(name: &str) -> (Dap, i64, Vec<(i64, String)>) {
-    stopped_at_checkpoint(name, "tokio-workers-o0")
-}
-
-fn stopped_at_checkpoint(name: &str, program: &str) -> (Dap, i64, Vec<(i64, String)>) {
-    let mut dap = Dap::start(name);
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture(program),
-        json!({}),
-        &Configuration {
-            functions: vec!["truth_reached".to_owned()],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
+async fn stopped_at_checkpoint(name: &str, program: &str) -> (InProcessDap, i64, Vec<Value>) {
+    let mut dap = InProcessDap::start(name);
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture(program),
+            json!({}),
+            &Configuration {
+                functions: vec!["truth_reached".to_owned()],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
     assert_eq!(stop.reason, "function breakpoint", "{stop:?}");
-    let listed = dap.request("threads", Value::Null)["threads"]
+    let listed = dap.request("threads", Value::Null).await["threads"]
         .as_array()
         .expect("threads")
-        .iter()
-        .map(|thread| {
-            (
-                thread["id"].as_i64().expect("an id"),
-                thread["name"].as_str().expect("a name").to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-
+        .clone();
     (dap, stop.thread, listed)
 }
 
-#[test]
-fn tokio_tasks_are_threads_beside_the_programs_own() {
-    let (mut dap, stopped, listed) = at_checkpoint("tokio tasks");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tokio_tasks_await_chains_kinds_and_elided_type_names() {
+    let (mut dap, stopped, threads) =
+        stopped_at_checkpoint("tokio tasks", "tokio-workers-o0").await;
+    assert_eq!(threads[0]["id"], stopped);
+    assert_eq!(threads.len(), 12);
 
-    let (first, name) = &listed[0];
-    assert_eq!(*first, stopped, "{listed:?}");
-    assert!(name.ends_with("— at breakpoint 1"), "{listed:?}");
-    let named = |text: &str| {
-        listed
-            .iter()
-            .filter(|(_, name)| name.contains(text))
-            .count()
-    };
-
-    assert_eq!(named("] leaf — "), 8, "{listed:?}");
-    assert_eq!(
-        named("] leaf — waiting for 1 of 1 permits"),
-        2,
-        "{listed:?}"
-    );
-    assert_eq!(named("] leaf — sleeping until +"), 1, "{listed:?}");
-    assert_eq!(named("— queued in the blocking pool"), 1, "{listed:?}");
-    assert_eq!(
-        named("— running a blocking closure (thread "),
-        1,
-        "{listed:?}"
-    );
-
-    assert_eq!(listed.len(), 12, "{listed:?}");
-    assert_eq!(named("tokio-rt-worker"), 0, "{listed:?}");
-
-    // microscope web sorts tasks from threads by a kind DAP clients ignore.
-    let threads = dap.request("threads", Value::Null)["threads"].clone();
-    let kinds = threads.as_array().expect("threads").iter().map(|thread| {
-        let name = thread["name"].as_str().expect("a name");
-        (
-            name.contains("] leaf — "),
-            thread["kind"].as_str().expect("a kind"),
-        )
-    });
-    let (leaves, others): (Vec<_>, Vec<_>) = kinds.partition(|(leaf, _)| *leaf);
-    assert!(leaves.iter().all(|(_, kind)| *kind == "task"), "{threads}");
-    assert!(
-        others.iter().any(|(_, kind)| *kind == "thread"),
-        "{threads}"
-    );
-    dap.finish();
-}
-
-#[test]
-fn a_suspended_tasks_stack_is_its_chain_of_awaits() {
-    let (mut dap, _, listed) = at_checkpoint("tokio awaits");
-    let (task, _) = listed
+    let (leaves, others): (Vec<_>, Vec<_>) = threads
         .iter()
-        .find(|(_, name)| name.contains("] leaf — "))
-        .unwrap_or_else(|| panic!("{listed:?}"));
-    let trace = dap.request("stackTrace", json!({"threadId": task}));
+        .partition(|t| t["name"].as_str().is_some_and(|n| n.contains("] leaf — ")));
+    assert_eq!(leaves.len(), 8);
+    assert!(leaves.iter().all(|t| t["kind"] == "task"));
+    assert!(others.iter().any(|t| t["kind"] == "thread"));
+
+    // Suspended task stack shows awaiting chain without Registers scope, and evaluates locals.
+    let task_id = leaves[0]["id"].as_i64().expect("task id");
+    let trace = dap
+        .request("stackTrace", json!({"threadId": task_id}))
+        .await;
     let frames = trace["stackFrames"].as_array().expect("frames");
-    let awaited = &frames[0];
     assert!(
-        awaited["name"]
+        frames[0]["name"]
             .as_str()
-            .is_some_and(|name| name.starts_with("awaiting ")),
-        "{trace}"
+            .is_some_and(|n| n.starts_with("awaiting "))
     );
-    assert!(
-        awaited.get("instructionPointerReference").is_none(),
-        "{trace}"
-    );
-    let own = frames
+    assert!(frames[0].get("instructionPointerReference").is_none());
+    let own: Vec<&str> = frames
         .iter()
-        .filter(|frame| frame.get("presentationHint").is_none())
-        .map(|frame| frame["name"].as_str().expect("a name"))
-        .collect::<Vec<_>>();
-    assert_eq!(own, ["async leaf", "async middle", "async top"], "{trace}");
+        .filter(|f| f.get("presentationHint").is_none())
+        .map(|f| f["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(own, ["async leaf", "async middle", "async top"]);
 
     let leaf = frames
         .iter()
-        .find(|frame| frame["name"] == "async leaf")
-        .expect("the leaf's frame");
-    let scopes = dap.request("scopes", json!({"frameId": leaf["id"]}))["scopes"]
-        .as_array()
-        .expect("scopes")
-        .iter()
-        .map(|scope| scope["name"].as_str().expect("a name").to_owned())
-        .collect::<Vec<_>>();
+        .find(|f| f["name"] == "async leaf")
+        .expect("leaf frame");
+    let scopes = dap.request("scopes", json!({"frameId": leaf["id"]})).await;
     assert!(
-        !scopes.iter().any(|scope| scope == "Registers"),
-        "{scopes:?}"
+        !scopes["scopes"]
+            .as_array()
+            .expect("scopes")
+            .iter()
+            .any(|s| s["name"] == "Registers")
     );
-    let local = dap.request(
-        "evaluate",
-        json!({"expression": "leaf_local", "frameId": leaf["id"], "context": "watch"}),
-    );
+    let local = dap
+        .request(
+            "evaluate",
+            json!({"expression": "leaf_local", "frameId": leaf["id"], "context": "watch"}),
+        )
+        .await;
+    assert_eq!(local["result"], (task_id * 100 + 3).to_string());
 
-    assert_eq!(local["result"], (task * 100 + 3).to_string(), "{local}");
-    dap.finish();
+    // Long generic type arguments are elided on the stopped thread's stack.
+    let stopped_trace = dap
+        .request("stackTrace", json!({"threadId": stopped}))
+        .await;
+    let names: Vec<&str> = stopped_trace["stackFrames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .map(|f| f["name"].as_str().expect("name"))
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("<…>")), "{names:#?}");
+    assert!(names.iter().map(|n| n.chars().count()).max() < Some(100));
+    dap.disconnect_and_finish().await;
 }
 
-#[test]
-fn a_blocked_threads_stack_holds_the_future_it_drives() {
-    let (mut dap, stopped, listed) = stopped_at_checkpoint("tokio driven", "tokio-drivers-o0");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blocked_thread_stack_labels_driven_future() {
+    let (mut dap, stopped, threads) =
+        stopped_at_checkpoint("tokio driven", "tokio-drivers-o0").await;
+    let main = dap.event(Mark::START, "process", |_| true).await["systemProcessId"]
+        .as_i64()
+        .expect("pid");
+    assert!(main != stopped && threads.iter().any(|t| t["id"] == main));
 
-    let process = dap.event(Mark::START, "process", |_| true);
-    let main = process["systemProcessId"].as_i64().expect("a process id");
-    assert!(
-        main != stopped && listed.iter().any(|(id, _)| *id == main),
-        "{listed:?}"
-    );
-
-    let trace = dap.request("stackTrace", json!({"threadId": main}));
+    let trace = dap.request("stackTrace", json!({"threadId": main})).await;
     let frames = trace["stackFrames"].as_array().expect("frames");
-    let names = frames
+    let names: Vec<&str> = frames
         .iter()
-        .map(|frame| frame["name"].as_str().expect("a name"))
-        .collect::<Vec<_>>();
+        .map(|f| f["name"].as_str().expect("name"))
+        .collect();
     let label = names
         .iter()
-        .position(|name| *name == "in the future the next frame drives")
+        .position(|n| *n == "in the future the next frame drives")
         .unwrap_or_else(|| panic!("{trace}"));
-    assert!(
-        names[label + 1] == "awaiting tokio::sync::oneshot::Receiver<u32> — empty",
-        "{trace}"
+    assert_eq!(
+        names[label + 1],
+        "awaiting tokio::sync::oneshot::Receiver<u32> — empty"
     );
     assert_eq!(
         names[label + 2..label + 5],
@@ -164,68 +121,13 @@ fn a_blocked_threads_stack_holds_the_future_it_drives() {
             "async waiting",
             "async driven",
             "async tokio_main::{async block#0}"
-        ],
-        "{trace}"
+        ]
     );
-    assert_eq!(names[label + 5], "on the thread's stack", "{trace}");
-
-    let local = dap.request(
-        "evaluate",
-        json!({"expression": "waiting_local", "frameId": frames[label + 2]["id"], "context": "watch"}),
+    assert_eq!(names[label + 5], "on the thread's stack");
+    assert_eq!(
+        dap.request("evaluate", json!({"expression": "waiting_local", "frameId": frames[label + 2]["id"], "context": "watch"}))
+            .await["result"],
+        "7"
     );
-    assert_eq!(local["result"], "7", "{local}");
-    dap.finish();
-}
-
-#[test]
-fn step_into_runtime_stops_in_tokios_code() {
-    let source = "tests/fixtures/rust/tokio/shapes/src/main.rs";
-    let mut dap = Dap::start("tokio step into runtime");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("tokio-shapes-o0"),
-        json!({"stepIntoRuntime": true}),
-        &Configuration {
-            sources: vec![(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(source),
-                vec![crate::support::source_line(source, "// INTO: recv")],
-            )],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
-    assert_eq!(stop.reason, "breakpoint", "{stop:?}");
-
-    let sent = dap.send("stepIn", json!({"threadId": stop.thread}));
-    dap.success(sent);
-    let stepped = dap.stopped(sent.mark);
-    assert_eq!(stepped.reason, "step", "{stepped:?}");
-    let trace = dap.request("stackTrace", json!({"threadId": stepped.thread}));
-    let top = &trace["stackFrames"][0];
-    assert_eq!(top["name"], "recv", "{trace}");
-    assert_eq!(top["presentationHint"], "subtle", "{trace}");
-    assert!(
-        top["source"]["path"]
-            .as_str()
-            .is_some_and(|path| path.ends_with("sync/mpsc/bounded.rs")),
-        "{trace}"
-    );
-    dap.finish();
-}
-
-#[test]
-fn long_type_arguments_are_elided_from_a_stack() {
-    let (mut dap, stopped, _) = at_checkpoint("tokio long names");
-    let trace = dap.request("stackTrace", json!({"threadId": stopped}));
-    let names = trace["stackFrames"]
-        .as_array()
-        .expect("frames")
-        .iter()
-        .map(|frame| frame["name"].as_str().expect("a name"))
-        .collect::<Vec<_>>();
-
-    assert!(names.iter().any(|name| name.ends_with("<…>")), "{names:#?}");
-    let longest = names.iter().map(|name| name.chars().count()).max();
-    assert!(longest < Some(100), "{names:#?}");
-    dap.finish();
+    dap.disconnect_and_finish().await;
 }

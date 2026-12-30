@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::capture::Capture;
 use crate::capture::builder::{CaptureBuilder, InterpretedPlace, LineInput};
+use crate::capture::fixture::CaptureFixture;
 use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::model::{Pid, Tid};
 
@@ -897,22 +898,20 @@ fn anonymous(places: &[Anonymous<'_>]) -> (Capture, Vec<u32>) {
 
 #[test]
 fn a_function_of_a_remade_module_is_one_key() {
-    let mut builder = CaptureBuilder::new();
-    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+    let mut f = CaptureFixture::empty();
+    let thread = f.thread(1, 1, None, 0);
     let mut frame = |path: &str, digest: u8| {
-        let module = builder.module(path, None, [digest; 16], 0x1000);
-        let frame = builder.frame(FrameKind::Native, module, 0x10, 0);
-        builder.symbolize(frame, module, &[line("JS:*lint")]);
-        frame
+        let module = f.module(path, None, [digest; 16], 0x1000);
+        f.frame_in(module, "JS:*lint", None, 0, None)
     };
     let first = frame("[V8 code 0x7f0000000000]", 1);
     let again = frame("[V8 code 0x7f0000000000]", 2);
     let other = frame("[V8 code 0x7e0000000000]", 3);
     for (time, frame) in (0..).zip([first, again, other]) {
-        let stack = builder.stack(&[frame]);
-        builder.sample(thread, time, 1, stack, NONE);
+        let stack = f.stack(&[frame]);
+        f.sample(thread, time, 1, stack);
     }
-    let capture = builder.finish();
+    let capture = f.finish();
     let keys = Keys::new(&capture, Granularity::Function);
     let key = |frame: u32| keys.frame(frame)[0];
 
@@ -1038,28 +1037,25 @@ fn an_anonymous_function_is_named_for_where_it_is_declared() {
 }
 
 fn named_stacks(stacks: &[(&[&str], u64)]) -> Capture {
-    let mut builder = CaptureBuilder::new();
-    let module = builder.module("/bin/app", None, [0; 16], 0);
-    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+    let mut f = CaptureFixture::empty();
+    let module = f.module("/bin/app", None, [0; 16], 0);
+    let thread = f.thread(1, 1, None, 0);
     let mut frames: BTreeMap<String, u32> = BTreeMap::new();
     for (time, &(names, weight)) in (0..).zip(stacks) {
         let innermost_first: Vec<u32> = names
             .iter()
             .rev()
             .map(|name| {
-                let next = 0x100 * (frames.len() as u64 + 1);
-                *frames.entry((*name).to_owned()).or_insert_with(|| {
-                    let frame = builder.frame(FrameKind::Native, module, next, 0);
-                    builder.symbolize(frame, module, &[line(name)]);
-                    frame
-                })
+                *frames
+                    .entry((*name).to_owned())
+                    .or_insert_with(|| f.frame_in(module, name, None, 0, None))
             })
             .collect();
-        let stack = builder.stack(&innermost_first);
-        builder.sample(thread, time, weight, stack, NONE);
+        let stack = f.stack(&innermost_first);
+        f.sample(thread, time, weight, stack);
     }
 
-    builder.finish()
+    f.finish()
 }
 
 #[test]

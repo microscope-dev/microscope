@@ -1,16 +1,7 @@
-use std::time::Duration;
-
-use microscope_cli::dap::serve_io;
-use microscope_cli::dap::transport::{read_frame, write_frame};
 use serde_json::{Value, json};
-use tokio::io::{BufReader, DuplexStream, WriteHalf};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
-use crate::dap::fixture;
+use crate::dap::{Configuration, InProcessDap, Mark, Profile, fixture};
 use crate::support::ExternalProcess;
-
-const REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 
 const PHASES: &[&str] = &[
     "new",
@@ -42,293 +33,6 @@ const EVENTS: &[&str] = &[
     "killed outside",
     "exits",
 ];
-
-#[derive(Clone, Copy)]
-struct Mark(usize);
-
-struct Received {
-    message: Value,
-    consumed: bool,
-}
-
-struct InProcessDap {
-    name: String,
-    writer: Option<WriteHalf<DuplexStream>>,
-    inbox: mpsc::UnboundedReceiver<Result<Value, String>>,
-    server: Option<JoinHandle<()>>,
-    reader: Option<JoinHandle<()>>,
-    seq: u64,
-    received: Vec<Received>,
-    process: Option<(u32, bool)>,
-}
-
-fn helix_initialize_arguments() -> Value {
-    json!({
-        "clientID": "hx",
-        "clientName": "hx",
-        "adapterID": "microscope",
-        "pathFormat": "path",
-        "linesStartAt1": true,
-        "columnsStartAt1": true,
-        "supportsVariableType": true,
-        "supportsVariablePaging": false,
-        "supportsRunInTerminalRequest": false,
-        "supportsStartDebuggingRequest": false,
-        "supportsMemoryReferences": false,
-        "supportsProgressReporting": false,
-        "supportsInvalidatedEvent": false,
-        "supportsMemoryEvent": false,
-        "supportsANSIStyling": false,
-        "locale": "en",
-    })
-}
-
-impl InProcessDap {
-    fn start(name: impl Into<String>) -> Self {
-        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-        let (server_read, server_write) = tokio::io::split(server_io);
-        let server = tokio::spawn(serve_io(server_read, server_write));
-
-        let (client_read, client_write) = tokio::io::split(client_io);
-        let (tx, inbox) = mpsc::unbounded_channel();
-        let reader = tokio::spawn(async move {
-            let mut reader = BufReader::new(client_read);
-            loop {
-                match read_frame(&mut reader).await {
-                    Ok(Some(frame)) => {
-                        let parsed = serde_json::from_slice::<Value>(&frame.body)
-                            .map_err(|error| format!("invalid JSON: {error}"));
-                        if tx.send(parsed).is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) => return,
-                    Err(error) => {
-                        let _ = tx.send(Err(error.to_string()));
-                        return;
-                    }
-                }
-            }
-        });
-
-        Self {
-            name: name.into(),
-            writer: Some(client_write),
-            inbox,
-            server: Some(server),
-            reader: Some(reader),
-            seq: 0,
-            received: Vec::new(),
-            process: None,
-        }
-    }
-
-    fn drain(&mut self) {
-        while let Ok(message) = self.inbox.try_recv() {
-            self.accept(message);
-        }
-    }
-
-    fn accept(&mut self, message: Result<Value, String>) {
-        let message = message.unwrap_or_else(|error| {
-            panic!("{}: adapter framing error: {error}", self.name);
-        });
-        if message["event"] == "exited" && self.process.is_some_and(|(_, attached)| attached) {
-            self.process = None;
-        }
-        if message["event"] == "process" {
-            let attached = message["body"]["startMethod"] == "attach";
-            self.process = message["body"]["systemProcessId"]
-                .as_u64()
-                .map(|pid| (u32::try_from(pid).expect("pid fits u32"), attached));
-        }
-        self.received.push(Received {
-            message,
-            consumed: false,
-        });
-    }
-
-    async fn receive(&mut self, deadline: tokio::time::Instant, waiting_for: &str) {
-        let message = tokio::time::timeout_at(deadline, self.inbox.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{}: timed out waiting for {waiting_for}", self.name))
-            .unwrap_or_else(|| {
-                panic!(
-                    "{}: adapter closed output while waiting for {waiting_for}",
-                    self.name
-                )
-            });
-        self.accept(message);
-    }
-
-    fn mark(&mut self) -> Mark {
-        self.drain();
-        Mark(self.received.len())
-    }
-
-    async fn send(&mut self, command: &str, arguments: Value) -> u64 {
-        self.seq += 1;
-        let mut message = json!({"seq": self.seq, "type": "request", "command": command});
-        if !arguments.is_null() {
-            message["arguments"] = arguments;
-        }
-        let text = message.to_string();
-        let writer = self.writer.as_mut().expect("adapter input is open");
-        write_frame(writer, text.as_bytes())
-            .await
-            .unwrap_or_else(|error| panic!("{}: write {command}: {error}", self.name));
-        self.seq
-    }
-
-    async fn response(&mut self, seq: u64) -> Value {
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-        loop {
-            if let Some(index) = self.received.iter().position(|received| {
-                received.message["type"] == "response" && received.message["request_seq"] == seq
-            }) {
-                self.received[index].consumed = true;
-                return self.received[index].message.clone();
-            }
-            self.receive(deadline, &format!("response to request {seq}"))
-                .await;
-        }
-    }
-
-    async fn success(&mut self, seq: u64) -> Value {
-        let response = self.response(seq).await;
-        assert_eq!(
-            response["success"], true,
-            "{}: request {seq} failed: {response}",
-            self.name
-        );
-        response["body"].clone()
-    }
-
-    async fn request(&mut self, command: &str, arguments: Value) -> Value {
-        let seq = self.send(command, arguments).await;
-        self.success(seq).await
-    }
-
-    async fn event(
-        &mut self,
-        mark: Mark,
-        event: &str,
-        predicate: impl Fn(&Value) -> bool + Send,
-    ) -> Value {
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-        let mut searched = mark.0;
-        loop {
-            while searched < self.received.len() {
-                let received = &mut self.received[searched];
-                searched += 1;
-                if !received.consumed
-                    && received.message["type"] == "event"
-                    && received.message["event"] == event
-                    && predicate(&received.message["body"])
-                {
-                    received.consumed = true;
-                    return received.message["body"].clone();
-                }
-            }
-            self.receive(deadline, &format!("a {event} event")).await;
-        }
-    }
-
-    async fn stopped(&mut self, mark: Mark) -> i64 {
-        let body = self.event(mark, "stopped", |_| true).await;
-        body["threadId"].as_i64().expect("threadId")
-    }
-
-    fn messages_since(&mut self, mark: Mark) -> Vec<Value> {
-        self.drain();
-        self.received[mark.0..]
-            .iter()
-            .map(|received| received.message.clone())
-            .collect()
-    }
-
-    fn process_id(&self) -> Option<u32> {
-        self.process.map(|(pid, _)| pid)
-    }
-
-    async fn initialize(&mut self) {
-        let mark = self.mark();
-        self.request("initialize", helix_initialize_arguments())
-            .await;
-        self.event(mark, "initialized", |_| true).await;
-    }
-
-    async fn begin(&mut self, start: (&str, Value), functions: &[&str]) -> Mark {
-        let mark = self.mark();
-        let init = self.send("initialize", helix_initialize_arguments()).await;
-        let capabilities = self.success(init).await;
-        let launch = self.send(start.0, start.1).await;
-        self.event(mark, "initialized", |_| true).await;
-
-        let filters = capabilities["exceptionBreakpointFilters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|filter| filter["default"] == true)
-            .filter_map(|filter| filter["filter"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-
-        let fn_bp = if functions.is_empty() {
-            None
-        } else {
-            let breakpoints = functions
-                .iter()
-                .map(|name| json!({"name": name}))
-                .collect::<Vec<_>>();
-            Some(
-                self.send(
-                    "setFunctionBreakpoints",
-                    json!({"breakpoints": breakpoints}),
-                )
-                .await,
-            )
-        };
-
-        let exceptions = self
-            .send("setExceptionBreakpoints", json!({"filters": filters}))
-            .await;
-        let done = self.send("configurationDone", Value::Null).await;
-
-        if let Some(fn_bp) = fn_bp {
-            self.success(fn_bp).await;
-        }
-        self.success(exceptions).await;
-        self.success(done).await;
-        self.success(launch).await;
-        mark
-    }
-
-    async fn close_input(&mut self) {
-        if let Some(mut writer) = self.writer.take() {
-            let _ = tokio::io::AsyncWriteExt::shutdown(&mut writer).await;
-        }
-    }
-
-    async fn finish(&mut self) {
-        self.close_input().await;
-        let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-        while let Some(message) = tokio::time::timeout_at(deadline, self.inbox.recv())
-            .await
-            .unwrap_or_else(|_| panic!("{}: timed out waiting for adapter shutdown", self.name))
-        {
-            self.accept(message);
-        }
-        if let Some(server) = self.server.take() {
-            tokio::time::timeout(REQUEST_TIMEOUT, server)
-                .await
-                .unwrap_or_else(|_| panic!("{}: server timed out on shutdown", self.name))
-                .expect("in-process DAP server panicked");
-        }
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.await;
-        }
-    }
-}
 
 struct Row {
     dap: InProcessDap,
@@ -368,57 +72,65 @@ async fn phase(name: &str) -> Row {
     let mut dap = InProcessDap::start(format!("phase {name}"));
     let mut attached = None;
     let mut thread = 1;
+    let empty = Configuration::default();
+    let at_main = Configuration {
+        functions: vec!["main".to_owned()],
+        ..Configuration::default()
+    };
     match name {
         "new" => {}
         "initialized" => {
-            dap.initialize().await;
+            dap.initialize(Profile::Helix).await;
         }
         "configured" => {
-            dap.initialize().await;
+            dap.initialize(Profile::Helix).await;
             dap.request("configurationDone", Value::Null).await;
         }
         "launch held" => {
-            dap.initialize().await;
+            dap.initialize(Profile::Helix).await;
             send_and_settle(&mut dap, "launch", launch_arguments()).await;
         }
         "attach held" => {
             let process = ExternalProcess::spawn(&fixture("attach"));
-            dap.initialize().await;
-            send_and_settle(
-                &mut dap,
-                "attach",
-                json!({"pid": process.process_id().get()}),
-            )
-            .await;
+            dap.initialize(Profile::Helix).await;
+            let args = json!({"pid": process.process_id().get()});
+            send_and_settle(&mut dap, "attach", args).await;
             attached = Some(process);
         }
         "running" => {
-            let mark = dap.begin(("launch", launch_arguments()), &[]).await;
-            dap.event(mark, "process", |_| true).await;
-            dap.event(mark, "thread", |_| true).await;
+            let started = dap
+                .begin(Profile::Helix, ("launch", launch_arguments()), &empty)
+                .await;
+            dap.event(started.mark, "process", |_| true).await;
+            dap.event(started.mark, "thread", |_| true).await;
         }
         "stopped" => {
-            let mark = dap.begin(("launch", launch_arguments()), &["main"]).await;
-            thread = dap.stopped(mark).await;
+            let started = dap
+                .begin(Profile::Helix, ("launch", launch_arguments()), &at_main)
+                .await;
+            thread = dap.stopped(started.mark).await.thread;
         }
         "attached" => {
             let process = ExternalProcess::spawn(&fixture("attach"));
-            let mark = dap
-                .begin(("attach", json!({"pid": process.process_id().get()})), &[])
-                .await;
-            dap.event(mark, "process", |_| true).await;
-            dap.event(mark, "thread", |_| true).await;
+            let args = json!({"pid": process.process_id().get()});
+            let started = dap.begin(Profile::Helix, ("attach", args), &empty).await;
+            dap.event(started.mark, "process", |_| true).await;
+            dap.event(started.mark, "thread", |_| true).await;
             attached = Some(process);
         }
         "core" => {
-            let mark = dap.begin(("attach", core_arguments()), &[]).await;
-            thread = dap.stopped(mark).await;
+            let started = dap
+                .begin(Profile::Helix, ("attach", core_arguments()), &empty)
+                .await;
+            thread = dap.stopped(started.mark).await.thread;
         }
         "exited" => {
-            let mark = dap.begin(("launch", launch_arguments()), &[]).await;
-            dap.event(mark, "thread", |_| true).await;
+            let started = dap
+                .begin(Profile::Helix, ("launch", launch_arguments()), &empty)
+                .await;
+            dap.event(started.mark, "thread", |_| true).await;
             kill(&dap);
-            dap.event(mark, "terminated", |_| true).await;
+            dap.event(started.mark, "terminated", |_| true).await;
         }
         _ => unreachable!("no phase {name}"),
     }

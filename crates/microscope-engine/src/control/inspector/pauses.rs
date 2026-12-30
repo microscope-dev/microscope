@@ -7,13 +7,74 @@ use super::super::Controller;
 use super::super::cdp::{Connection, RequestId, Session};
 use super::super::debug_thread_id;
 use super::arming::Target;
-use super::landing::Landed;
-use super::steps::{Skips, Stepping, pause_for_step};
-use super::{Inspector, Isolate, PauseRequest, protocol, send};
+use super::steps::{Landed, Skips, Stepping, Through, pause_for_step};
+use super::{
+    Inspector, Isolate, PauseRequest, bound_runtime, isolate_mut, protocol, send_empty,
+    with_native_inspector,
+};
 use crate::runtime_model::{ReportedLocal, ReportedValue};
 use crate::target::traits::{LiveTraceOps, TargetRead};
 use crate::{Error, Result, RuntimeId, StopReason, VirtualAddress};
 use microscope_lang_node::inspector_protocol;
+
+const INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+pub(in crate::control) fn interrupt_javascript<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> bool {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return false;
+    };
+    if inferior.runtimes.inspectors.end_interrupt() {
+        return false;
+    }
+    let mut asked = false;
+    for inspector in inferior.runtimes.inspectors.records.values_mut() {
+        let Some((link, isolates)) = inspector.status.connected_mut() else {
+            continue;
+        };
+        for (session, isolate) in isolates {
+            asked |= ask_pause(&link.connection, session, isolate);
+        }
+    }
+    if asked {
+        inferior.runtimes.inspectors.interrupt = Some(std::time::Instant::now() + INTERRUPT_WAIT);
+    }
+    asked
+}
+
+pub(in crate::control) fn interrupt_expired<P: LiveTraceOps>(
+    ctrl: &mut Controller<P>,
+    now: std::time::Instant,
+) -> Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    if inferior
+        .runtimes
+        .inspectors
+        .interrupt
+        .is_none_or(|deadline| deadline > now)
+    {
+        return Ok(());
+    }
+    inferior.runtimes.inspectors.end_interrupt();
+    record!("V8 did not pause in time; every thread stops natively");
+    if inferior.run.execution().is_none() {
+        return Ok(());
+    }
+    super::super::run_control::pause_natively(ctrl)
+}
+
+pub(super) fn ask_pause(connection: &Connection, session: &Session, isolate: &mut Isolate) -> bool {
+    if isolate.resuming {
+        isolate.pause = PauseRequest::Deferred;
+        return true;
+    }
+    let sent = send_empty(connection, session, inspector_protocol::PAUSE).is_ok();
+    if sent {
+        isolate.pause = PauseRequest::Sent;
+    }
+    sent
+}
 
 #[derive(Debug)]
 pub(super) struct Paused {
@@ -261,7 +322,7 @@ pub(super) fn inspector_paused<P: LiveTraceOps>(
         .filter_map(|hit| hit.as_str().map(Arc::from))
         .collect();
     record!("V8 paused in {session:?}: {} {hits:?}", params["reason"]);
-    if super::functions::search_scripts(ctrl, runtime, session) {
+    if super::arming::search_scripts(ctrl, runtime, session) {
         record!("the pause waits for V8 to set the breakpoints in functions");
         if let Some(isolate) = isolate_mut(ctrl, runtime, session) {
             isolate.deferred = Some(params.clone());
@@ -420,32 +481,17 @@ fn let_v8_go<P: LiveTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId, session:
         .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
         .and_then(|inspector| inspector.status.link())
     {
-        let _ = send(
-            &link.connection,
-            session,
-            inspector_protocol::RESUME,
-            serde_json::json!({}),
-        );
+        let _ = send_empty(&link.connection, session, inspector_protocol::RESUME);
     }
 }
 pub(super) fn scope_listed<P: LiveTraceOps>(
     ctrl: &mut Controller<P>,
     runtime: RuntimeId,
+    session: &Session,
     id: RequestId,
     result: std::result::Result<serde_json::Value, super::super::cdp::CdpError>,
 ) -> Result<()> {
-    let Some(paused) = ctrl
-        .session
-        .inferior_mut()
-        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        .and_then(|inspector| {
-            let (_, isolates) = inspector.status.connected_mut()?;
-            isolates
-                .values_mut()
-                .filter_map(|isolate| isolate.paused.as_mut())
-                .find(|paused| paused.listing.contains_key(&id))
-        })
-    else {
+    let Some(paused) = paused_mut(ctrl, &(runtime, session.clone())) else {
         return Ok(());
     };
     let Some((frame, scope)) = paused.listing.remove(&id) else {
@@ -671,16 +717,18 @@ fn paused_thread<P: LiveTraceOps>(
         .and_then(|frame| frame.reported.get("callFrameId")?.as_str())
         .and_then(inspector_protocol::isolate_id);
     let mut threads = id.map_or(Ok(Vec::new()), |id| {
-        let (view, process) = (ctrl.target_view(), ctrl.process_view(inferior));
-        let bound = crate::inspect::runtimes::runtimes(&view, &process)
-            .into_iter()
-            .find(|bound| bound.id == key.0)
-            .ok_or("the runtime is gone")?;
-        let thread = inferior.memory_thread();
-        crate::inspect::runtimes::with_runtime_stop(&view, &process, &bound, thread, |stop| {
-            let inspector = bound.model.native_inspector();
-            inspector.map_or(Ok(Vec::new()), |node| node.inspector_threads(stop, id))
-        })
+        let bound = bound_runtime(ctrl, inferior, key.0).ok_or("the runtime is gone")?;
+        if bound.model.native_inspector().is_none() {
+            return Ok(Vec::new());
+        }
+        with_native_inspector(
+            ctrl,
+            inferior,
+            &bound,
+            inferior.memory_thread(),
+            "the runtime has no native inspector",
+            |stop, node| node.inspector_threads(stop, id),
+        )
     })?;
     if threads.len() > 1 {
         // V8's helper threads can hold the isolate too, but do not run its scripts.
@@ -902,21 +950,6 @@ fn paused_mut<'a, P: TargetRead>(
 ) -> Option<&'a mut Paused> {
     isolate_mut(ctrl, *runtime, session)?.paused.as_mut()
 }
-fn isolate_mut<'a, P: TargetRead>(
-    ctrl: &'a mut Controller<P>,
-    runtime: RuntimeId,
-    session: &Session,
-) -> Option<&'a mut Isolate> {
-    ctrl.session
-        .inferior_mut()?
-        .runtimes
-        .inspectors
-        .records
-        .get_mut(&runtime)?
-        .status
-        .connected_isolate(session)
-        .map(|(_, isolate)| isolate)
-}
 pub(in crate::control) fn inspector_holds<P: TargetRead>(
     ctrl: &Controller<P>,
     thread: crate::ThreadId,
@@ -981,7 +1014,7 @@ fn inspector_assigning<'a>(
 fn resume_isolate(
     target: &Target<'_>,
     isolate: &mut Isolate,
-    (step, through): (&mut Option<Stepping>, &mut Option<super::addons::Through>),
+    (step, through): (&mut Option<Stepping>, &mut Option<Through>),
     skips: &Skips<'_>,
     resumed: &BTreeSet<Pid>,
 ) -> bool {
@@ -1027,11 +1060,7 @@ fn resume_isolate(
     false
 }
 
-fn continue_through(
-    through: Option<&super::addons::Through>,
-    session: &Session,
-    paused: &Paused,
-) -> &'static str {
+fn continue_through(through: Option<&Through>, session: &Session, paused: &Paused) -> &'static str {
     match through {
         Some(through)
             if through.session == *session

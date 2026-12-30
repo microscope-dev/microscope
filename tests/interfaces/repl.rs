@@ -1,4 +1,4 @@
-use crate::cli::{assert_success, microscope};
+use crate::cli::{assert_success, fixture as root_fixture, microscope};
 use crate::support;
 
 use std::path::{Path, PathBuf};
@@ -8,9 +8,7 @@ use expectrl::session::{OsSession, Session};
 use expectrl::{ControlCode, Eof, Expect};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("build/test-programs")
-        .join(name)
+    root_fixture("build/test-programs").join(name)
 }
 
 fn command(executable: &Path, state: &Path) -> Command {

@@ -685,8 +685,8 @@ fn a_stack_past_the_kernels_chain_limit_says_so() {
             stack: StackCopy::Bytes(copy),
             ..calls_of("leaf")
         };
-        let mut command = Command::new(Scenario::fixture("profile-deep"));
-        command.stdout(Stdio::null());
+        let mut command = Command::new(Scenario::fixture("c-profile-o2"));
+        command.arg("deep").stdout(Stdio::null());
         let recording = record(command, &options).expect("record");
         assert!(recording.status.success(), "{}", recording.status);
         for stack in support::profile::accounted(&recording.profile, 1) {
@@ -811,8 +811,8 @@ fn counting_a_function_inlined_everywhere_says_where_it_went() {
 
 #[test]
 fn a_stack_through_the_vdso_goes_on_to_its_callers() {
-    let mut command = Command::new(Scenario::fixture("profile-vdso"));
-    command.arg("2000000");
+    let mut command = Command::new(Scenario::fixture("c-profile-o2"));
+    command.args(["vdso", "2000000"]);
     let recording = record(command, &RecordOptions::preset(Preset::Maximum)).expect("record");
     assert!(recording.status.success());
     let stacks = recording.profile.stacks();
@@ -872,8 +872,9 @@ const PERF_MAP_LEAF_SAMPLES: usize = 32;
 #[test]
 fn a_stack_through_code_whose_mapping_no_record_reports_goes_on_to_its_callers() {
     let leaf = |stack: &SampledStack| stack.functions.first().is_some_and(|name| name == "spin");
-    let mut command = Command::new(Scenario::fixture("profile-moved-jit"));
+    let mut command = Command::new(Scenario::fixture("c-profile-o0"));
     command
+        .arg("moved-jit")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::super::config::{self, Configuration, Start};
 use super::super::output;
-use super::super::protocol::{self, ErrorBody};
+use super::super::protocol::{self, ErrorBody, ProcessEventDto, to_value};
 use super::super::run::Run;
 use super::types::{Closed, Header, Owner, Phase, Target, error, parse, step_settings};
 use super::{Session, events, traps};
@@ -447,10 +447,6 @@ async fn start_target(session: &mut Session) -> Result<(), Closed> {
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the body is a JSON object built here, and indexing an object by key inserts"
-)]
 async fn announce_process(
     session: &mut Session,
     method: &'static str,
@@ -478,22 +474,18 @@ async fn announce_process(
         return Ok(None);
     };
 
-    let mut body = json!({
-        "name": target.handle.executable().display().to_string(),
-        "isLocalProcess": true,
-        "startMethod": method,
-        "pointerSize": 64,
+    let is_core = target.handle.core_dump().is_some();
+    let body = to_value(&ProcessEventDto {
+        name: target.handle.executable().display().to_string(),
+        system_process_id: process
+            .filter(|_| !is_core)
+            .map(microscope_engine::ProcessId::get),
+        is_local_process: true,
+        start_method: method,
+        pointer_size: 64,
+        // Not DAP: tells microscope web the program can be read but never run.
+        core_dump: is_core.then_some(true),
     });
-
-    if let Some(process) = process.filter(|_| target.handle.core_dump().is_none()) {
-        body["systemProcessId"] = process.get().into();
-    }
-    // Not DAP: tells microscope web the program can be read but never run.
-    if target.handle.core_dump().is_some()
-        && let Some(fields) = body.as_object_mut()
-    {
-        fields.insert("coreDump".into(), true.into());
-    }
 
     session.client.event("process", body).await?;
 

@@ -85,33 +85,45 @@ impl CaptureTable {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(u8)]
-pub enum FrameKind {
-    Native = 0,
-    Truncated = 1,
-    TaskRoot = 2,
-    Runtime = 3,
-    Awaited = 4,
-    Interpreted = 5,
-    Kernel = 6,
+macro_rules! define_numbered_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident : $repr:ty {
+            $( $variant:ident = $value:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[repr($repr)]
+        $vis enum $name {
+            $( $variant = $value, )+
+        }
+
+        impl $name {
+            #[must_use]
+            pub const fn from_number(number: $repr) -> Option<Self> {
+                match number {
+                    $( $value => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+define_numbered_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum FrameKind : u8 {
+        Native = 0,
+        Truncated = 1,
+        TaskRoot = 2,
+        Runtime = 3,
+        Awaited = 4,
+        Interpreted = 5,
+        Kernel = 6,
+    }
 }
 
 impl FrameKind {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            0 => Some(Self::Native),
-            1 => Some(Self::Truncated),
-            2 => Some(Self::TaskRoot),
-            3 => Some(Self::Runtime),
-            4 => Some(Self::Awaited),
-            5 => Some(Self::Interpreted),
-            6 => Some(Self::Kernel),
-            _ => None,
-        }
-    }
-
     #[must_use]
     pub const fn named(self) -> bool {
         matches!(self, Self::Awaited | Self::Interpreted | Self::Kernel)
@@ -170,74 +182,37 @@ pub const ZONE_LOST_WITHIN: u32 = 8;
 pub const ZONE_FLAGS: u32 =
     ZONE_BEGAN_UNSEEN | ZONE_ENDED_UNSEEN | ZONE_MISMATCHED | ZONE_LOST_WITHIN;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum MarkerKind {
-    Budget = 1,
-    TaskSnapshot = 2,
-    Message = 3,
-    Frame = 4,
-    Trigger = 5,
-    Probes = 6,
-}
-
-impl MarkerKind {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            1 => Some(Self::Budget),
-            2 => Some(Self::TaskSnapshot),
-            3 => Some(Self::Message),
-            4 => Some(Self::Frame),
-            5 => Some(Self::Trigger),
-            6 => Some(Self::Probes),
-            _ => None,
-        }
+define_numbered_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum MarkerKind : u8 {
+        Budget = 1,
+        TaskSnapshot = 2,
+        Message = 3,
+        Frame = 4,
+        Trigger = 5,
+        Probes = 6,
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum GapReason {
-    TaskSnapshot = 2,
-    Behind = 3,
-}
-
-impl GapReason {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            2 => Some(Self::TaskSnapshot),
-            3 => Some(Self::Behind),
-            _ => None,
-        }
+define_numbered_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum GapReason : u8 {
+        TaskSnapshot = 2,
+        Behind = 3,
     }
 }
 
 /// Sentinel timestamp (`i64::MIN`) for missing syscall entry or exit times.
 pub const UNSEEN: i64 = i64::MIN;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CallOutcome {
-    Returned = 0,
-    Failed = 1,
-    Unfinished = 2,
-    ProcessExited = 3,
-    Unavailable = 4,
-}
-
-impl CallOutcome {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        Some(match number {
-            0 => Self::Returned,
-            1 => Self::Failed,
-            2 => Self::Unfinished,
-            3 => Self::ProcessExited,
-            4 => Self::Unavailable,
-            _ => return None,
-        })
+define_numbered_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CallOutcome : u8 {
+        Returned = 0,
+        Failed = 1,
+        Unfinished = 2,
+        ProcessExited = 3,
+        Unavailable = 4,
     }
 }
 
@@ -250,31 +225,16 @@ pub mod note_flags {
     pub const FD_DEVICE: u8 = 4;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum NoteKind {
-    Signal = 1,
-    Spawn = 2,
-    Exec = 3,
-    Exit = 4,
-    ThreadExit = 5,
-    Descriptor = 6,
-    Lost = 7,
-}
-
-impl NoteKind {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        Some(match number {
-            1 => Self::Signal,
-            2 => Self::Spawn,
-            3 => Self::Exec,
-            4 => Self::Exit,
-            5 => Self::ThreadExit,
-            6 => Self::Descriptor,
-            7 => Self::Lost,
-            _ => return None,
-        })
+define_numbered_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NoteKind : u8 {
+        Signal = 1,
+        Spawn = 2,
+        Exec = 3,
+        Exit = 4,
+        ThreadExit = 5,
+        Descriptor = 6,
+        Lost = 7,
     }
 }
 

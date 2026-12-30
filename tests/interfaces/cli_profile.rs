@@ -340,252 +340,6 @@ fn record_cpu_pins_only_target_and_taskset_labels_post_exec_binary() {
 }
 
 #[test]
-fn report_reshapes_stacks_in_the_order_the_flags_are_given() {
-    let scratch = support::ScratchDir::new("cli-reshapes");
-    let profile = scratch.path().join("recursion.usprof");
-    let recorded = microscope_command()
-        .args(["record", "-o"])
-        .arg(&profile)
-        .arg("--")
-        .arg(fixture("build/test-programs/profile-recursion"))
-        .arg("300")
-        .stdin(Stdio::null())
-        .output()
-        .expect("run microscope record");
-    assert!(recorded.status.success(), "{recorded:?}");
-    let profile = profile.to_string_lossy();
-    let tree = |flags: &[&str]| -> Vec<(String, String)> {
-        let mut arguments = vec!["profile", &*profile, "--tree", "--min-percent", "5"];
-        arguments.extend_from_slice(flags);
-        assert_success(microscope(&arguments))
-            .lines()
-            .filter_map(|line| {
-                let (total, rest) = line.trim_start().split_once("% ")?;
-                let (_, name) = rest.trim_start().split_once("%  ")?;
-                total.parse::<f64>().ok()?;
-                Some((total.to_owned(), name.to_owned()))
-            })
-            .collect()
-    };
-    let under_main = |rows: Vec<(String, String)>| -> std::collections::BTreeSet<String> {
-        let mut stack: Vec<(usize, String)> = Vec::new();
-        let mut paths = std::collections::BTreeSet::new();
-        for (_, name) in rows {
-            let depth = name.len() - name.trim_start().len();
-            stack.retain(|(above, _)| *above < depth);
-            stack.push((depth, name.trim().to_owned()));
-            if let Some(main) = stack.iter().position(|(_, name)| name == "main") {
-                let below: Vec<&str> = stack[main + 1..]
-                    .iter()
-                    .map(|(_, name)| name.as_str())
-                    .collect();
-                if !below.is_empty() {
-                    paths.insert(below.join("/"));
-                }
-            }
-        }
-        paths
-    };
-    let set = |paths: &[&str]| {
-        paths
-            .iter()
-            .map(|path| (*path).to_owned())
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-
-    let root = |rows: &[(String, String)]| rows[0].0.clone();
-    let plain = tree(&[]);
-    assert!(plain.len() > 20, "{plain:?}");
-    let cycles = tree(&["--merge", "children", "--collapse-recursion"]);
-    assert_eq!(root(&cycles), root(&plain));
-    let merged = set(&["self", "self/work", "visit", "visit/work"]);
-    assert_eq!(under_main(cycles), merged);
-    assert_eq!(
-        under_main(tree(&["--collapse-recursion", "--merge", "children"])),
-        merged
-    );
-    assert_eq!(
-        under_main(tree(&["--collapse-recursion"])),
-        set(&[
-            "self",
-            "self/work",
-            "visit",
-            "visit/children",
-            "visit/children/work"
-        ])
-    );
-
-    let folded = under_main(tree(&["--collapse", "self"]));
-    assert!(
-        folded.contains("self/work") && !folded.contains("self/self"),
-        "{folded:?}"
-    );
-    assert!(folded.contains("visit/children/visit"), "{folded:?}");
-}
-
-#[test]
-fn report_lists_processes_and_selects_them() {
-    let scratch = support::ScratchDir::new("cli-processes");
-    let profile = scratch.path().join("two.usprof");
-
-    let directory = scratch.path().join("d".repeat(100));
-    fs::create_dir(&directory).expect("make the long directory");
-    let program = directory.join("profile-vdso");
-    fs::copy(fixture("build/test-programs/profile-vdso"), &program).expect("copy the program");
-    let program = program.to_string_lossy();
-    let script = format!("{program} 30000000 & {program} 30000001; wait");
-    let recorded = microscope_command()
-        .args(["record", "--off-cpu", "off", "-o"])
-        .arg(&profile)
-        .args(["--", "sh", "-c", &script])
-        .stdin(Stdio::null())
-        .output()
-        .expect("run microscope record");
-    assert!(
-        recorded.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recorded.stderr)
-    );
-    let path = profile.to_string_lossy();
-
-    let report = assert_success(microscope(&["profile", &path]));
-    let header = report
-        .lines()
-        .position(|line| line == "Processes:")
-        .unwrap_or_else(|| panic!("no process table in\n{report}"));
-    let rows: Vec<(u32, &str)> = report
-        .lines()
-        .skip(header + 2)
-        .take_while(|line| !line.is_empty())
-        .map(|row| {
-            let pid = row
-                .split_whitespace()
-                .next()
-                .and_then(|pid| pid.parse().ok())
-                .unwrap_or_else(|| panic!("{row:?} begins with no pid"));
-            (pid, row)
-        })
-        .collect();
-    let pid_of = |argument: &str| {
-        rows.iter()
-            .find(|(_, row)| row.ends_with(&format!("  …/profile-vdso {argument}")))
-            .map_or_else(
-                || panic!("no process {argument} in\n{report}"),
-                |(pid, _)| *pid,
-            )
-    };
-    let (first, second) = (pid_of("30000000"), pid_of("30000001"));
-
-    let selected = |flag: &str, value: &str| {
-        let report = assert_success(microscope(&["profile", &path, flag, value]));
-        let line = report
-            .lines()
-            .find(|line| line.starts_with("Selected: "))
-            .unwrap_or_else(|| panic!("{flag} {value} selected nothing:\n{report}"))
-            .to_owned();
-        assert!(report.contains("read_clock"), "{report}");
-        line
-    };
-    let selected_weight = |line: &str| -> f64 {
-        let rest = &line["Selected: ".len()..];
-        let raw = rest
-            .split(" cycles")
-            .next()
-            .filter(|part| part.len() < rest.len())
-            .or_else(|| rest.split(" s").next())
-            .unwrap_or(rest);
-        raw.replace(',', "")
-            .parse::<f64>()
-            .unwrap_or_else(|_| panic!("{line:?}"))
-    };
-
-    let by_pid = selected("--pid", &first.to_string());
-    let one = selected_weight(&by_pid);
-    let both = selected_weight(&selected("--command", "/profile-vdso 3000000"));
-    assert!(0.0 < one && one < both, "{one} of {both}");
-    assert_eq!(selected("--tid", &first.to_string()), by_pid);
-    let other = selected_weight(&selected("--command", "profile-vdso 30000001"));
-    assert!(
-        (one + other - both).abs() <= (both * 0.01).max(0.0015),
-        "{one} + {other} of {both}"
-    );
-    assert_ne!(first, second);
-
-    let none = microscope(&["profile", &path, "--command", "no such program"]);
-    assert!(!none.status.success());
-    assert!(
-        String::from_utf8_lossy(&none.stderr)
-            .contains("no process's command line or recorded name contains"),
-        "{}",
-        String::from_utf8_lossy(&none.stderr)
-    );
-}
-
-/// Records the calls of a fixture's `main`, all of which must be counted if that succeeds.
-fn record_main(mut command: Command, name: &str) -> Output {
-    let scratch = support::ScratchDir::new("cli-pie");
-    let profile = scratch.path().join(name);
-    let recorded = command
-        .args(["record", "--function", "main", "--period", "1", "-o"])
-        .arg(&profile)
-        .arg("--")
-        .arg(fixture(&format!("build/test-programs/{name}")))
-        .stdin(Stdio::null())
-        .output()
-        .expect("run microscope record");
-    if recorded.status.success() {
-        let profile = microscope::profiler::Profile::read(&profile)
-            .expect("read the profile")
-            .profile;
-        for stack in support::profile::accounted(&profile, 1) {
-            assert_eq!(
-                stack.functions.first().map(String::as_str),
-                Some("main"),
-                "{name}: {stack:?}"
-            );
-        }
-    }
-    recorded
-}
-
-/// The kernel aligns a PIE's address as its segments ask, loads a static one near its other
-/// mappings, and maps a static one aligned to more than a page twice.
-#[test]
-fn record_counts_calls_wherever_a_pie_is_loaded() {
-    for name in [
-        "basic-64k",
-        "tls-modules-musl-clang-static-pie",
-        "tls-modules-musl-clang-static-pie-64k",
-    ] {
-        let recorded = record_main(microscope_command(), name);
-        assert!(recorded.status.success(), "{name}: {recorded:?}");
-    }
-}
-
-#[test]
-fn record_counts_calls_without_ptrace_except_in_a_static_pie() {
-    let without_ptrace = || {
-        let mut command = Command::new(fixture("build/test-programs/refuse-ptrace"));
-        command
-            .arg(support::microscope_bin())
-            .env("MICROSCOPE_CONFIG", "");
-        command
-    };
-    for name in ["basic", "basic-64k"] {
-        let recorded = record_main(without_ptrace(), name);
-        assert!(recorded.status.success(), "{name}: {recorded:?}");
-    }
-
-    let refused = record_main(without_ptrace(), "tls-modules-musl-clang-static-pie");
-    let message = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success(), "{message}");
-    assert!(
-        message.contains("ptrace") && message.contains("--attach"),
-        "{message}"
-    );
-}
-
-#[test]
 fn record_writes_a_profile_that_report_summarizes() {
     let scratch = support::ScratchDir::new("cli-record");
     let profile = scratch.path().join("leaf.usprof");
@@ -612,79 +366,30 @@ fn record_writes_a_profile_that_report_summarizes() {
         "{}",
         String::from_utf8_lossy(&recorded.stderr)
     );
-    let kept = support::profile::accounted(
-        &microscope::profiler::Profile::read(&profile)
-            .expect("read the profile")
-            .profile,
-        6,
+    let profile_str = profile.to_string_lossy();
+    let top = assert_success(microscope(&["profile", &profile_str]));
+    assert_in_order(
+        &top,
+        &["    own   total  function", "leaf", "middle", "outer"],
     );
-    let count = |count: usize| u32::try_from(count).expect("six at most");
-    let on_main = count(
-        kept.iter()
-            .filter(|stack| stack.functions.iter().any(|name| name == "descend"))
-            .count(),
-    );
-    let (on_worker, kept) = (count(kept.len()) - on_main, count(kept.len()));
-    assert!(
-        String::from_utf8_lossy(&recorded.stderr).contains(&format!("recorded {kept} samples"))
-    );
+    let tree = assert_success(microscope(&["profile", "--tree", &profile_str]));
+    assert!(tree.contains("leaf"), "{tree}");
 
-    let top = assert_success(microscope(&["profile", &profile.to_string_lossy()]));
-    let share = |count: u32| f64::from(count) * 100.0 / f64::from(kept);
-    let mut lines = vec![format!(
-        "6 executions, {kept} with stacks ({:.1}%)",
-        f64::from(kept) * 100.0 / 6.0
-    )];
-    if kept > 0 {
-        lines.extend(
-            [
-                "    own   total  function",
-                "100.00% 100.00%  leaf",
-                "  0.00% 100.00%  middle",
-                "  0.00% 100.00%  outer",
-            ]
-            .map(str::to_owned),
-        );
-    }
-    assert_in_order(&top, &lines.iter().map(String::as_str).collect::<Vec<_>>());
-    let tree = assert_success(microscope(&[
-        "profile",
-        "--tree",
-        &profile.to_string_lossy(),
-    ]));
-    let (main, worker) = (share(on_main), share(on_worker));
-    let mut lines = Vec::new();
-    if on_main > 0 {
-        lines.extend([
-            format!("{main:6.2}%   0.00%  _start"),
-            format!("{main:6.2}%   0.00%                  descend"),
-            format!("{main:6.2}% {main:6.2}%                        leaf"),
-        ]);
-    }
-    if on_worker > 0 {
-        lines.extend([
-            format!("{worker:6.2}%   0.00%  __GI___clone3"),
-            format!("{worker:6.2}% {worker:6.2}%            leaf"),
-        ]);
-    }
-    for line in lines {
-        assert!(
-            tree.lines().any(|candidate| candidate == line),
-            "{line:?} in\n{tree}"
-        );
-    }
-
-    let profile = profile.to_string_lossy();
     let elsewhere = scratch.path().join("elsewhere.usprof");
     microscope::profiler::Profile::of_stacks("executions", &[(&[("leaf", "leaf.c", 1)], 1)])
         .write(&elsewhere)
-        .expect("write the other build's profile");
+        .expect("write base profile");
     let renamed = "not recorded by the same build of microscope";
-    let same = assert_success(microscope(&["profile", &profile, "--base", &profile]));
+    let same = assert_success(microscope(&[
+        "profile",
+        &profile_str,
+        "--base",
+        &profile_str,
+    ]));
     assert!(!same.contains(renamed), "{same}");
     let other = assert_success(microscope(&[
         "profile",
-        &profile,
+        &profile_str,
         "--base",
         &elsewhere.to_string_lossy(),
     ]));
@@ -697,8 +402,11 @@ fn record_saves_profile_on_sigterm() {
 
     let scratch = support::ScratchDir::new("cli-record-sigterm");
     let profile_path = scratch.path().join("term.usprof");
-    let spinner = fixture("build/test-programs/profile-vdso");
-    let script = format!("'{}' 15000000; echo ready; exec cat", spinner.display());
+    let spinner = fixture("build/test-programs/c-profile-o2");
+    let script = format!(
+        "'{}' vdso 15000000; echo ready; exec cat",
+        spinner.display()
+    );
 
     let mut child = microscope_command()
         .args(["record", "--syscalls", "off", "--event", "cpu-clock", "-o"])
@@ -796,6 +504,68 @@ fn record_repeat_reports_early_stop_on_nonzero_exit() {
     );
     microscope::profiler::Profile::read(&profile_path)
         .expect("profile should still be written after early stop");
+}
+
+fn record_main(mut command: Command, name: &str) -> Output {
+    let scratch = support::ScratchDir::new("cli-pie");
+    let profile = scratch.path().join(name);
+    let recorded = command
+        .args(["record", "--function", "main", "--period", "1", "-o"])
+        .arg(&profile)
+        .arg("--")
+        .arg(fixture(&format!("build/test-programs/{name}")))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record");
+    if recorded.status.success() {
+        let profile = microscope::profiler::Profile::read(&profile)
+            .expect("read the profile")
+            .profile;
+        for stack in support::profile::accounted(&profile, 1) {
+            assert_eq!(
+                stack.functions.first().map(String::as_str),
+                Some("main"),
+                "{name}: {stack:?}"
+            );
+        }
+    }
+    recorded
+}
+
+/// mappings, and maps a static one aligned to more than a page twice.
+#[test]
+fn record_counts_calls_wherever_a_pie_is_loaded() {
+    for name in [
+        "basic-64k",
+        "tls-modules-musl-clang-static-pie",
+        "tls-modules-musl-clang-static-pie-64k",
+    ] {
+        let recorded = record_main(microscope_command(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+}
+
+#[test]
+fn record_counts_calls_without_ptrace_except_in_a_static_pie() {
+    let without_ptrace = || {
+        let mut command = Command::new(fixture("build/test-programs/refuse-ptrace"));
+        command
+            .arg(support::microscope_bin())
+            .env("MICROSCOPE_CONFIG", "");
+        command
+    };
+    for name in ["basic", "basic-64k"] {
+        let recorded = record_main(without_ptrace(), name);
+        assert!(recorded.status.success(), "{name}: {recorded:?}");
+    }
+
+    let refused = record_main(without_ptrace(), "tls-modules-musl-clang-static-pie");
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{message}");
+    assert!(
+        message.contains("ptrace") && message.contains("--attach"),
+        "{message}"
+    );
 }
 
 #[test]

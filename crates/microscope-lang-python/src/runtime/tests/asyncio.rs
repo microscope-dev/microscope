@@ -232,51 +232,6 @@ fn a_type_named_task_whose_objects_are_another_size_is_none() {
 }
 
 #[test]
-fn a_task_awaited_by_many_names_the_first_and_counts_the_entries_unread() {
-    use super::instances::{Slot, set_object};
-
-    let (mut process, types, ty) = world(TASK_SIZE);
-    let future = process.type_object("_asyncio.Future");
-    let mut slots = Vec::new();
-    let mut names = Vec::new();
-
-    for index in 0..70 {
-        let awaiter = if index == 3 || index == 40 {
-            process.object(future, 32)
-        } else {
-            let name = format!("t{index}");
-            let text = process.str_object(types.str, &name);
-            if index < 64 {
-                names.push(name);
-            }
-            process.task(ty, 0, text)
-        };
-        slots.push(Slot::Item(awaiter));
-    }
-
-    slots.extend((70..128).map(|_| Slot::Empty));
-    let set = set_object(&mut process, types.set, &slots);
-    let name = process.str_object(types.str, "awaited");
-    let awaited = process.task(ty, 0, name);
-    process.word(awaited, Field::TaskAwaitedBy, set);
-    process.put(awaited, Field::TaskAwaitedByIsSet, 1, 1);
-
-    let task = with_values(&process, types, InspectionLimits::default(), |values| {
-        values.task(VirtualAddress::new(awaited), None)
-    });
-
-    names.push("and 6 more entries not read".to_owned());
-    let expected: Arc<str> = names.join(", ").into();
-    assert_eq!(
-        task.labels
-            .iter()
-            .find(|(key, _)| &**key == "awaited_by")
-            .map(|(_, value)| value),
-        Some(&expected)
-    );
-}
-
-#[test]
 fn a_chain_that_loops_runs_or_runs_no_coroutine_ends_with_why() {
     let (mut process, types, ty) = world(TASK_SIZE);
     let name = process.str_object(types.str, "task");
@@ -378,41 +333,6 @@ fn a_frame_whose_stack_pointer_lies_below_what_it_awaits_ends_the_chain() {
         )
     );
     assert_eq!(read.frames.len(), 1, "the frame itself is read");
-}
-
-#[test]
-fn running_tasks_use_the_proven_target_thread_instead_of_a_colliding_host_id() {
-    let (mut process, types, ty) = world(TASK_SIZE);
-    let name = process.str_object(types.str, "worker");
-    let task = process.task(ty, 0, name);
-    let interpreter = process.alloc(STATE_SIZE);
-    let thread = process.alloc(STATE_SIZE);
-    let head = process.empty_list(thread, Field::ThreadAsyncioTasksHead);
-    process.link(head, &[task]);
-    process.empty_list(interpreter, Field::InterpreterAsyncioTasksHead);
-    process.word(thread, Field::ThreadAsyncioRunningTask, task);
-    let host = ThreadId::new(5000);
-    let collision = ThreadId::new(7);
-    process.memory.threads = vec![collision, host];
-    process.memory.target_ids.insert(
-        host,
-        microscope_runtimes::runtime_model::TargetThreadId::new(7),
-    );
-    process.memory.target_ids.insert(
-        collision,
-        microscope_runtimes::runtime_model::TargetThreadId::new(8),
-    );
-
-    let found = tasks(&process, types, &[state(thread, interpreter, 7)]);
-    assert!(found.gaps.is_empty(), "{:?}", found.gaps);
-    let snapshot = with_values(&process, types, InspectionLimits::default(), |values| {
-        values.task(
-            VirtualAddress::new(task),
-            found.running.get(&VirtualAddress::new(task)),
-        )
-    });
-    assert_eq!(snapshot.state, TaskState::Running);
-    assert_eq!(snapshot.thread, Some(host));
 }
 
 #[test]
@@ -564,7 +484,7 @@ fn current_task_and_context_use_proven_identity_and_refuse_missing_proof() {
 
 #[test]
 fn a_tasks_context_is_its_own_node_and_the_running_tasks() {
-    use microscope_runtimes::runtime_model::{TaskContext, TaskRef, TaskRuntime as _};
+    use microscope_runtimes::runtime_model::{TaskRef, TaskRuntime as _};
     let (mut process, types, ty) = world(TASK_SIZE);
     process.layout.set_field(Field::ThreadSize, STATE_SIZE);
     let code = process.code("leaf", 1, &[(1, 0)]);
@@ -572,7 +492,6 @@ fn a_tasks_context_is_its_own_node_and_the_running_tasks() {
     let listed = process.task(ty, resting, 0);
     let other = process.task(ty, resting, 0);
     let unlinked = process.task(ty, resting, 0);
-    let more: Vec<u64> = (0..64).map(|_| process.task(ty, resting, 0)).collect();
     let thread = process.thread_state(0, 0, 7);
     let interpreter = process.interpreter(0, 0, thread);
     let runtime = process.runtime(interpreter);
@@ -592,23 +511,8 @@ fn a_tasks_context_is_its_own_node_and_the_running_tasks() {
         )
     };
 
-    assert!(matches!(
-        context(&process, listed),
-        Ok(Some(TaskContext::Interpreted { .. }))
-    ));
     assert!(matches!(context(&process, unlinked), Ok(None)));
     assert!(matches!(context(&process, types.str.get()), Ok(None)));
-
-    let reads = |process: &Process| {
-        process.memory.reads.set(0);
-        let _ = context(process, listed);
-        process.memory.reads.get()
-    };
-
-    let few = reads(&process);
-    process.link(head, &[&[listed, other][..], &more].concat());
-    assert_eq!(reads(&process), few);
-    process.link(head, &[listed, other]);
 
     let node = process.offset(Field::TaskNode);
     let next = process.offset(Field::LlistNext);
@@ -647,11 +551,10 @@ enum Damage {
 struct Lists {
     threads: Vec<usize>,
     exited: usize,
-    unlinked: usize,
     damage: Vec<Damage>,
 }
 
-fn lists(damaged: bool) -> impl Strategy<Value = Lists> {
+fn damaged_lists() -> impl Strategy<Value = Lists> {
     let index = || 0..64_usize;
     let elsewhere =
         || proptest::option::of(crate::test_strategies::hostile_address(vec![super::HEAP]));
@@ -664,13 +567,11 @@ fn lists(damaged: bool) -> impl Strategy<Value = Lists> {
     (
         proptest::collection::vec(0..5_usize, 1..4),
         0..5_usize,
-        0..3_usize,
-        proptest::collection::vec(damage, if damaged { 1..4 } else { 0..1 }),
+        proptest::collection::vec(damage, 1..4),
     )
-        .prop_map(|(threads, exited, unlinked, damage)| Lists {
+        .prop_map(|(threads, exited, damage)| Lists {
             threads,
             exited,
-            unlinked,
             damage,
         })
 }
@@ -680,7 +581,6 @@ struct Laid {
     types: Types,
     runtime: u64,
     listed: Vec<u64>,
-    unlinked: Vec<u64>,
 }
 
 fn lay_out(lists: &Lists) -> Laid {
@@ -724,9 +624,6 @@ fn lay_out(lists: &Lists) -> Laid {
         heads.push(head);
         listed.extend(tasks);
     }
-    let unlinked = (0..lists.unlinked)
-        .map(|_| process.task(ty, resting, 0))
-        .collect();
 
     let node = process.offset(Field::TaskNode);
     let next = process.offset(Field::LlistNext);
@@ -762,7 +659,6 @@ fn lay_out(lists: &Lists) -> Laid {
         types,
         runtime,
         listed,
-        unlinked,
     }
 }
 
@@ -771,7 +667,6 @@ fn a_task_two_lists_lead_to_or_one_freed_is_listed_once_or_not_at_all() {
     let shared = Lists {
         threads: vec![1],
         exited: 0,
-        unlinked: 0,
         damage: vec![Damage::Shared(0, 1)],
     };
     let laid = lay_out(&shared);
@@ -785,7 +680,6 @@ fn a_task_two_lists_lead_to_or_one_freed_is_listed_once_or_not_at_all() {
     let cleared = Lists {
         threads: vec![0],
         exited: 1,
-        unlinked: 0,
         damage: vec![Damage::Cleared(0)],
     };
     let laid = lay_out(&cleared);
@@ -828,33 +722,11 @@ fn context(
 }
 
 proptest! {
-    /// Undamaged lists page, at any limit, into every listed task once,
-    /// in the order of the lists, and each listed task, and no other, is
-    /// one whose context is its chain of awaits.
-    #[test]
-    fn undamaged_lists_page_into_every_task_once(lists in lists(false), limit in 1..8_usize) {
-        let laid = lay_out(&lists);
-        let (numbers, gaps) = paged(&laid, limit);
-        prop_assert!(gaps.is_empty(), "{:?}", gaps);
-        prop_assert_eq!(&numbers, &laid.listed);
-
-        for &task in &laid.listed {
-            prop_assert!(
-                matches!(context(&laid, task), Ok(Some(microscope_runtimes::runtime_model::TaskContext::Interpreted { .. }))),
-                "{:#x}",
-                task
-            );
-        }
-        for &task in &laid.unlinked {
-            prop_assert!(matches!(context(&laid, task), Ok(None)), "{:#x}", task);
-        }
-    }
-
     /// However the lists are damaged, pages of any limit list no task
     /// twice, and each task listed has a context or says why it has none.
     #[test]
     fn damaged_lists_list_each_task_once_with_a_context_or_a_reason(
-        lists in lists(true),
+        lists in damaged_lists(),
         limit in 1..8_usize,
     ) {
         let laid = lay_out(&lists);

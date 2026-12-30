@@ -116,6 +116,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 aya = "0.14"
 aya-obj = "0.3"
 base64 = "0.22"
+bytecheck = "0.8"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
 crc32fast = "1.5"
@@ -123,6 +124,7 @@ duckdb = { version = "=1.10505.0", default-features = false }
 expectrl = "0.9"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.3"
 gimli = "0.34"
 http-body = "1"
@@ -138,13 +140,14 @@ mimalloc = { version = "0.1", default-features = false }
 nix = { version = "0.31", default-features = false }
 notify = { version = "8.2", default-features = false }
 object = { version = "0.39", default-features = false, features = ["read", "std"] }
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace", "with-serde"] }
 perf-event = "0.4"
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
 prost = "0.14"
 rayon = "1.11"
 regex = "1.13"
+rkyv = { version = "0.8", features = ["bytecheck"] }
 rustc-demangle = "0.1"
 rustc_apfloat = "=0.2.3"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
@@ -157,12 +160,15 @@ serde_path_to_error = "0.1"
 snap = "1.1"
 thiserror = "2.0"
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 toml = "1.1"
 tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "server", "transport", "zstd"] }
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "portable-dispatch"] }
+yaxpeax-arch = { version = "0.3", default-features = false, features = ["std"] }
+yaxpeax-arm = { version = "0.5", default-features = false, features = ["std", "fmt"] }
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 zstd = "0.14"
 

@@ -2,12 +2,12 @@ use super::{
     AggregateMemberPath, Arc, ArrayBound, ArrayDimension, ArrayExtent, ArrayOrdering, BaseType,
     BaseTypeEncoding, BoundPart, Built, ByteOrder, DieKey, DynamicAggregateChild,
     DynamicAggregateLayoutKey, Extent, IntegerValue, MAX_RECORD_CHILDREN, NamedTypeRelationship,
-    PoisonError, Reader, RecordKind, RecordMember, RecordMemberLayout, RuntimeDimension,
-    SliceLayout, SourceLanguage, Subrange, SubrangeBound, TypeArenaBuilder, TypeEntry, TypeId,
-    TypeInfo, TypeKind, TypeReference, Variant, VariantDiscriminant, VariantSelection,
-    VariantSelector, VariantStorageKind, array_bound, constant_member_offset, copy_expression,
-    copy_name, default_lower_bound, index_type_is_signed, is_scope_only_child, malformed, opaque,
-    resolved, strict_flag, unit_dwarf,
+    Reader, RecordKind, RecordMember, RecordMemberLayout, RuntimeDimension, SliceLayout,
+    SourceLanguage, Subrange, SubrangeBound, TypeArenaBuilder, TypeEntry, TypeId, TypeInfo,
+    TypeKind, TypeReference, Variant, VariantDiscriminant, VariantSelection, VariantSelector,
+    VariantStorageKind, array_bound, constant_member_offset, copy_expression, copy_name,
+    default_lower_bound, index_type_is_signed, is_scope_only_child, malformed, opaque, resolved,
+    strict_flag, unit_dwarf,
 };
 
 impl<'data> TypeArenaBuilder<'_, 'data> {
@@ -675,7 +675,7 @@ impl<'data> TypeArenaBuilder<'_, 'data> {
         for (child, expression) in expressions {
             let expression = copy_expression(
                 self.dwarf,
-                &mut self.pool.lock().unwrap_or_else(PoisonError::into_inner),
+                &mut self.lock_pool(),
                 unit_index,
                 unit,
                 expression,

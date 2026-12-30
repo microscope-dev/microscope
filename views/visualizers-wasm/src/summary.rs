@@ -1,89 +1,50 @@
 //! Stat, table, ranked and breakdown panels.
 
 use microscope_visualizer::{
-    Anchor, Color, Context, Drawing, Input, Marks, Rect, Result, Text,
-    text::{
-        clip, commas, duration_scale_ns, fixed, format_unit_value, is_bytes_unit, len, num,
-        truncate,
-    },
+    Anchor, Color, Context, Drawing, Input, Result,
+    text::{clip, commas, duration_scale_ns, fixed, format_unit_value, is_bytes_unit, len, num},
     time::{digits, iso},
     value::Value,
 };
 
-struct Panel {
-    width: f64,
-    height: f64,
-    marks: Marks,
-}
+use crate::chart::{LabelStyle, Panel, or_one, palette_color, unit};
 
-impl Panel {
-    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Color, opacity: f64) {
-        if w > 0.0 && h > 0.0 {
-            self.marks
-                .add(Rect::new(x..x + w, y..y + h).fill(fill).opacity(opacity));
-        }
-    }
-
-    /// Text on one line, cut to the room it has.
-    fn text(
-        &mut self,
-        [x, y]: [f64; 2],
-        label: &str,
-        room: f64,
-        anchor: Anchor,
-        fill: Color,
-        size: f64,
-    ) {
-        let count = (room / (size * 0.64)).floor().min(1024.0);
-        if count < 1.0 {
-            return;
-        }
-        self.marks.add(
-            Text::new([x, y], truncate(&one_line(label), count as usize))
-                .mono()
-                .size(size)
-                .anchor(anchor)
-                .fill(fill),
-        );
-    }
-
-    fn hit(&mut self, y: f64, h: f64, row: usize) {
-        let (top, end) = (y.max(0.0), (y + h).min(self.height));
-        if self.width > 0.0 && end > top {
-            self.marks
-                .add(Rect::new(0.0..self.width, top..end).shows_path(Some(format!("rows[{row}]"))));
-        }
-    }
+fn text(
+    p: &mut Panel,
+    pos: [f64; 2],
+    label: &str,
+    room: f64,
+    anchor: Anchor,
+    fill: Color,
+    size: f64,
+) {
+    p.clipped(
+        pos,
+        &one_line(label),
+        room,
+        0.64,
+        LabelStyle::new(fill, size, anchor),
+    );
 }
 
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let theme = &ctx.theme;
     let raw = input.raw();
-    let size = (
-        ctx.width,
-        raw.num("height").ok_or("no height")?.round() as u32,
-    );
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let mut p = Panel::new(ctx, &raw)?;
+    let (width, height) = (p.width, p.height);
     let rows = raw.get("rows").and_then(Value::items).unwrap_or_default();
     let count = raw.num("rowCount").unwrap_or(0.0);
-    let unit = raw
-        .get("units")
-        .and_then(|units| units.str("value"))
-        .unwrap_or("");
+    let unit = unit(&raw, "value");
     let (step, top) = (
         raw.num("step").unwrap_or(24.0),
         raw.num("top").unwrap_or(0.0),
     );
     let format = |value: &Value<'_>, unit: &str| amount(value, unit, ctx);
-    let mut p = Panel {
-        width,
-        height,
-        marks: Marks::new(),
-    };
 
     let caption = match raw.str("projection").unwrap_or("") {
         _ if count == 0.0 => {
-            p.text(
+            text(
+                &mut p,
                 [4.0, height / 2.0],
                 "No data",
                 width - 8.0,
@@ -106,7 +67,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 .min(height * 0.42)
                 .min(52.0);
             let mid = height / 2.0;
-            p.text(
+            text(
+                &mut p,
                 [5.0, mid],
                 &display,
                 width - 8.0,
@@ -116,7 +78,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             );
             let label = raw.str("valueLabel");
             if let Some(label) = label.filter(|label| !label.is_empty() && height >= 76.0) {
-                p.text(
+                text(
+                    &mut p,
                     [6.0, mid - size / 2.0 - 12.0],
                     label,
                     width - 12.0,
@@ -126,7 +89,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 );
             }
             if !rows.is_empty() {
-                p.hit(0.0, height, 0);
+                p.row_hit(0.0, height, 0.0, width, 0);
             }
             if known {
                 format!("{}: {} {unit}", label.unwrap_or("undefined"), exact.text())
@@ -157,7 +120,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 } else {
                     (5.0, Anchor::Left)
                 };
-                p.text(
+                text(
+                    p,
                     [column * j as f64 + inset, y],
                     label,
                     column - 10.0,
@@ -196,7 +160,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                         },
                     );
                 }
-                p.hit(y, step, i);
+                p.row_hit(y, step, 0.0, width, i);
             }
             let extra = columns.len() - shown;
             format!(
@@ -214,17 +178,12 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             let [minimum, maximum, sum, first] =
                 ["minimum", "maximum", "sum", "first"].map(|name| raw.num(name).unwrap_or(0.0));
             let share = projection == "breakdown";
-            let series = theme.series_palette();
             let tiny = width < 320.0;
             let size = if tiny { 10.0 } else { 12.0 };
             let label_width = (width * if tiny { 0.43 } else { 0.35 }).floor();
             let value_width = f64::min(width * 0.32, if share && !tiny { 155.0 } else { 105.0 });
             let track = width - label_width - value_width;
-            let range = if maximum - minimum == 0.0 {
-                1.0
-            } else {
-                maximum - minimum
-            };
+            let range = or_one(maximum - minimum);
             let zero = if share {
                 label_width
             } else {
@@ -235,7 +194,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 let mid = y + step / 2.0;
                 let value = row.num("value");
                 let part = value.filter(|_| sum > 0.0).map(|value| value / sum);
-                p.text(
+                text(
+                    &mut p,
                     [2.0, mid],
                     &row.get("label").map_or_else(|| "—".to_owned(), Value::text),
                     label_width - 8.0,
@@ -250,11 +210,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 }
                 if let Some(value) = value {
                     let color = if share {
-                        if series.is_empty() {
-                            theme.accent
-                        } else {
-                            series[(first as usize + i) % series.len()]
-                        }
+                        palette_color(theme, first as usize + i)
                     } else if value < 0.0 {
                         theme.changed
                     } else {
@@ -285,7 +241,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                             format!("{}%", num(fixed(100.0 * part, 1).parse().unwrap_or(0.0)))
                         }
                     };
-                    p.text(
+                    text(
+                        &mut p,
                         [width - 2.0, mid],
                         &percent,
                         value_width - 6.0,
@@ -294,7 +251,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                         size,
                     );
                     if value_width >= 124.0 {
-                        p.text(
+                        text(
+                            &mut p,
                             [width - 67.0, mid],
                             &amount,
                             value_width - 72.0,
@@ -304,7 +262,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                         );
                     }
                 } else {
-                    p.text(
+                    text(
+                        &mut p,
                         [width - 2.0, mid],
                         &amount,
                         value_width - 6.0,
@@ -313,7 +272,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                         size,
                     );
                 }
-                p.hit(y, step, i);
+                p.row_hit(y, step, 0.0, width, i);
             }
             if share {
                 format!(
@@ -326,12 +285,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             }
         }
     };
-    Ok(Drawing {
-        width: size.0,
-        height: size.1,
-        caption: Some(clip(&caption, 512).to_owned()),
-        marks: p.marks,
-    })
+    Ok(p.finish(clip(&caption, 512)))
 }
 
 fn shown_text(value: &Value<'_>) -> String {

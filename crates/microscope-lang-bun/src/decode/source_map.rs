@@ -1,6 +1,10 @@
 //! Decoder for Bun's in-memory `InternalSourceMap` blob format
 //! (`src/sourcemap/InternalSourceMap.rs`) and `bun_wyhash::hash` (Wyhash final4).
 
+use microscope_primitives::encoding::{
+    read_u16_le as read_u16, read_u32_le as read_u32, read_u64_le as read_u64,
+};
+
 const HEADER_SIZE: usize = 32;
 const SYNC_ENTRY_SIZE: usize = 24;
 const WINDOW_HEADER_SIZE: usize = 32;
@@ -99,24 +103,6 @@ fn read_varint(bytes: &[u8], pos: &mut usize) -> Option<i32> {
     }
     *pos = i;
     Some(zigzag_decode(result))
-}
-
-fn read_u16(bytes: &[u8], pos: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        bytes.get(pos..pos + 2)?.try_into().ok()?,
-    ))
-}
-
-fn read_u32(bytes: &[u8], pos: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(pos..pos + 4)?.try_into().ok()?,
-    ))
-}
-
-fn read_u64(bytes: &[u8], pos: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        bytes.get(pos..pos + 8)?.try_into().ok()?,
-    ))
 }
 
 const fn test_bit(mask: u64, idx: u8) -> bool {

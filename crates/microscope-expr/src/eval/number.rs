@@ -600,62 +600,96 @@ impl Integer {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FloatFormat {
-    Binary16,
-    BFloat16,
-    Binary32,
-    Binary64,
-    X87Extended,
-    Binary128,
+macro_rules! define_float_formats {
+    ($( $variant:ident => ($ty:ident, $size:expr, $name:literal), )+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum FloatFormat {
+            $( $variant, )+
+        }
+
+        impl FloatFormat {
+            #[doc(hidden)]
+            #[must_use]
+            pub const fn of(layout: microscope_core::model::FloatLayout) -> Self {
+                use microscope_core::model::FloatLayout;
+                match layout {
+                    $( FloatLayout::$variant => Self::$variant, )+
+                }
+            }
+
+            #[must_use]
+            pub const fn size(self) -> u64 {
+                match self {
+                    $( Self::$variant => $size, )+
+                }
+            }
+
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $name, )+
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub enum Float {
+            $( $variant($ty), )+
+        }
+
+        impl Float {
+            #[must_use]
+            pub const fn format(self) -> FloatFormat {
+                match self {
+                    $( Self::$variant(_) => FloatFormat::$variant, )+
+                }
+            }
+        }
+
+        macro_rules! each_format {
+            ($float:expr, $value:ident => $body:expr) => {
+                match $float {
+                    $( Float::$variant($value) => $body, )+
+                }
+            };
+        }
+
+        macro_rules! map_format {
+            ($float:expr, $value:ident => $body:expr) => {
+                match $float {
+                    $( Float::$variant($value) => Float::$variant($body), )+
+                }
+            };
+        }
+
+        macro_rules! with_format {
+            ($format:expr => $body:expr) => {
+                match $format {
+                    $( FloatFormat::$variant => Float::$variant($body), )+
+                }
+            };
+        }
+
+        macro_rules! dispatch_format_ty {
+            ($format:expr, $ty_var:ident => $body:expr) => {
+                match $format {
+                    $( FloatFormat::$variant => {
+                        type $ty_var = $ty;
+                        $body
+                    } )+
+                }
+            };
+        }
+    };
 }
 
-impl FloatFormat {
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn of(layout: microscope_core::model::FloatLayout) -> Self {
-        use microscope_core::model::FloatLayout;
-        match layout {
-            FloatLayout::Binary16 => Self::Binary16,
-            FloatLayout::BFloat16 => Self::BFloat16,
-            FloatLayout::Binary32 => Self::Binary32,
-            FloatLayout::Binary64 => Self::Binary64,
-            FloatLayout::X87Extended => Self::X87Extended,
-            FloatLayout::Binary128 => Self::Binary128,
-        }
-    }
-
-    #[must_use]
-    pub const fn size(self) -> u64 {
-        match self {
-            Self::Binary16 | Self::BFloat16 => 2,
-            Self::Binary32 => 4,
-            Self::Binary64 => 8,
-            Self::X87Extended | Self::Binary128 => 16,
-        }
-    }
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Binary16 => "f16",
-            Self::BFloat16 => "bf16",
-            Self::Binary32 => "f32",
-            Self::Binary64 => "f64",
-            Self::X87Extended => "f80",
-            Self::Binary128 => "f128",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Float {
-    Binary16(Half),
-    BFloat16(BFloat),
-    Binary32(Single),
-    Binary64(Double),
-    X87Extended(X87DoubleExtended),
-    Binary128(Quad),
+define_float_formats! {
+    Binary16    => (Half, 2, "f16"),
+    BFloat16    => (BFloat, 2, "bf16"),
+    Binary32    => (Single, 4, "f32"),
+    Binary64    => (Double, 8, "f64"),
+    X87Extended => (X87DoubleExtended, 16, "f80"),
+    Binary128   => (Quad, 16, "f128"),
 }
 
 /// Neither `Binary16` nor `BFloat16` can represent all values of the other, so
@@ -676,19 +710,6 @@ pub enum FloatOperator {
     Div,
 
     Rem,
-}
-
-macro_rules! each_format {
-    ($float:expr, $value:ident => $body:expr) => {
-        match $float {
-            Float::Binary16($value) => $body,
-            Float::BFloat16($value) => $body,
-            Float::Binary32($value) => $body,
-            Float::Binary64($value) => $body,
-            Float::X87Extended($value) => $body,
-            Float::Binary128($value) => $body,
-        }
-    };
 }
 
 impl Float {
@@ -755,18 +776,6 @@ impl Float {
     }
 
     #[must_use]
-    pub const fn format(self) -> FloatFormat {
-        match self {
-            Self::Binary16(_) => FloatFormat::Binary16,
-            Self::BFloat16(_) => FloatFormat::BFloat16,
-            Self::Binary32(_) => FloatFormat::Binary32,
-            Self::Binary64(_) => FloatFormat::Binary64,
-            Self::X87Extended(_) => FloatFormat::X87Extended,
-            Self::Binary128(_) => FloatFormat::Binary128,
-        }
-    }
-
-    #[must_use]
     pub fn convert(self, format: FloatFormat) -> Self {
         self.rounded(format).0
     }
@@ -779,17 +788,9 @@ impl Float {
 
     fn rounded(self, format: FloatFormat) -> (Self, bool) {
         let mut loses_info = false;
-        let converted = each_format!(self, value => match format {
-            FloatFormat::Binary16 => Self::Binary16(value.convert(&mut loses_info).value),
-            FloatFormat::BFloat16 => Self::BFloat16(value.convert(&mut loses_info).value),
-            FloatFormat::Binary128 => Self::Binary128(value.convert(&mut loses_info).value),
-            FloatFormat::Binary32 => Self::Binary32(value.convert(&mut loses_info).value),
-            FloatFormat::Binary64 => Self::Binary64(value.convert(&mut loses_info).value),
-            FloatFormat::X87Extended => {
-                Self::X87Extended(value.convert(&mut loses_info).value)
-            }
+        let converted = each_format!(self, value => {
+            with_format!(format => value.convert(&mut loses_info).value)
         });
-
         (converted, loses_info)
     }
 
@@ -804,14 +805,7 @@ impl Float {
             }
         }
 
-        match format {
-            FloatFormat::Binary16 => Self::Binary16(convert(value)),
-            FloatFormat::BFloat16 => Self::BFloat16(convert(value)),
-            FloatFormat::Binary32 => Self::Binary32(convert(value)),
-            FloatFormat::Binary64 => Self::Binary64(convert(value)),
-            FloatFormat::X87Extended => Self::X87Extended(convert(value)),
-            FloatFormat::Binary128 => Self::Binary128(convert(value)),
-        }
+        with_format!(format => convert(value))
     }
 
     #[must_use]
@@ -827,14 +821,7 @@ impl Float {
             }
         }
 
-        match wider(left.format(), right.format()) {
-            FloatFormat::Binary16 => Self::Binary16(apply(operator, left.to(), right.to())),
-            FloatFormat::BFloat16 => Self::BFloat16(apply(operator, left.to(), right.to())),
-            FloatFormat::Binary32 => Self::Binary32(apply(operator, left.to(), right.to())),
-            FloatFormat::Binary64 => Self::Binary64(apply(operator, left.to(), right.to())),
-            FloatFormat::X87Extended => Self::X87Extended(apply(operator, left.to(), right.to())),
-            FloatFormat::Binary128 => Self::Binary128(apply(operator, left.to(), right.to())),
-        }
+        with_format!(wider(left.format(), right.format()) => apply(operator, left.to(), right.to()))
     }
 
     fn to<S: rustc_apfloat::ieee::Semantics>(self) -> rustc_apfloat::ieee::IeeeFloat<S> {
@@ -848,14 +835,7 @@ impl Float {
         reason = "typed float evaluator ops mirror operator names"
     )]
     pub fn neg(self) -> Self {
-        match self {
-            Self::Binary16(value) => Self::Binary16(-value),
-            Self::BFloat16(value) => Self::BFloat16(-value),
-            Self::Binary32(value) => Self::Binary32(-value),
-            Self::Binary64(value) => Self::Binary64(-value),
-            Self::X87Extended(value) => Self::X87Extended(-value),
-            Self::Binary128(value) => Self::Binary128(-value),
-        }
+        map_format!(self, value => -value)
     }
 
     #[must_use]
@@ -874,14 +854,7 @@ impl Float {
             left.partial_cmp(&right)
         }
 
-        match wider(self.format(), other.format()) {
-            FloatFormat::Binary16 => compare::<Half>(self.to(), other.to()),
-            FloatFormat::BFloat16 => compare::<BFloat>(self.to(), other.to()),
-            FloatFormat::Binary32 => compare::<Single>(self.to(), other.to()),
-            FloatFormat::Binary64 => compare::<Double>(self.to(), other.to()),
-            FloatFormat::X87Extended => compare::<X87DoubleExtended>(self.to(), other.to()),
-            FloatFormat::Binary128 => compare::<Quad>(self.to(), other.to()),
-        }
+        dispatch_format_ty!(wider(self.format(), other.format()), F => compare::<F>(self.to(), other.to()))
     }
 
     fn truncated(self) -> Result<(Exact, bool), NumberError> {

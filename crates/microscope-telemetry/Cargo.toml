@@ -16,6 +16,8 @@ flate2.workspace = true
 lz4_flex.workspace = true
 microscope-cloud-wire.workspace = true
 microscope-data.workspace = true
+microscope-infra.workspace = true
+microscope-primitives.workspace = true
 nix = { workspace = true, features = ["feature", "fs", "net", "process", "socket", "time", "uio"] }
 notify.workspace = true
 opentelemetry-proto.workspace = true

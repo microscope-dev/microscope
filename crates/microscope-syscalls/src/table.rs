@@ -46,14 +46,10 @@ const _: () = {
         ascending(entries::X32),
         "the x32 entry table is out of order"
     );
-
-    let mut rest = entries::X86_32;
-    while let [first, tail @ ..] = rest {
-        if let [second, ..] = tail {
-            assert!(first.0 < second.0, "the x86-32 entry table is out of order");
-        }
-        rest = tail;
-    }
+    assert!(
+        ascending(entries::X86_32),
+        "the x86-32 entry table is out of order"
+    );
 };
 
 const fn ascending(mut table: &[(u32, &str)]) -> bool {
@@ -71,26 +67,20 @@ const fn ascending(mut table: &[(u32, &str)]) -> bool {
 }
 
 pub(super) fn kernel_function(id: SyscallId) -> Option<String> {
-    let find = |table: &[(u32, &'static str)]| {
-        table
-            .binary_search_by_key(&id.number, |&(number, _)| number)
-            .ok()
-            .and_then(|index| table.get(index))
-            .map(|&(_, entry)| entry)
+    let (prefix, overrides) = match id.abi {
+        Abi::X86_64 => ("__x64_", entries::X86_64),
+        Abi::X32 => ("__x64_", entries::X32),
+        Abi::X86_32 => ("__ia32_", entries::X86_32),
+        Abi::DarwinBsd | Abi::DarwinMach => return None,
     };
 
-    match id.abi {
-        Abi::X86_64 => find(entries::X86_64).map(|entry| format!("__x64_{entry}")),
-        Abi::X32 => find(entries::X32).map(|entry| format!("__x64_{entry}")),
-        Abi::X86_32 => entries::X86_32
-            .binary_search_by_key(&id.number, |&(number, _, _)| number)
-            .ok()
-            .and_then(|index| entries::X86_32.get(index))
-            .map(|&(_, entry, compat)| {
-                format!("__ia32_{}", if compat.is_empty() { entry } else { compat })
-            }),
-        Abi::DarwinBsd | Abi::DarwinMach => None,
+    if let Ok(index) = overrides.binary_search_by_key(&id.number, |&(number, _)| number)
+        && let Some(&(_, entry)) = overrides.get(index)
+    {
+        return (!entry.is_empty()).then(|| format!("{prefix}{entry}"));
     }
+
+    name(id).map(|call_name| format!("{prefix}sys_{call_name}"))
 }
 
 #[must_use]
@@ -152,30 +142,34 @@ mod tests {
 
     #[test]
     fn entry_points_are_of_numbered_calls_and_named_as_the_kernel_names_them() {
-        for (abi, numbers) in [
-            (
-                Abi::X86_64,
-                entries::X86_64.iter().map(|&(n, _)| n).collect::<Vec<_>>(),
-            ),
-            (Abi::X32, entries::X32.iter().map(|&(n, _)| n).collect()),
-            (
-                Abi::X86_32,
-                entries::X86_32.iter().map(|&(n, _, _)| n).collect(),
-            ),
+        for (abi, overrides) in [
+            (Abi::X86_64, entries::X86_64),
+            (Abi::X32, entries::X32),
+            (Abi::X86_32, entries::X86_32),
         ] {
+            let numbers: Vec<u32> = overrides.iter().map(|&(n, _)| n).collect();
             assert!(numbers.is_sorted(), "{abi:?}");
 
             let newer = limit(if abi == Abi::X32 { Abi::X86_64 } else { abi });
-            for number in numbers {
+            for &(number, entry) in overrides {
+                let call_name = SyscallId::new(abi, number).name();
                 assert!(
-                    SyscallId::new(abi, number).name().is_some() || number >= newer,
-                    "{abi:?} {number} has an entry but no name"
+                    call_name.is_some() || number >= newer,
+                    "{abi:?} {number} has an entry override but no name"
                 );
+                if let Some(call_name) = call_name {
+                    assert_ne!(
+                        entry,
+                        format!("sys_{call_name}"),
+                        "{abi:?} {number} ({call_name}) repeats the default entry"
+                    );
+                }
             }
         }
 
         let function = |abi, name| SyscallId::named(abi, name).and_then(SyscallId::kernel_function);
 
+        // Exception overrides
         assert_eq!(
             function(Abi::X86_64, "fstat").as_deref(),
             Some("__x64_sys_newfstat")
@@ -185,6 +179,10 @@ mod tests {
             Some("__x64_sys_umount")
         );
         assert_eq!(
+            function(Abi::X86_64, "_sysctl").as_deref(),
+            Some("__x64_sys_ni_syscall")
+        );
+        assert_eq!(
             function(Abi::X32, "rt_sigaction").as_deref(),
             Some("__x64_compat_sys_rt_sigaction")
         );
@@ -192,10 +190,26 @@ mod tests {
             function(Abi::X86_32, "fstat").as_deref(),
             Some("__ia32_compat_sys_newfstat")
         );
+
+        // Default `sys_<table_name>` derivation
+        assert_eq!(
+            function(Abi::X86_64, "read").as_deref(),
+            Some("__x64_sys_read")
+        );
+        assert_eq!(
+            function(Abi::X32, "read").as_deref(),
+            Some("__x64_sys_read")
+        );
         assert_eq!(
             function(Abi::X86_32, "getpid").as_deref(),
             Some("__ia32_sys_getpid")
         );
+
+        // Unimplemented numbered syscalls have no kernel entry point
+        assert_eq!(function(Abi::X86_64, "uselib"), None);
+        assert_eq!(function(Abi::X32, "getpmsg"), None);
+        assert_eq!(function(Abi::X86_32, "break"), None);
+        assert_eq!(SyscallId::new(Abi::X86_64, 9999).kernel_function(), None);
     }
 
     #[cfg(target_os = "linux")]

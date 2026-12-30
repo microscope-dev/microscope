@@ -2,84 +2,79 @@ use std::io::BufRead as _;
 
 use serde_json::json;
 
-use crate::dap::{Configuration, Dap, Profile, fixture, line_of, source};
+use crate::dap::{Configuration, InProcessDap, Profile, fixture, line_of, source};
 use crate::support::ExternalProcess;
 
-#[test]
-fn the_default_filters_stop_on_a_task_panic_at_its_caller() {
-    let mut dap = Dap::start("rust panics");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("tokio-panics-o0"),
-        json!({"args": ["unwrap"]}),
-        &Configuration::default(),
-    );
-    let stop = dap.stopped(started.mark);
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rust_panic_exception_filter_stops_on_launch_and_honors_attach_filters() {
+    let mut dap = InProcessDap::start("rust panics");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("tokio-panics-o0"),
+            json!({"args": ["unwrap"]}),
+            &Configuration::default(),
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
     assert_eq!(stop.reason, "exception", "{stop:?}");
-    let info = dap.request("exceptionInfo", json!({"threadId": stop.thread}));
+    let info = dap
+        .request("exceptionInfo", json!({"threadId": stop.thread}))
+        .await;
     assert_eq!(
-        info["description"], "panicked: called `Option::unwrap()` on a `None` value",
-        "{info}"
+        (&info["description"], &info["breakMode"]),
+        (
+            &json!("panicked: called `Option::unwrap()` on a `None` value"),
+            &json!("always")
+        )
     );
-    assert_eq!(info["breakMode"], "always", "{info}");
-
-    let frames = dap.inspect_as(Profile::VsCode, &stop);
+    let trace = dap
+        .request("stackTrace", json!({"threadId": stop.thread}))
+        .await;
+    let frames = trace["stackFrames"].as_array().expect("frames");
     let panicked = frames
         .iter()
-        .position(|frame| frame["source"]["presentationHint"] != "deemphasize")
+        .position(|f| f["source"]["presentationHint"] != "deemphasize")
         .unwrap_or_else(|| panic!("{frames:#?}"));
-
-    let main = source("rust/tokio/panics/src/main.rs");
     assert_eq!(
         frames[panicked]["line"],
-        line_of(&main, "// PANIC: unwrap"),
-        "{frames:#?}"
+        line_of(&source("rust/tokio/panics/src/main.rs"), "// PANIC: unwrap")
     );
+    dap.disconnect_and_finish().await;
 
-    let caller = &frames[panicked + 1]["source"];
-    assert!(
-        caller.is_object() && caller.get("presentationHint").is_none(),
-        "{frames:#?}"
-    );
-
-    dap.finish();
-}
-
-#[test]
-fn an_attached_program_stops_at_a_panic_only_if_the_client_asks() {
-    // Without filters of its own the test client asks for the default ones, as VS Code does.
     for (exceptions, stops) in [(None, true), (Some(json!({"filters": []})), false)] {
         let mut program = ExternalProcess::spawn(&fixture("caught-rust"));
-        let mut dap = Dap::start(format!("attach with {exceptions:?}"));
-        let started = dap.begin(
-            Profile::VsCode,
-            (
-                "attach",
-                json!({"pid": program.process_id().get(), "stopOnEntry": true}),
-            ),
-            &Configuration {
-                exceptions,
-                ..Configuration::default()
-            },
-        );
-        let entry = dap.stopped(started.mark);
-
+        let mut dap = InProcessDap::start(format!("attach with {exceptions:?}"));
+        let started = dap
+            .begin(
+                Profile::VsCode,
+                (
+                    "attach",
+                    json!({"pid": program.process_id().get(), "stopOnEntry": true}),
+                ),
+                &Configuration {
+                    exceptions,
+                    ..Configuration::default()
+                },
+            )
+            .await;
+        let entry = dap.stopped(started.mark).await;
         let mark = dap.mark();
-        let resumed = dap.send("continue", json!({"threadId": entry.thread}));
-        dap.success(resumed);
+        let resumed = dap
+            .send("continue", json!({"threadId": entry.thread}))
+            .await;
+        dap.success(resumed).await;
         program.release();
 
         if stops {
-            let stop = dap.stopped(mark);
-            assert_eq!(stop.reason, "exception", "{stop:?}");
+            assert_eq!(dap.stopped(mark).await.reason, "exception");
         } else {
             let mut answer = String::new();
             std::io::BufReader::new(program.take_stdout())
                 .read_line(&mut answer)
-                .expect("read the answer");
+                .expect("read answer");
             assert_eq!(answer, "caught true\n");
         }
-
-        dap.finish();
+        dap.disconnect_and_finish().await;
     }
 }

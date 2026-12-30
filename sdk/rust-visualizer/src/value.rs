@@ -1,47 +1,10 @@
 //! Raw `microscope_visual_v1` input reader: tagged values, typed arrays,
 //! columnar tables (tag 10), enums (tag 11), and maps (tag 12).
 
+use crate::wire_spec::{MAX_VALUE_DEPTH, column_tag, value_tag};
 use crate::{Color, Result, text::num, time::Zones};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    U8,
-    U8Clamped,
-    I8,
-    U16,
-    I16,
-    U32,
-    I32,
-    U64,
-    I64,
-    F32,
-    F64,
-}
-
-impl Kind {
-    const ALL: [Self; 11] = [
-        Self::U8,
-        Self::U8Clamped,
-        Self::I8,
-        Self::U16,
-        Self::I16,
-        Self::U32,
-        Self::I32,
-        Self::U64,
-        Self::I64,
-        Self::F32,
-        Self::F64,
-    ];
-
-    pub const fn size(self) -> usize {
-        match self {
-            Self::U8 | Self::U8Clamped | Self::I8 => 1,
-            Self::U16 | Self::I16 => 2,
-            Self::U32 | Self::I32 | Self::F32 => 4,
-            Self::U64 | Self::I64 | Self::F64 => 8,
-        }
-    }
-}
+pub use crate::wire_spec::ArrayKind as Kind;
 
 /// A typed array, as raw little-endian bytes.
 #[derive(Clone, Copy, Debug)]
@@ -211,8 +174,6 @@ pub enum Value<'a> {
     Map(Vec<(Value<'a>, Value<'a>)>),
 }
 
-const DEEPEST: usize = 64;
-
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -260,23 +221,23 @@ impl<'a> Reader<'a> {
         for _ in 0..col_count {
             let name = self.str()?;
             let data = match self.fixed::<1>()?[0] {
-                0 => ColumnData::Nulls,
-                1 => {
+                column_tag::NULLS => ColumnData::Nulls,
+                column_tag::F64 => {
                     let valid = self.validity(row_count)?;
                     let bytes = self.take(row_count.checked_mul(8).ok_or("column overflow")?)?;
                     ColumnData::F64 { valid, bytes }
                 }
-                2 => {
+                column_tag::I128 => {
                     let valid = self.validity(row_count)?;
                     let bytes = self.take(row_count.checked_mul(16).ok_or("column overflow")?)?;
                     ColumnData::I128 { valid, bytes }
                 }
-                3 => {
+                column_tag::BOOL => {
                     let valid = self.validity(row_count)?;
                     let bits = self.take(row_count.div_ceil(8))?;
                     ColumnData::Bool { valid, bits }
                 }
-                4 => {
+                column_tag::STR => {
                     let valid = self.validity(row_count)?;
                     let offset_bytes = (row_count + 1).checked_mul(4).ok_or("offset overflow")?;
                     let offsets = self.take(offset_bytes)?;
@@ -292,7 +253,7 @@ impl<'a> Reader<'a> {
                         data,
                     }
                 }
-                5 => {
+                column_tag::ANY => {
                     let mut values = Vec::with_capacity(row_count);
                     for _ in 0..row_count {
                         values.push(self.value(depth + 1)?);
@@ -307,18 +268,18 @@ impl<'a> Reader<'a> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value<'a>> {
-        if depth > DEEPEST {
+        if depth > MAX_VALUE_DEPTH {
             return Err("the input nests too deep".to_owned());
         }
         Ok(match self.fixed::<1>()?[0] {
-            0 => Value::Null,
-            1 => Value::Bool(false),
-            2 => Value::Bool(true),
-            3 => Value::Num(f64::from_le_bytes(self.fixed()?)),
-            4 => Value::Int(i128::from_le_bytes(self.fixed()?)),
-            5 => Value::Wide(u128::from_le_bytes(self.fixed()?)),
-            6 => Value::Str(self.str()?),
-            7 => {
+            value_tag::NULL => Value::Null,
+            value_tag::FALSE => Value::Bool(false),
+            value_tag::TRUE => Value::Bool(true),
+            value_tag::NUM => Value::Num(f64::from_le_bytes(self.fixed()?)),
+            value_tag::INT => Value::Int(i128::from_le_bytes(self.fixed()?)),
+            value_tag::WIDE => Value::Wide(u128::from_le_bytes(self.fixed()?)),
+            value_tag::STR => Value::Str(self.str()?),
+            value_tag::LIST => {
                 let n = self.count()?;
                 Value::List(
                     (0..n)
@@ -326,7 +287,7 @@ impl<'a> Reader<'a> {
                         .collect::<Result<_>>()?,
                 )
             }
-            8 => {
+            value_tag::RECORD => {
                 let n = self.count()?;
                 Value::Record(
                     (0..n)
@@ -334,18 +295,16 @@ impl<'a> Reader<'a> {
                         .collect::<Result<_>>()?,
                 )
             }
-            9 => {
-                let kind = *Kind::ALL
-                    .get(usize::from(self.fixed::<1>()?[0]))
-                    .ok_or("unknown array kind")?;
+            value_tag::ARRAY => {
+                let kind = Kind::from_tag(self.fixed::<1>()?[0]).ok_or("unknown array kind")?;
                 let n = self.count()?;
                 Value::Array(Array {
                     kind,
                     bytes: self.take(n)?,
                 })
             }
-            10 => Value::Table(self.table(depth)?),
-            11 => {
+            value_tag::TABLE => Value::Table(self.table(depth)?),
+            value_tag::ENUM => {
                 let name = match self.fixed::<1>()?[0] {
                     0 => None,
                     1 => Some(self.str()?),
@@ -354,7 +313,7 @@ impl<'a> Reader<'a> {
                 let value = Box::new(self.value(depth + 1)?);
                 Value::Enum { name, value }
             }
-            12 => {
+            value_tag::MAP => {
                 let n = self.count()?;
                 let mut entries = Vec::with_capacity(n);
                 for _ in 0..n {

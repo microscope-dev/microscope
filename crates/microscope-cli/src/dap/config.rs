@@ -4,8 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use microscope_engine::{
-    AssemblySyntax, CoreDumpOptions, DebugFileOptions, ProcessId, SignalPolicy, SourcePathMap,
-    StepRuntime,
+    AssemblySyntax, CoreDumpOptions, DebugFileOptions, ProcessId, SourcePathMap, StepRuntime,
 };
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -138,7 +137,7 @@ struct Arguments {
 
     #[serde(default, deserialize_with = "source_map")]
     source_map: Vec<[String; 2]>,
-    disassembly_syntax: Option<Syntax>,
+    disassembly_syntax: Option<crate::cli::DisassemblySyntax>,
 
     #[serde(default)]
     signals: BTreeMap<String, Actions>,
@@ -216,13 +215,6 @@ fn step_into_runtime<'de, D: Deserializer<'de>>(from: D) -> Result<StepRuntime, 
     }
 
     from.deserialize_any(Setting)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Syntax {
-    Intel,
-    Att,
 }
 
 #[derive(Deserialize)]
@@ -344,47 +336,23 @@ fn common(
     what: &str,
 ) -> Result<Configuration, String> {
     let debug_files = debug_files(&parsed);
-    let mut source_paths = SourcePathMap::new();
-
-    for [from, to] in parsed.source_map {
-        source_paths
-            .push(&from, &to)
-            .map_err(|error| format!("invalid {what} at sourceMap: {error}"))?;
-    }
+    let source_paths = crate::cli::config::build_source_path_map(
+        parsed.source_map.iter().map(|[from, to]| (from, to)),
+    )
+    .map_err(|error| format!("invalid {what} at sourceMap: {error}"))?;
 
     let mut signals = Vec::new();
-
     let is_core = matches!(start, Start::Core(_));
     for (name, actions) in parsed.signals {
-        let valid = if is_core {
-            [
-                microscope_engine::TargetOs::Linux,
-                microscope_engine::TargetOs::Macos,
-            ]
-            .into_iter()
-            .any(|os| microscope_engine::signal_named_for(os, &name).is_some())
-        } else {
-            microscope_engine::signal_named(&name).is_some()
-        };
-        if !valid {
+        if !crate::cli::config::is_valid_signal_name(&name, is_core) {
             return Err(format!("invalid {what} at signals.{name}: unknown signal"));
         }
         let actions = match actions {
             Actions::One(action) => vec![action],
             Actions::Many(actions) => actions,
         };
-
-        let mut policy = SignalPolicy {
-            stop: false,
-            print: false,
-            pass: false,
-        };
-
-        for action in &actions {
-            crate::present::command_specs::apply_signal_action(&mut policy, action)
-                .map_err(|error| format!("invalid {what} at signals.{name}: {error}"))?;
-        }
-
+        crate::cli::config::validate_signal_actions(actions.iter().map(String::as_str))
+            .map_err(|error| format!("invalid {what} at signals.{name}: {error}"))?;
         signals.push((name, actions));
     }
 
@@ -434,10 +402,7 @@ fn common(
             .map_err(|error| format!("skipFiles: {error}"))?,
         inherited,
         source_paths,
-        syntax: match parsed.disassembly_syntax {
-            None | Some(Syntax::Intel) => AssemblySyntax::Intel,
-            Some(Syntax::Att) => AssemblySyntax::Att,
-        },
+        syntax: parsed.disassembly_syntax.unwrap_or_default().into(),
         signals,
     })
 }

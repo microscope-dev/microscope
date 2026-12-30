@@ -11,6 +11,8 @@ use super::auth::http_agent;
 use super::cloud::{
     CONTROL_TIMEOUT, ca_file, fetch_projects, post_json_authed, resolve_org_id, signed_in,
 };
+use crate::present::table::{Column, Table};
+use crate::present::units::format_duration_compact_ns as format_ns;
 use crate::telemetry_cli::{parse_compound_duration_ns, parse_rfc3339_ns};
 
 #[derive(Subcommand)]
@@ -543,15 +545,22 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
     }
 
     if tree {
-        if has_compare {
-            let _ = writeln!(
-                out,
-                "{:>7}  {:>7}  {:>7}  {:>9}  Function",
-                "Total%", "Own%", "Before%", "Change"
-            );
+        let columns = if has_compare {
+            vec![
+                Column::right("Total%").min_width(7),
+                Column::right("Own%").min_width(7),
+                Column::right("Before%").min_width(7),
+                Column::right("Change").min_width(9),
+                Column::left("Function"),
+            ]
         } else {
-            let _ = writeln!(out, "{:>7}  {:>7}  Function", "Total%", "Own%");
-        }
+            vec![
+                Column::right("Total%").min_width(7),
+                Column::right("Own%").min_width(7),
+                Column::left("Function"),
+            ]
+        };
+        let mut table = Table::new(columns);
         let mut shown = 0_usize;
         for i in 0..key_idx.len() {
             if shown >= limit {
@@ -580,24 +589,26 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
                 .min(24);
             let k =
                 usize::try_from(key_idx.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+            let func = format!("{}{}", "  ".repeat(d), key_name(k));
             if has_compare {
                 let diff_pp = tot_pct - before_pct;
-                let _ = writeln!(
-                    out,
-                    "{tot_pct:>6.2}%  {own_pct:>6.2}%  {before_pct:>6.2}%  {diff_pp:>+7.2}pp  {}{}",
-                    "  ".repeat(d),
-                    key_name(k)
-                );
+                table.row(vec![
+                    format!("{tot_pct:.2}%"),
+                    format!("{own_pct:.2}%"),
+                    format!("{before_pct:.2}%"),
+                    format!("{diff_pp:+.2}pp"),
+                    func,
+                ]);
             } else {
-                let _ = writeln!(
-                    out,
-                    "{tot_pct:>6.2}%  {own_pct:>6.2}%  {}{}",
-                    "  ".repeat(d),
-                    key_name(k)
-                );
+                table.row(vec![
+                    format!("{tot_pct:.2}%"),
+                    format!("{own_pct:.2}%"),
+                    func,
+                ]);
             }
             shown += 1;
         }
+        let _ = writeln!(out, "{}", table.render());
         return out;
     }
 
@@ -649,30 +660,44 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
             .then_with(|| a.0.cmp(&b.0))
     });
 
-    if has_compare {
-        let _ = writeln!(
-            out,
-            "{:>7}  {:>7}  {:>7}  {:>9}  Function",
-            "Own%", "Total%", "Before%", "Change"
-        );
-        for (name, o, t, bo, _) in rows.into_iter().take(limit) {
-            let tot_pct = share_pct(t, total_weight);
-            let own_pct = share_pct(o, total_weight);
+    let columns = if has_compare {
+        vec![
+            Column::right("Own%").min_width(7),
+            Column::right("Total%").min_width(7),
+            Column::right("Before%").min_width(7),
+            Column::right("Change").min_width(9),
+            Column::left("Function"),
+        ]
+    } else {
+        vec![
+            Column::right("Own%").min_width(7),
+            Column::right("Total%").min_width(7),
+            Column::left("Function"),
+        ]
+    };
+    let mut table = Table::new(columns);
+    for (name, o, t, bo, _) in rows.into_iter().take(limit) {
+        let tot_pct = share_pct(t, total_weight);
+        let own_pct = share_pct(o, total_weight);
+        if has_compare {
             let before_pct = share_pct(bo, bw);
             let diff_pp = own_pct - before_pct;
-            let _ = writeln!(
-                out,
-                "{own_pct:>6.2}%  {tot_pct:>6.2}%  {before_pct:>6.2}%  {diff_pp:>+7.2}pp  {name}"
-            );
-        }
-    } else {
-        let _ = writeln!(out, "{:>7}  {:>7}  Function", "Own%", "Total%");
-        for (name, o, t, _, _) in rows.into_iter().take(limit) {
-            let tot_pct = share_pct(t, total_weight);
-            let own_pct = share_pct(o, total_weight);
-            let _ = writeln!(out, "{own_pct:>6.2}%  {tot_pct:>6.2}%  {name}");
+            table.row(vec![
+                format!("{own_pct:.2}%"),
+                format!("{tot_pct:.2}%"),
+                format!("{before_pct:.2}%"),
+                format!("{diff_pp:+.2}pp"),
+                name,
+            ]);
+        } else {
+            table.row(vec![
+                format!("{own_pct:.2}%"),
+                format!("{tot_pct:.2}%"),
+                name,
+            ]);
         }
     }
+    let _ = writeln!(out, "{}", table.render());
     out
 }
 
@@ -789,7 +814,11 @@ fn format_over_time(resp: &Value) -> String {
         }
     );
     let summary_col = if is_ns { "Total" } else { "Avg" };
-    let _ = writeln!(out, "{:<32}  {:>14}  {:>14}", "Series", summary_col, "Peak");
+    let mut table = Table::new(vec![
+        Column::left("Series").min_width(32),
+        Column::right(summary_col).min_width(14),
+        Column::right("Peak").min_width(14),
+    ]);
     let mut current_total = 0.0_f64;
     for s in &parsed.series {
         let count = s.values.len();
@@ -801,14 +830,13 @@ fn format_over_time(resp: &Value) -> String {
         };
         current_total += summary_val;
         let peak: f64 = s.values.iter().copied().fold(0.0_f64, f64::max);
-        let _ = writeln!(
-            out,
-            "{:<32}  {:>14}  {:>14}",
-            s.label,
+        table.row(vec![
+            s.label.clone(),
             format_metric(summary_val, &parsed.unit),
             format_metric(peak, &parsed.unit),
-        );
+        ]);
     }
+    let _ = writeln!(out, "{}", table.render());
     if let Some(cmp) = parsed.compare_series.as_deref().and_then(|s| s.first()) {
         let count = cmp.values.len();
         let sum: f64 = cmp.values.iter().copied().sum();
@@ -847,21 +875,21 @@ fn format_by_machine(resp: &Value, limit: usize) -> String {
         "Median: {}",
         format_metric(parsed.median, &parsed.unit)
     );
-    let _ = writeln!(
-        out,
-        "{:<28}  {:<12}  {:>14}  {:>14}",
-        "Hostname", "Environment", "Overall", "Dist/Median"
-    );
+    let mut table = Table::new(vec![
+        Column::left("Hostname").min_width(28),
+        Column::left("Environment").min_width(12),
+        Column::right("Overall").min_width(14),
+        Column::right("Dist/Median").min_width(14),
+    ]);
     for m in parsed.machines.into_iter().take(limit) {
-        let _ = writeln!(
-            out,
-            "{:<28}  {:<12}  {:>14}  {:>14}",
+        table.row(vec![
             m.hostname,
             m.environment,
             format_metric(m.overall, &parsed.unit),
             format_metric(m.distance_from_median, &parsed.unit),
-        );
+        ]);
     }
+    let _ = writeln!(out, "{}", table.render());
     out
 }
 
@@ -883,7 +911,7 @@ fn format_breakdown(resp: &Value, limit: usize) -> String {
     let mut out = String::new();
     let has_compare =
         parsed.base_total.is_some() || parsed.rows.iter().any(|row| row.base_total.is_some());
-    if has_compare {
+    let columns = if has_compare {
         if let Some(base_total) = parsed.base_total {
             let delta = parsed.total - base_total;
             let delta_pct = percent_change(parsed.total, base_total);
@@ -895,36 +923,21 @@ fn format_breakdown(resp: &Value, limit: usize) -> String {
                 format_change(delta, Some(delta_pct), &parsed.unit),
             );
         }
-        let _ = writeln!(
-            out,
-            "{:>7}  {:>14}  {:>14}  {:>22}  {dim}",
-            "Share%", "Value", "Before", "Change"
-        );
-        for row in parsed.rows.into_iter().take(limit) {
-            let pct = if row.share > 0.0 {
-                row.share * 100.0
-            } else if parsed.total > 0.0 {
-                row.total * 100.0 / parsed.total
-            } else {
-                0.0
-            };
-            let before = row.base_total.unwrap_or(0.0);
-            let delta = row.delta.unwrap_or(row.total - before);
-            let delta_pct = row
-                .delta_pct
-                .unwrap_or_else(|| percent_change(row.total, before));
-            let _ = writeln!(
-                out,
-                "{pct:>6.2}%  {:>14}  {:>14}  {:>22}  {}",
-                format_metric(row.total, &parsed.unit),
-                format_metric(before, &parsed.unit),
-                format_change(delta, Some(delta_pct), &parsed.unit),
-                row.value,
-            );
-        }
-        return out;
-    }
-    let _ = writeln!(out, "{:>7}  {:>14}  {dim}", "Share%", "Value");
+        vec![
+            Column::right("Share%").min_width(7),
+            Column::right("Value").min_width(14),
+            Column::right("Before").min_width(14),
+            Column::right("Change").min_width(22),
+            Column::left(dim),
+        ]
+    } else {
+        vec![
+            Column::right("Share%").min_width(7),
+            Column::right("Value").min_width(14),
+            Column::left(dim),
+        ]
+    };
+    let mut table = Table::new(columns);
     for row in parsed.rows.into_iter().take(limit) {
         let pct = if row.share > 0.0 {
             row.share * 100.0
@@ -933,13 +946,28 @@ fn format_breakdown(resp: &Value, limit: usize) -> String {
         } else {
             0.0
         };
-        let _ = writeln!(
-            out,
-            "{pct:>6.2}%  {:>14}  {}",
-            format_metric(row.total, &parsed.unit),
-            row.value,
-        );
+        if has_compare {
+            let before = row.base_total.unwrap_or(0.0);
+            let delta = row.delta.unwrap_or(row.total - before);
+            let delta_pct = row
+                .delta_pct
+                .unwrap_or_else(|| percent_change(row.total, before));
+            table.row(vec![
+                format!("{pct:.2}%"),
+                format_metric(row.total, &parsed.unit),
+                format_metric(before, &parsed.unit),
+                format_change(delta, Some(delta_pct), &parsed.unit),
+                row.value,
+            ]);
+        } else {
+            table.row(vec![
+                format!("{pct:.2}%"),
+                format_metric(row.total, &parsed.unit),
+                row.value,
+            ]);
+        }
     }
+    let _ = writeln!(out, "{}", table.render());
     out
 }
 
@@ -1023,19 +1051,6 @@ fn format_metric(val: f64, unit: &str) -> String {
         "cores" => format!("{val:.3} cores"),
         "" => format!("{val:.2}"),
         other => format!("{val:.2} {other}"),
-    }
-}
-
-fn format_ns(ns: f64) -> String {
-    let abs = ns.abs();
-    if abs >= 1e9 {
-        format!("{:.2}s", ns / 1e9)
-    } else if abs >= 1e6 {
-        format!("{:.1}ms", ns / 1e6)
-    } else if abs >= 1e3 {
-        format!("{:.1}us", ns / 1e3)
-    } else {
-        format!("{ns:.0}ns")
     }
 }
 

@@ -6,17 +6,18 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use gimli::{DwarfSections, RunTimeEndian, SectionId};
+use gimli::{RunTimeEndian, SectionId};
 use object::Object as _;
 
 use super::super::compressed::SectionReadMode;
 use super::{
-    DwarfError, LoadLimits, Reader, Sections, check_object, is_runtime_binary, parse_object,
-    parse_object_ref,
+    DwarfError, HashMap, LoadLimits, Reader, Sections, any_pc_in_range, check_object,
+    dwarf_sections_from_map, endian_of, is_runtime_binary, parse_object, parse_object_ref,
+    resolve_supplementary,
 };
 use microscope_core::ImageAddress;
 
-pub(super) type SectionMap<'data> = std::collections::HashMap<SectionId, Cow<'data, [u8]>>;
+pub(super) type SectionMap<'data> = HashMap<SectionId, Cow<'data, [u8]>>;
 
 /// Minimal sections needed to enumerate CU headers and filter address ranges.
 const FILTER_SECTIONS: &[SectionId] = &[
@@ -70,11 +71,7 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
 ) -> std::result::Result<HeaderProbe, DwarfError> {
     check_object(object)?;
     let is_runtime = is_runtime_binary(object, search.extensions());
-    let endian = if object.is_little_endian() {
-        RunTimeEndian::Little
-    } else {
-        RunTimeEndian::Big
-    };
+    let endian = endian_of(object);
     if is_runtime {
         return Ok(HeaderProbe {
             is_runtime: true,
@@ -91,14 +88,7 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
         found: separate,
         rejected,
     } = search.find(path, object);
-    let supplementary = separate.as_ref().map_or_else(
-        || search.supplementary(path, object),
-        |file| {
-            super::parse_object(file.data.as_slice()).map_or(super::Supplementary::None, |debug| {
-                search.supplementary(&file.path, &debug)
-            })
-        },
-    );
+    let supplementary = resolve_supplementary(path, object, separate.as_ref(), search);
     let has_debug_info = super::super::separate::has_dwarf(object);
     let has_debug_map = !has_debug_info
         && separate.is_none()
@@ -114,6 +104,25 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
         has_debug_info,
         has_debug_map,
     })
+}
+
+fn into_owned_map(map: SectionMap<'_>) -> SectionMap<'static> {
+    map.into_iter()
+        .map(|(id, cow)| (id, Cow::Owned(cow.into_owned())))
+        .collect()
+}
+
+fn load_gdb_index_ref<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    limits: LoadLimits,
+) -> std::result::Result<Option<Cow<'data, [u8]>>, DwarfError> {
+    let Some(section) = object.section_by_name(".gdb_index") else {
+        return Ok(None);
+    };
+    Ok(Some(super::super::compressed::read_one(
+        Some(section),
+        limits.most_decompressed,
+    )?))
 }
 
 impl<'a> ElfSource<'a> {
@@ -144,25 +153,11 @@ impl<'a> ElfSource<'a> {
         limits: LoadLimits,
     ) -> std::result::Result<Option<Cow<'a, [u8]>>, DwarfError> {
         match self {
-            Self::Bytes(data) => {
-                let object = parse_object(data)?;
-                let Some(section) = object.section_by_name(".gdb_index") else {
-                    return Ok(None);
-                };
-                Ok(Some(super::super::compressed::read_one(
-                    Some(section),
-                    limits.most_decompressed,
-                )?))
-            }
+            Self::Bytes(data) => load_gdb_index_ref(&parse_object(data)?, limits),
             Self::File(file, len) => {
                 let cache = super::super::elf_file::read_cache(file, len);
                 let object = parse_object_ref(&cache, len)?;
-                let Some(section) = object.section_by_name(".gdb_index") else {
-                    return Ok(None);
-                };
-                let bytes =
-                    super::super::compressed::read_one(Some(section), limits.most_decompressed)?;
-                Ok(Some(Cow::Owned(bytes.into_owned())))
+                Ok(load_gdb_index_ref(&object, limits)?.map(|cow| Cow::Owned(cow.into_owned())))
             }
         }
     }
@@ -182,11 +177,7 @@ impl<'a> ElfSource<'a> {
                 let cache = super::super::elf_file::read_cache(file, len);
                 let object = parse_object_ref(&cache, len)?;
                 let (map, aranges) = load_filter_sections_ref(&object, info_prefix, limits)?;
-                let owned_map = map
-                    .into_iter()
-                    .map(|(id, cow)| (id, Cow::Owned(cow.into_owned())))
-                    .collect();
-                Ok((owned_map, Cow::Owned(aranges.into_owned())))
+                Ok((into_owned_map(map), Cow::Owned(aranges.into_owned())))
             }
         }
     }
@@ -208,10 +199,7 @@ impl<'a> ElfSource<'a> {
                 let cache = super::super::elf_file::read_cache(file, len);
                 let object = parse_object_ref(&cache, len)?;
                 let map = load_detail_sections_ref(&object, max_stmt_list, little_endian, limits)?;
-                Ok(map
-                    .into_iter()
-                    .map(|(id, cow)| (id, Cow::Owned(cow.into_owned())))
-                    .collect())
+                Ok(into_owned_map(map))
             }
         }
     }
@@ -289,17 +277,8 @@ pub(super) fn load_symbolize_sections<'data, R: object::ReadRef<'data>>(
         .map(|id| object.section_by_name(id.name()))
         .collect();
     let data = super::super::compressed::read(found, limits.most_decompressed)?;
-    let mut loaded: SectionMap<'data> = SYMBOLIZE_SECTIONS.iter().copied().zip(data).collect();
-    DwarfSections::load(|id| Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[]))))
-}
-
-#[inline]
-fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
-    if start >= end {
-        return false;
-    }
-    let idx = pcs.partition_point(|pc| pc.get() < start);
-    pcs.get(idx).is_some_and(|pc| pc.get() < end)
+    let loaded: SectionMap<'data> = SYMBOLIZE_SECTIONS.iter().copied().zip(data).collect();
+    dwarf_sections_from_map(loaded)
 }
 
 /// Result of consulting `.gdb_index` against sorted `pcs`.

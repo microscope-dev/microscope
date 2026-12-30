@@ -1,4 +1,42 @@
-use microscope::profiler::{GapReason, Profile, SampledStack};
+use std::collections::BTreeMap;
+
+use microscope::profiler::{GapReason, Granularity, Look, Profile, Query, SampledStack, Source};
+
+pub fn paths_with(
+    profile: &Profile,
+    query: &Query,
+    mut map_name: impl FnMut(String) -> String,
+) -> BTreeMap<Vec<String>, u64> {
+    let keys = profile.keys(Granularity::Line);
+    let tree = keys.aggregate(query);
+
+    (0..tree.len())
+        .filter(|node| tree.own[*node] > 0)
+        .map(|node| {
+            let mut path = Vec::new();
+            let mut at = u32::try_from(node).expect("a node");
+            while let Some(&key) = tree.key.get(at as usize) {
+                path.push(map_name(keys.name(key)));
+                at = tree.parent[at as usize];
+            }
+
+            path.reverse();
+            (path, tree.own[node])
+        })
+        .collect()
+}
+
+pub fn paths(profile: &Profile, source: Source, look: Look) -> BTreeMap<Vec<String>, u64> {
+    paths_with(
+        profile,
+        &Query {
+            source,
+            look,
+            ..Query::default()
+        },
+        |name| name,
+    )
+}
 
 pub fn accounted(profile: &Profile, calls: u64) -> Vec<SampledStack> {
     let stacks = profile.stacks();

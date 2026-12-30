@@ -8,10 +8,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSymbol, SymbolKind};
 
 use super::symbols::ExtractorSymbols;
+use super::x86_eval::{self, RegFile, is_prologue, is_self_test};
 use crate::layout::{Constant, Field, NODEDBG, NodeTasks, UvPool, V8Layout};
 use microscope_core::ImageAddress;
 
@@ -95,16 +96,7 @@ fn code(syms: &ExtractorSymbols<'_, '_>, name: &str) -> Result<Vec<Instruction>,
     let bytes = syms
         .function_bytes(address, size, cap)
         .ok_or_else(|| -> Arc<str> { format!("{name} has no code in the module").into() })?;
-    let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
-    let mut found = Vec::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        if instruction.is_invalid() {
-            break;
-        }
-        found.push(instruction);
-    }
-    Ok(found)
+    Ok(x86_eval::decode_until_invalid(bytes, address))
 }
 
 fn unexpected(what: &str) -> Arc<str> {
@@ -112,31 +104,7 @@ fn unexpected(what: &str) -> Arc<str> {
 }
 
 fn load(instruction: &Instruction) -> Option<(Register, Register, u64)> {
-    (instruction.mnemonic() == Mnemonic::Mov
-        && instruction.op_count() == 2
-        && instruction.op0_kind() == OpKind::Register
-        && instruction.op0_register().is_gpr64()
-        && instruction.op1_kind() == OpKind::Memory
-        && instruction.memory_index() == Register::None
-        && instruction.segment_prefix() == Register::None
-        && instruction.memory_base() != Register::RIP)
-        .then(|| {
-            (
-                instruction.op0_register(),
-                instruction.memory_base(),
-                instruction.memory_displacement64(),
-            )
-        })
-}
-
-fn is_prologue(instruction: &Instruction) -> bool {
-    instruction.mnemonic() == Mnemonic::Endbr64
-        || microscope_debuginfo::debug_info::x86_64::is_push_register(instruction, Register::RBP)
-        || microscope_debuginfo::debug_info::x86_64::is_register_move(
-            instruction,
-            Register::RBP,
-            Register::RSP,
-        )
+    x86_eval::gpr64_load(instruction).filter(|&(_, base, _)| base != Register::RIP)
 }
 
 fn current_context(code: &[Instruction], what: &str) -> Result<u64, Arc<str>> {
@@ -145,20 +113,12 @@ fn current_context(code: &[Instruction], what: &str) -> Result<u64, Arc<str>> {
         return Err(unexpected(what));
     };
     match load(first) {
-        Some((to, Register::RDI, offset))
-            if second.mnemonic() == Mnemonic::Test
-                && second.op0_kind() == OpKind::Register
-                && second.op1_kind() == OpKind::Register
-                && second.op0_register() == to
-                && second.op1_register() == to =>
-        {
-            Ok(offset)
-        }
+        Some((to, Register::RDI, offset)) if is_self_test(second, to) => Ok(offset),
         _ => Err(unexpected(what)),
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Held {
     EmbedderData,
 
@@ -181,18 +141,7 @@ struct Setup {
 /// `kNodeContextTagPtr`, loads `Environment` from another slot, and loads
 /// `PrincipalRealm` into `RDI` from `Environment`.
 fn setup_timers(code: &[Instruction], embedder_data: u64, what: &str) -> Result<Setup, Arc<str>> {
-    const CALLER_SAVED: [Register; 9] = [
-        Register::RAX,
-        Register::RCX,
-        Register::RDX,
-        Register::RSI,
-        Register::RDI,
-        Register::R8,
-        Register::R9,
-        Register::R10,
-        Register::R11,
-    ];
-    let mut held: BTreeMap<Register, Held> = BTreeMap::new();
+    let mut held: RegFile<Held> = RegFile::new();
     let mut tags = Vec::new();
     let mut realms: Vec<(u64, u64)> = Vec::new();
 
@@ -203,22 +152,22 @@ fn setup_timers(code: &[Instruction], embedder_data: u64, what: &str) -> Result<
             for operand in 0..2 {
                 match instruction.op_kind(operand) {
                     OpKind::Register => {
-                        compared.push(held.get(&instruction.op_register(operand).full_register()));
+                        compared.push(held.get(instruction.op_register(operand)));
                     }
                     OpKind::Memory if instruction.memory_index() == Register::None => {
                         let base = instruction.memory_base();
                         if base == Register::RIP {
-                            compared.push(Some(&Held::Static));
-                        } else if held.get(&base) == Some(&Held::EmbedderData) {
+                            compared.push(Some(Held::Static));
+                        } else if held.get(base) == Some(Held::EmbedderData) {
                             tags.push(instruction.memory_displacement64());
                         } else if instruction.memory_displacement64() == 0 {
-                            compared.push(held.get(&base));
+                            compared.push(held.get(base));
                         }
                     }
                     _ => {}
                 }
             }
-            if compared.contains(&Some(&Held::Static)) {
+            if compared.contains(&Some(Held::Static)) {
                 for slot in compared.iter().filter_map(|held| match held {
                     Some(Held::Slot(slot)) => Some(*slot),
                     _ => None,
@@ -229,25 +178,23 @@ fn setup_timers(code: &[Instruction], embedder_data: u64, what: &str) -> Result<
             continue;
         }
         if matches!(mnemonic, Mnemonic::Call) {
-            for register in CALLER_SAVED {
-                held.remove(&register);
-            }
+            held.clobber_caller_saved();
             continue;
         }
         if let Some((to, base, offset)) = load(instruction) {
-            let value = match held.get(&base) {
+            let value = match held.get(base) {
                 _ if offset == embedder_data => Some(Held::EmbedderData),
                 Some(Held::EmbedderData) => Some(Held::Slot(offset)),
                 Some(Held::Slot(slot)) if to == Register::RDI => {
-                    realms.push((*slot, offset));
+                    realms.push((slot, offset));
                     None
                 }
                 _ => None,
             };
             match value {
-                Some(value) => held.insert(to, value),
-                None => held.remove(&to),
-            };
+                Some(value) => held.set(to, value),
+                None => held.clear(to),
+            }
             continue;
         }
         if matches!(mnemonic, Mnemonic::Mov | Mnemonic::Lea)
@@ -255,7 +202,7 @@ fn setup_timers(code: &[Instruction], embedder_data: u64, what: &str) -> Result<
             && instruction.op1_kind() == OpKind::Memory
             && instruction.memory_base() == Register::RIP
         {
-            held.insert(instruction.op0_register().full_register(), Held::Static);
+            held.set(instruction.op0_register(), Held::Static);
             continue;
         }
         if instruction.op_count() > 0
@@ -263,7 +210,7 @@ fn setup_timers(code: &[Instruction], embedder_data: u64, what: &str) -> Result<
             && mnemonic != Mnemonic::Test
             && mnemonic != Mnemonic::Push
         {
-            held.remove(&instruction.op0_register().full_register());
+            held.clear(instruction.op0_register());
         }
     }
 
@@ -374,31 +321,31 @@ fn provider(code: &[Instruction], what: &str) -> Result<(u64, u64), Arc<str>> {
 }
 
 fn async_id(code: &[Instruction], what: &str) -> Result<(u64, u64), Arc<str>> {
-    let mut wrappers: BTreeMap<Register, u64> = BTreeMap::new();
+    let mut wrappers: RegFile<u64> = RegFile::new();
     let mut found = Vec::new();
     for instruction in code {
         if instruction.mnemonic() == Mnemonic::Movsd
             && instruction.op0_kind() == OpKind::Register
             && instruction.op1_kind() == OpKind::Memory
             && instruction.memory_index() == Register::None
-            && let Some(field) = wrappers.get(&instruction.memory_base())
+            && let Some(field) = wrappers.get(instruction.memory_base())
         {
-            found.push((*field, instruction.memory_displacement64()));
+            found.push((field, instruction.memory_displacement64()));
             continue;
         }
         if let Some((to, _, offset)) = load(instruction) {
-            wrappers.insert(to, offset);
+            wrappers.set(to, offset);
             continue;
         }
         if instruction.mnemonic() == Mnemonic::Call {
-            wrappers.clear();
+            wrappers.clear_all();
             continue;
         }
         if instruction.op_count() > 0
             && instruction.op0_kind() == OpKind::Register
             && !matches!(instruction.mnemonic(), Mnemonic::Test | Mnemonic::Cmp)
         {
-            wrappers.remove(&instruction.op0_register().full_register());
+            wrappers.clear(instruction.op0_register());
         }
     }
     found.sort_unstable();
@@ -449,7 +396,8 @@ mod tests {
 
     fn decode(parts: &[&[u8]]) -> Vec<Instruction> {
         let bytes = parts.concat();
-        let mut decoder = Decoder::with_ip(64, &bytes, 0x1000, DecoderOptions::NONE);
+        let mut decoder =
+            iced_x86::Decoder::with_ip(64, &bytes, 0x1000, iced_x86::DecoderOptions::NONE);
         std::iter::from_fn(|| decoder.can_decode().then(|| decoder.decode())).collect()
     }
 

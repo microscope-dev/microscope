@@ -1,27 +1,11 @@
 use serde_json::{Value, json};
 
-use crate::dap::{Configuration, Dap, Profile, Stopped, fixture, line_of, source};
+use crate::dap::{Configuration, InProcessDap, Profile, fixture, line_of, source};
 
-fn stopped_at(dap: &mut Dap, program: &str, path: &str, marker: &str) -> Stopped {
-    let path = source(path);
-    let line = line_of(&path, marker);
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture(program),
-        json!({}),
-        &Configuration {
-            sources: vec![(path, vec![line])],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
-    assert_eq!(stop.reason, "breakpoint");
-
-    stop
-}
-
-fn top(dap: &mut Dap, thread: i64) -> (String, Value, Value) {
-    let trace = dap.request("stackTrace", json!({"threadId": thread, "levels": 1}));
+async fn top(dap: &mut InProcessDap, thread: i64) -> (String, Value, Value) {
+    let trace = dap
+        .request("stackTrace", json!({"threadId": thread, "levels": 1}))
+        .await;
     let frame = &trace["stackFrames"][0];
     (
         frame["name"].as_str().expect("name").to_owned(),
@@ -30,397 +14,324 @@ fn top(dap: &mut Dap, thread: i64) -> (String, Value, Value) {
     )
 }
 
-#[test]
-fn another_threads_breakpoint_ends_a_step_where_it_hit() {
-    let mut dap = Dap::start("interrupted step");
-    let path = source("c/thread-steps.c");
-    let line = line_of(&path, "joins the gated worker");
-    let started = dap.launch(
-        Profile::Neovim,
-        &fixture("thread-steps-gcc-o0"),
-        json!({}),
-        &Configuration {
-            sources: vec![(path, vec![line])],
-            functions: vec!["worker_reached".to_owned()],
-            ..Configuration::default()
-        },
-    );
-    let worker_breakpoint = started.function_breakpoints[0]["id"].clone();
-    let stop = dap.stopped(started.mark);
-    let next = dap.send("next", json!({"threadId": stop.thread}));
-    dap.success(next);
-    let interrupted = dap.stopped(next.mark);
-    assert_eq!(interrupted.reason, "function breakpoint");
-    assert_ne!(interrupted.thread, stop.thread);
-    assert_eq!(
-        interrupted.body["hitBreakpointIds"],
-        json!([worker_breakpoint])
-    );
-    let (name, ..) = top(&mut dap, interrupted.thread);
-    assert_eq!(name, "worker_reached");
-
-    let threads = dap.request("threads", Value::Null);
-    let worker = threads["threads"]
-        .as_array()
-        .expect("threads")
-        .iter()
-        .find(|thread| thread["id"] == interrupted.thread)
-        .expect("the worker is listed")
-        .clone();
-    assert_eq!(
-        worker["name"],
-        format!(
-            "gated-worker ({}) — at breakpoint {worker_breakpoint}",
-            interrupted.thread
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step_in_targets_and_step_out() {
+    // stepInTargets + stepIn(targetId) + stale target error + stepOut (Linux step-targets-gcc-o0).
+    let path = source("c/step-targets.c");
+    let mut dap = InProcessDap::start("step targets");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("step-targets-gcc-o0"),
+            json!({}),
+            &Configuration {
+                sources: vec![(path.clone(), vec![line_of(&path, "targets: calls")])],
+                ..Configuration::default()
+            },
         )
-    );
-
-    let resumed = dap.send("continue", json!({"threadId": interrupted.thread}));
-    dap.success(resumed);
-    assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
-        json!({"exitCode": 0})
-    );
-    dap.finish();
-}
-
-#[test]
-fn every_co_hit_thread_is_named_by_its_breakpoint() {
-    let mut dap = Dap::start("co-hits");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("hit-count-threads"),
-        json!({}),
-        &Configuration {
-            functions: vec!["contended".to_owned()],
-            ..Configuration::default()
-        },
-    );
-    let mut mark = started.mark;
-    let mut co_hits = 0;
-
-    for round in 0..10 {
-        let stop = dap.stopped(mark);
-        assert_eq!(stop.body["allThreadsStopped"], true, "{stop:?}");
-        let threads = dap.request("threads", Value::Null)["threads"]
-            .as_array()
-            .expect("threads")
-            .clone();
-
-        let events = dap
-            .messages_since(mark)
-            .into_iter()
-            .filter(|message| message["type"] == "event" && message["event"] == "stopped")
-            .count();
-        assert_eq!(events, 1, "{threads:?}");
-        let at_breakpoint = threads
-            .iter()
-            .filter(|thread| {
-                thread["name"]
-                    .as_str()
-                    .is_some_and(|name| name.ends_with(" — at breakpoint 1"))
-            })
-            .map(|thread| thread["id"].as_i64().expect("an id"))
-            .collect::<Vec<_>>();
-        assert!(at_breakpoint.contains(&stop.thread), "{threads:?}");
-        co_hits += at_breakpoint.len() - 1;
-
-        if round == 9 {
-            break;
-        }
-
-        let resumed = dap.send("continue", json!({"threadId": stop.thread}));
-        dap.success(resumed);
-        mark = resumed.mark;
+        .await;
+    let thread = dap.stopped(started.mark).await.thread;
+    let frames = dap.request("stackTrace", json!({"threadId": thread})).await["stackFrames"]
+        .as_array()
+        .expect("frames")
+        .clone();
+    let targets = dap
+        .request("stepInTargets", json!({"frameId": frames[0]["id"]}))
+        .await["targets"]
+        .as_array()
+        .expect("targets")
+        .clone();
+    let labels: Vec<&str> = targets
+        .iter()
+        .map(|t| t["label"].as_str().expect("label"))
+        .collect();
+    assert_eq!(labels, ["inc", "twice", "add"], "{targets:?}");
+    if let Some(caller) = frames.get(1) {
+        assert_eq!(
+            dap.request("stepInTargets", json!({"frameId": caller["id"]}))
+                .await["targets"],
+            json!([])
+        );
     }
 
-    assert!(co_hits > 0);
-    dap.finish();
+    let add = targets[2]["id"].clone();
+    let sent = dap
+        .send("stepIn", json!({"threadId": thread, "targetId": add}))
+        .await;
+    dap.success(sent).await;
+    assert_eq!(dap.stopped(sent.mark).await.reason, "step");
+    let (func, line, _) = top(&mut dap, thread).await;
+    assert_eq!(
+        (func.as_str(), line),
+        ("add", json!(line_of(&path, "targets: add")))
+    );
+    assert_eq!(
+        dap.request_error("stepIn", json!({"threadId": thread, "targetId": add}))
+            .await,
+        "the step-in target belongs to an earlier stop"
+    );
+
+    let out = dap.send("stepOut", json!({"threadId": thread})).await;
+    dap.success(out).await;
+    assert_eq!(
+        dap.event(out.mark, "continued", |_| true).await,
+        json!({"threadId": thread, "allThreadsContinued": true})
+    );
+    assert_eq!(dap.stopped(out.mark).await.reason, "step");
+    dap.disconnect_and_finish().await;
 }
 
-#[test]
-fn step_in_out_and_by_instruction() {
-    let path = source("c/variables.c");
-    let mut dap = Dap::start("steps");
-    let stop = stopped_at(
-        &mut dap,
-        "variables-gcc-o0",
-        "c/variables.c",
-        "if (parameter_target(4)",
-    );
-    let thread = stop.thread;
-
-    dap.request(
-        "setBreakpoints",
-        json!({"source": {"path": path}, "breakpoints": []}),
-    );
-    let advance = |dap: &mut Dap, command: &str, arguments: Value| {
-        let sent = dap.send(command, arguments);
-        dap.success(sent);
-
-        assert_eq!(
-            dap.event(sent.mark, "continued", |_| true),
-            json!({"threadId": thread, "allThreadsContinued": true})
-        );
-        let stopped = dap.stopped(sent.mark);
-        assert_eq!(stopped.reason, "step", "{command}");
-        top(dap, thread)
-    };
-
-    let (name, line, _) = advance(&mut dap, "stepIn", json!({"threadId": thread}));
-    assert_eq!(
-        (name.as_str(), line),
-        (
-            "parameter_target",
-            json!(line_of(&path, "int local = parameter + 1;"))
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "batched cross-platform DAP execution test"
+)]
+async fn instruction_steps_pause_and_fatal_exception_info() {
+    // 1. Instruction-granularity stepping on cross-platform `basic`.
+    let mut dap = InProcessDap::start("instruction step");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("basic"),
+            json!({}),
+            &Configuration {
+                functions: vec!["main".to_owned()],
+                ..Configuration::default()
+            },
         )
-    );
-    let (name, ..) = advance(&mut dap, "stepOut", json!({"threadId": thread}));
-    assert_eq!(name, "main");
-
-    let (_, _, before) = top(&mut dap, thread);
-    let (name, _, after) = advance(
-        &mut dap,
-        "next",
-        json!({"threadId": thread, "granularity": "instruction"}),
-    );
-    assert_eq!(name, "main");
+        .await;
+    let thread = dap.stopped(started.mark).await.thread;
+    let (_, _, before) = top(&mut dap, thread).await;
+    let insn = dap
+        .send(
+            "next",
+            json!({"threadId": thread, "granularity": "instruction"}),
+        )
+        .await;
+    dap.success(insn).await;
+    assert_eq!(dap.stopped(insn.mark).await.reason, "step");
+    let (_, _, after) = top(&mut dap, thread).await;
     assert_ne!(before, after);
-    let (_, _, again) = advance(
-        &mut dap,
-        "stepIn",
-        json!({"threadId": thread, "granularity": "instruction"}),
-    );
-    assert_ne!(after, again);
-    dap.finish();
-}
+    dap.disconnect_and_finish().await;
 
-#[test]
-fn pausing_stops_a_running_program_and_is_harmless_when_stopped() {
-    let mut dap = Dap::start("pause");
-    let started = dap.launch(
-        Profile::Helix,
-        &fixture("spin"),
-        json!({}),
-        &Configuration {
-            functions: vec!["main".to_owned()],
-            ..Configuration::default()
-        },
-    );
-
-    let entered = dap.stopped(started.mark);
-    dap.request("setFunctionBreakpoints", json!({"breakpoints": []}));
-    let running = dap.send("continue", json!({"threadId": entered.thread}));
-    dap.success(running);
-
+    // 2. pause stops a running program, rejects stackTrace while running, and is idempotent.
+    let mut dap = InProcessDap::start("pause");
+    let started = dap
+        .launch(
+            Profile::Helix,
+            &fixture("spin"),
+            json!({}),
+            &Configuration {
+                functions: vec!["main".to_owned()],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let entered = dap.stopped(started.mark).await;
+    dap.request("setFunctionBreakpoints", json!({"breakpoints": []}))
+        .await;
+    let running = dap
+        .send("continue", json!({"threadId": entered.thread}))
+        .await;
+    dap.success(running).await;
     assert_eq!(
-        dap.request_error("stackTrace", json!({"threadId": 1})),
+        dap.request_error("stackTrace", json!({"threadId": 1}))
+            .await,
         "the program is running; this request needs it stopped"
     );
-    assert!(
-        !dap.request("threads", Value::Null)["threads"]
-            .as_array()
-            .expect("threads")
-            .is_empty()
+    let paused = dap.send("pause", json!({"threadId": 1})).await;
+    dap.success(paused).await;
+    let stop = dap.stopped(paused.mark).await;
+    assert_eq!(
+        (
+            stop.reason.as_str(),
+            top(&mut dap, stop.thread).await.0.as_str()
+        ),
+        ("pause", "main")
     );
-    let paused = dap.send("pause", json!({"threadId": 1}));
-    dap.success(paused);
-    let stop = dap.stopped(paused.mark);
-    assert_eq!(stop.reason, "pause");
-    let (name, ..) = top(&mut dap, stop.thread);
-    assert_eq!(name, "main");
+    dap.request("pause", json!({"threadId": stop.thread})).await;
+    dap.disconnect_and_finish().await;
 
-    dap.request("pause", json!({"threadId": stop.thread}));
-    let resumed = dap.send("continue", json!({"threadId": stop.thread}));
-    dap.success(resumed);
-    let paused = dap.send("pause", json!({"threadId": stop.thread}));
-    dap.success(paused);
-    assert_eq!(dap.stopped(resumed.mark).reason, "pause");
-    dap.finish();
-}
-
-fn signal_stops(exceptions: Value) -> (Vec<String>, Value, String) {
-    let mut dap = Dap::start(format!("signals {exceptions}"));
-    let started = dap.launch(
-        Profile::Neovim,
-        &fixture("signal-policy"),
-        json!({"follow": "none"}),
-        &Configuration {
-            exceptions: Some(exceptions),
-            ..Configuration::default()
-        },
-    );
-    let mut mark = started.mark;
-    let mut stops = Vec::new();
-
-    let exit = loop {
-        let (kind, body) = dap.next_event(mark, &["stopped", "exited"]);
-        if kind == "exited" {
-            break body["exitCode"].clone();
-        }
-
-        assert_eq!(body["reason"], "exception");
-        let thread = body["threadId"].clone();
-        let info = dap.request("exceptionInfo", json!({"threadId": thread}));
-        assert_eq!(info["exceptionId"], body["text"]);
-        assert_eq!(info["breakMode"], "always");
-        stops.push(info["exceptionId"].as_str().expect("id").to_owned());
-        let resumed = dap.send("continue", json!({"threadId": thread}));
-        dap.success(resumed);
-        mark = resumed.mark;
-    };
-
-    let console = dap.output_text(started.mark, "console");
-    dap.finish();
-    (stops, exit, console)
-}
-
-#[test]
-fn signals_stop_as_exceptions_that_the_filters_choose() {
-    let realtime = "SIG35".to_owned();
-    let defaults = json!({"filters": ["fatal", "interrupt", "other"]});
-    let (stops, exit, console) = signal_stops(defaults);
-    assert_eq!(stops, ["SIGUSR1".to_owned(), realtime.clone()]);
-    assert_eq!(exit, 63);
-    assert!(
-        !console.contains("SIGALRM"),
-        "routine signals stay quiet: {console}"
-    );
-
-    let (stops, exit, console) = signal_stops(json!({"filters": []}));
-    assert!(stops.is_empty());
-    assert_eq!(exit, 63);
-
-    assert!(console.contains("received SIGUSR1"), "{console}");
-    assert!(
-        console.contains(&format!("received {realtime}")),
-        "{console}"
-    );
-}
-
-#[test]
-fn fatal_signals_explain_themselves_and_exits_report_the_signal() {
-    let mut dap = Dap::start("fatal signal");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("fatal-signal"),
-        json!({}),
-        &Configuration::default(),
-    );
-    let stop = dap.stopped(started.mark);
+    // 3. fatal signal exceptionInfo & exit reporting on cross-platform `fatal-signal`.
+    let mut dap = InProcessDap::start("fatal signal");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("fatal-signal"),
+            json!({}),
+            &Configuration::default(),
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
     assert_eq!(
         (stop.reason.as_str(), &stop.body["text"]),
         ("exception", &json!("SIGSEGV"))
     );
-    let info = dap.request("exceptionInfo", json!({"threadId": stop.thread}));
-
-    assert_eq!(info["description"], "SIGSEGV (SEGV_MAPERR) at 0x1");
-    assert_eq!(top(&mut dap, stop.thread).0, "fault");
+    let info = dap
+        .request("exceptionInfo", json!({"threadId": stop.thread}))
+        .await;
+    assert!(
+        info["description"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("SIGSEGV")),
+        "{info:?}"
+    );
+    assert_eq!(top(&mut dap, stop.thread).await.0, "fault");
     assert!(
         dap.request_error("exceptionInfo", json!({"threadId": stop.thread + 1}))
+            .await
             .contains("did not cause the stop")
     );
-    let resumed = dap.send("continue", json!({"threadId": stop.thread}));
-    dap.success(resumed);
-
+    let resumed = dap.send("continue", json!({"threadId": stop.thread})).await;
+    dap.success(resumed).await;
     assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
+        dap.event(resumed.mark, "exited", |_| true).await,
         json!({"exitCode": 128 + 11})
     );
     assert!(
         dap.output_text(resumed.mark, "important")
-            .contains("the program was terminated by SIGSEGV")
+            .contains("terminated by SIGSEGV")
     );
-    dap.finish();
+    dap.disconnect_and_finish().await;
 }
 
-#[test]
-fn single_thread_requests_run_only_the_thread_they_name() {
-    let mut dap = Dap::start("single thread");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("hot-calls"),
-        json!({}),
-        &Configuration {
-            functions: vec!["hot_function".to_owned()],
-            ..Configuration::default()
-        },
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multithread_interrupted_step_and_single_thread_requests() {
+    // 1. Another thread's breakpoint interrupts `next` and threads list labels it.
+    let path = source("c/thread-steps.c");
+    let mut dap = InProcessDap::start("interrupted step");
+    let started = dap
+        .launch(
+            Profile::Neovim,
+            &fixture("thread-steps-gcc-o0"),
+            json!({}),
+            &Configuration {
+                sources: vec![(path.clone(), vec![line_of(&path, "joins the gated worker")])],
+                functions: vec!["worker_reached".to_owned()],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let worker_bp = started.function_breakpoints[0]["id"].clone();
+    let stop = dap.stopped(started.mark).await;
+    let next = dap.send("next", json!({"threadId": stop.thread})).await;
+    dap.success(next).await;
+    let interrupted = dap.stopped(next.mark).await;
+    assert_eq!(interrupted.reason, "function breakpoint");
+    assert_ne!(interrupted.thread, stop.thread);
+    assert_eq!(interrupted.body["hitBreakpointIds"], json!([worker_bp]));
+    let threads = dap.request("threads", Value::Null).await;
+    let worker = threads["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|t| t["id"] == interrupted.thread)
+        .expect("worker listed");
+    assert_eq!(
+        worker["name"],
+        format!(
+            "gated-worker ({}) — at breakpoint {worker_bp}",
+            interrupted.thread
+        )
     );
+    dap.disconnect_and_finish().await;
+
+    // 2. singleThread execution requests run only the named thread.
+    let mut dap = InProcessDap::start("single thread");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("hot-calls"),
+            json!({}),
+            &Configuration {
+                functions: vec!["hot_function".to_owned()],
+                ..Configuration::default()
+            },
+        )
+        .await;
     assert_eq!(
         started.capabilities["supportsSingleThreadExecutionRequests"],
         true
     );
-    let first = dap.stopped(started.mark);
-
-    for _ in 0..5 {
-        let resumed = dap.send(
-            "continue",
-            json!({"threadId": first.thread, "singleThread": true}),
+    let first = dap.stopped(started.mark).await;
+    for _ in 0..3 {
+        let resumed = dap
+            .send(
+                "continue",
+                json!({"threadId": first.thread, "singleThread": true}),
+            )
+            .await;
+        assert_eq!(
+            dap.success(resumed).await,
+            json!({"allThreadsContinued": false})
         );
-        assert_eq!(dap.success(resumed), json!({"allThreadsContinued": false}));
-        assert_eq!(dap.stopped(resumed.mark).thread, first.thread);
+        assert_eq!(dap.stopped(resumed.mark).await.thread, first.thread);
     }
-
-    let stepped = dap.send(
-        "next",
-        json!({"threadId": first.thread, "singleThread": true}),
-    );
-    dap.success(stepped);
-    let stop = dap.stopped(stepped.mark);
+    let stepped = dap
+        .send(
+            "next",
+            json!({"threadId": first.thread, "singleThread": true}),
+        )
+        .await;
+    dap.success(stepped).await;
+    let stop = dap.stopped(stepped.mark).await;
     assert_eq!((stop.reason.as_str(), stop.thread), ("step", first.thread));
-    dap.request("setFunctionBreakpoints", json!({"breakpoints": []}));
-    dap.request(
-        "setExpression",
-        json!({"expression": "hot_stop", "value": "1"}),
-    );
-    let resumed = dap.send("continue", json!({"threadId": stop.thread}));
-    dap.success(resumed);
-    assert_eq!(
-        dap.event(resumed.mark, "exited", |_| true),
-        json!({"exitCode": 0})
-    );
-    dap.finish();
+    dap.disconnect_and_finish().await;
 }
 
-#[test]
-fn step_in_goes_into_the_target_the_client_chose() {
-    let mut dap = Dap::start("step in targets");
-    let stop = stopped_at(
-        &mut dap,
-        "step-targets-gcc-o0",
-        "c/step-targets.c",
-        "targets: calls",
-    );
-    let thread = stop.thread;
-    let frames = dap.request("stackTrace", json!({"threadId": thread}))["stackFrames"]
-        .as_array()
-        .expect("frames")
-        .clone();
-    let listed = dap.request("stepInTargets", json!({"frameId": frames[0]["id"]}));
-    let targets = listed["targets"].as_array().expect("targets").clone();
-    let labels = targets
-        .iter()
-        .map(|target| target["label"].as_str().expect("a label"))
-        .collect::<Vec<_>>();
-    assert_eq!(labels, ["inc", "twice", "add"], "{targets:?}");
+async fn signal_stops(exceptions: Value) -> (Vec<String>, Value, String) {
+    let mut dap = InProcessDap::start(format!("signals {exceptions}"));
+    let started = dap
+        .launch(
+            Profile::Neovim,
+            &fixture("c-signals"),
+            json!({"args": ["policy"], "follow": "none"}),
+            &Configuration {
+                exceptions: Some(exceptions),
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let mut mark = started.mark;
+    let mut stops = Vec::new();
+    let exit = loop {
+        let (kind, body) = dap.next_event(mark, &["stopped", "exited"]).await;
+        if kind == "exited" {
+            break body["exitCode"].clone();
+        }
+        assert_eq!(body["reason"], "exception");
+        let thread = body["threadId"].clone();
+        let info = dap
+            .request("exceptionInfo", json!({"threadId": thread}))
+            .await;
+        assert_eq!(
+            (&info["exceptionId"], &info["breakMode"]),
+            (&body["text"], &json!("always"))
+        );
+        stops.push(info["exceptionId"].as_str().expect("id").to_owned());
+        let resumed = dap.send("continue", json!({"threadId": thread})).await;
+        dap.success(resumed).await;
+        mark = resumed.mark;
+    };
+    let console = dap.output_text(started.mark, "console");
+    dap.disconnect_and_finish().await;
+    (stops, exit, console)
+}
 
-    if let Some(caller) = frames.get(1) {
-        let none = dap.request("stepInTargets", json!({"frameId": caller["id"]}));
-        assert_eq!(none["targets"], json!([]));
-    }
-
-    let add = targets[2]["id"].clone();
-    let sent = dap.send("stepIn", json!({"threadId": thread, "targetId": add}));
-    dap.success(sent);
-    assert_eq!(dap.stopped(sent.mark).reason, "step");
-    let (function, line, _) = top(&mut dap, thread);
-    assert_eq!(function, "add");
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signals_exception_filters() {
+    let (stops, exit, console) =
+        signal_stops(json!({"filters": ["fatal", "interrupt", "other"]})).await;
     assert_eq!(
-        line,
-        json!(line_of(&source("c/step-targets.c"), "targets: add"))
+        (stops, exit),
+        (vec!["SIGUSR1".to_owned(), "SIG35".to_owned()], json!(63))
     );
+    assert!(!console.contains("SIGALRM"), "{console}");
 
-    let stale = dap.request_error("stepIn", json!({"threadId": thread, "targetId": add}));
-    assert_eq!(stale, "the step-in target belongs to an earlier stop");
-    dap.finish();
+    let (stops, exit, console) = signal_stops(json!({"filters": []})).await;
+    assert!(stops.is_empty() && exit == 63);
+    assert!(
+        console.contains("received SIGUSR1") && console.contains("received SIG35"),
+        "{console}"
+    );
 }

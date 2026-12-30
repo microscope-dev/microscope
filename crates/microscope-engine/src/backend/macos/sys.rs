@@ -22,12 +22,10 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
     reason = "re-exports shared POSIX helpers under backend::macos::sys for sibling macOS modules"
 )]
 pub use super::posix::{
-    access_executable, connect_nonblocking_socket, effective_uid, hostname, is_process_ptraced,
-    kill_process, kqueue_create, kqueue_poll_exit, kqueue_watch_exit,
-    list_listening_loopback_sockets, list_listening_tcp_ports, mkfifo_0600, monotonic_ns,
-    page_size, poll_single, poll_two, proc_bsd_summary, process_cpu, process_exited,
-    process_start_time, set_nonblocking, socket_error, sparse_file_holes, thread_cpu,
-    waitpid_status, waitpid_stopped,
+    access_executable, effective_uid, hostname, is_process_ptraced, kill_process, kqueue_create,
+    kqueue_poll_exit, kqueue_watch_exit, list_listening_loopback_sockets, list_listening_tcp_ports,
+    mkfifo_0600, monotonic_ns, page_size, proc_bsd_summary, process_cpu, process_exited,
+    process_start_time, sparse_file_holes, thread_cpu, waitpid_status, waitpid_stopped,
 };
 #[allow(
     unused_imports,

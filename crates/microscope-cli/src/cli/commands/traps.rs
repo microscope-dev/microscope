@@ -50,28 +50,22 @@ pub(super) async fn delete(
     };
 
     for &id in &ids {
-        match id {
-            CountedId::Breakpoint(id) => {
-                session.group_debugger().remove_breakpoint(id).await?;
-            }
-            CountedId::Watchpoint(id) => {
-                session.debugger().remove_watchpoint(id).await?;
-            }
-        }
+        mutate_counted(session, id, CountedOp::Remove).await?;
     }
 
     Ok(format::deleted(&describe_ids(&ids, renderer), renderer))
 }
 
-async fn existing_ids(
-    session: &CommandSession,
-    words: &[&str],
-    watches: bool,
-    spec: &CommandSpec,
-) -> Result<Option<Vec<CountedId>>> {
+enum CountedOp {
+    Remove,
+    SetEnabled(bool),
+    SetHitCondition(Option<HitCondition>),
+}
+
+async fn all_counted_ids(session: &CommandSession) -> Result<Vec<CountedId>> {
     let snapshot = session.debugger().snapshot().await?;
     let breakpoints = session.group_debugger().snapshot().await?.breakpoints;
-    let known = breakpoints
+    Ok(breakpoints
         .iter()
         .map(|breakpoint| CountedId::Breakpoint(breakpoint.id))
         .chain(
@@ -80,7 +74,69 @@ async fn existing_ids(
                 .iter()
                 .map(|watchpoint| CountedId::Watchpoint(watchpoint.id)),
         )
-        .collect();
+        .collect())
+}
+
+async fn mutate_counted(session: &CommandSession, id: CountedId, op: CountedOp) -> Result<()> {
+    match (id, op) {
+        (CountedId::Breakpoint(id), CountedOp::Remove) => {
+            session.group_debugger().remove_breakpoint(id).await?;
+        }
+        (CountedId::Watchpoint(id), CountedOp::Remove) => {
+            session.debugger().remove_watchpoint(id).await?;
+        }
+        (CountedId::Breakpoint(id), CountedOp::SetEnabled(enabled)) => {
+            session
+                .group_debugger()
+                .set_breakpoint_enabled(id, enabled)
+                .await?;
+        }
+        (CountedId::Watchpoint(id), CountedOp::SetEnabled(enabled)) => {
+            session
+                .debugger()
+                .set_watchpoint_enabled(id, enabled)
+                .await?;
+        }
+        (CountedId::Breakpoint(id), CountedOp::SetHitCondition(condition)) => {
+            session
+                .group_debugger()
+                .set_breakpoint_hit_condition(id, condition)
+                .await?;
+        }
+        (CountedId::Watchpoint(id), CountedOp::SetHitCondition(condition)) => {
+            session
+                .debugger()
+                .set_watchpoint_hit_condition(id, condition)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn counted_hit_count(session: &CommandSession, id: CountedId) -> Result<u64> {
+    let snapshot = session.debugger().snapshot().await?;
+    match id {
+        CountedId::Breakpoint(id) => snapshot
+            .breakpoints
+            .iter()
+            .find(|breakpoint| breakpoint.id == id)
+            .map(|breakpoint| breakpoint.hit_count),
+        CountedId::Watchpoint(id) => snapshot
+            .watchpoints
+            .iter()
+            .find(|watchpoint| watchpoint.id == id)
+            .map(|watchpoint| watchpoint.hit_count),
+    }
+    .ok_or_else(|| anyhow!("{} was not found", id.describe(Renderer::new(false))))
+}
+
+async fn existing_ids(
+    session: &CommandSession,
+    words: &[&str],
+    watches: bool,
+    spec: &CommandSpec,
+) -> Result<Option<Vec<CountedId>>> {
+    let known = all_counted_ids(session).await?.into_iter().collect();
     known_ids(words, watches, &known, spec)
 }
 
@@ -720,21 +776,7 @@ pub(super) async fn set_enabled(
     let ids = if let Some(ids) = existing_ids(session, words, false, spec).await? {
         ids
     } else {
-        let snapshot = session.debugger().snapshot().await?;
-        session
-            .group_debugger()
-            .snapshot()
-            .await?
-            .breakpoints
-            .iter()
-            .map(|breakpoint| CountedId::Breakpoint(breakpoint.id))
-            .chain(
-                snapshot
-                    .watchpoints
-                    .iter()
-                    .map(|watchpoint| CountedId::Watchpoint(watchpoint.id)),
-            )
-            .collect()
+        all_counted_ids(session).await?
     };
 
     if ids.is_empty() {
@@ -742,20 +784,7 @@ pub(super) async fn set_enabled(
     }
 
     for &id in &ids {
-        match id {
-            CountedId::Breakpoint(id) => {
-                session
-                    .group_debugger()
-                    .set_breakpoint_enabled(id, enabled)
-                    .await?;
-            }
-            CountedId::Watchpoint(id) => {
-                session
-                    .debugger()
-                    .set_watchpoint_enabled(id, enabled)
-                    .await?;
-            }
-        }
+        mutate_counted(session, id, CountedOp::SetEnabled(enabled)).await?;
     }
 
     let renderer = session.renderers.stdout();
@@ -877,20 +906,7 @@ pub(super) async fn ignore(
     let condition = if count == 0 {
         None
     } else {
-        let snapshot = session.debugger().snapshot().await?;
-        let hits = match id {
-            CountedId::Breakpoint(id) => snapshot
-                .breakpoints
-                .iter()
-                .find(|breakpoint| breakpoint.id == id)
-                .map(|breakpoint| breakpoint.hit_count),
-            CountedId::Watchpoint(id) => snapshot
-                .watchpoints
-                .iter()
-                .find(|watchpoint| watchpoint.id == id)
-                .map(|watchpoint| watchpoint.hit_count),
-        }
-        .ok_or_else(|| anyhow!("{} was not found", id.describe(Renderer::new(false))))?;
+        let hits = counted_hit_count(session, id).await?;
         let first_stop = hits
             .checked_add(count)
             .and_then(|skipped| skipped.checked_add(1))
@@ -902,20 +918,7 @@ pub(super) async fn ignore(
         )?)
     };
 
-    match id {
-        CountedId::Breakpoint(id) => {
-            session
-                .group_debugger()
-                .set_breakpoint_hit_condition(id, condition)
-                .await?;
-        }
-        CountedId::Watchpoint(id) => {
-            session
-                .debugger()
-                .set_watchpoint_hit_condition(id, condition)
-                .await?;
-        }
-    }
+    mutate_counted(session, id, CountedOp::SetHitCondition(condition)).await?;
 
     Ok(if count == 0 {
         format!("{} stops at its next hit", id.describe(renderer))

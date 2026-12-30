@@ -4,39 +4,22 @@ use super::*;
 async fn stack_scalar_variables_are_read_through_the_public_scenario_path() {
     let fixture = "variables-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_source_breakpoint("variables.c", 108).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to_line("variables.c", 108).await;
 
     let before = scenario.snapshot().await;
     let mut inspection_events = scenario.handle().subscribe();
 
-    let snapshot = scenario
-        .operation("inspect variables", scenario.handle().variables())
-        .await;
-
-    let names = snapshot
-        .variables
+    let variables = scenario.vars().await;
+    let names = variables
         .iter()
         .map(|variable| variable.name.as_ref())
         .collect::<Vec<_>>();
-
     assert_eq!(names, c_scalars().map(|(name, ..)| name), "{fixture}");
-    for (variable, (_, value, size)) in snapshot.variables.iter().zip(c_scalars()) {
+    for (variable, (_, value, size)) in variables.iter().zip(c_scalars()) {
         assert_whole_in_memory(variable, value, size, fixture);
     }
 
-    assert_eq!(
-        scenario
-            .operation(
-                "inspect signed_int",
-                scenario.handle().variable("signed_int")
-            )
-            .await,
-        snapshot.variables[6]
-    );
+    assert_eq!(var(&scenario, "signed_int").await, variables[6]);
 
     let after = scenario.snapshot().await;
     assert_eq!(after.revision, before.revision);
@@ -45,7 +28,6 @@ async fn stack_scalar_variables_are_read_through_the_public_scenario_path() {
         inspection_events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
-
     scenario.shutdown().await;
 }
 
@@ -53,35 +35,15 @@ async fn stack_scalar_variables_are_read_through_the_public_scenario_path() {
 async fn stack_scalar_parameters_are_read_through_the_public_scenario_path() {
     let fixture = "variables-parameters-gcc-o0";
     let mut scenario = Scenario::launch(fixture);
-    scenario
-        .add_source_breakpoint("variables-parameters.c", 22)
-        .await;
+    scenario.run_to_line("variables-parameters.c", 22).await;
 
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let snapshot = scenario
-        .operation("inspect parameters", scenario.handle().variables())
-        .await;
-
-    assert_all_parameter_values(&snapshot, fixture);
-    assert_eq!(
-        scenario
-            .operation(
-                "inspect signed parameter",
-                scenario.handle().variable("signed_int")
-            )
-            .await,
-        snapshot.variables[6]
-    );
-
+    let variables = scenario.vars().await;
+    assert_all_parameter_values(&variables, fixture);
+    assert_eq!(var(&scenario, "signed_int").await, variables[6]);
     assert!(matches!(
         scenario.handle().variable("missing").await,
         Err(Error::VariableNotFound(name)) if name == "missing"
     ));
-
     scenario.shutdown().await;
 }
 
@@ -92,14 +54,7 @@ async fn optimized_physical_parameters_materialize_supported_dwarf_locations() {
         "variables-parameters-clang-o2",
     ] {
         let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("variables-parameters.c", 22)
-            .await;
-
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to_line("variables-parameters.c", 22).await;
 
         let snapshot = scenario
             .operation(
@@ -107,35 +62,13 @@ async fn optimized_physical_parameters_materialize_supported_dwarf_locations() {
                 scenario.handle().variables(),
             )
             .await;
-
         assert_eq!(snapshot.frame, microscope::PresentedFrame::Physical);
-        assert_parameter_catalog(&snapshot, fixture);
-        assert_optimized_parameter_values(&snapshot, fixture);
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect optimized register parameter",
-                    scenario.handle().variable("boolean")
-                )
-                .await,
-            snapshot.variables[0]
-        );
+        assert_parameter_catalog(&snapshot.variables, fixture);
+        assert_optimized_parameter_values(&snapshot.variables, fixture);
+        assert_eq!(var(&scenario, "boolean").await, snapshot.variables[0]);
+        assert_eq!(var(&scenario, "signed_int").await, snapshot.variables[6]);
 
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect available optimized parameter",
-                    scenario.handle().variable("signed_int")
-                )
-                .await,
-            snapshot.variables[6]
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -147,21 +80,18 @@ async fn physical_function_breakpoints_stop_after_the_prologue_with_readable_par
             format!("function entry boundary {}", case.fixture),
             Scenario::fixture(case.fixture),
         );
-
         let expected = expected_physical_entry(&scenario, &case);
-        let breakpoint = scenario.add_breakpoint(case.function).await;
+        let breakpoint = scenario.bp(case.function).await;
         assert_eq!(
             single_image_breakpoint_address(&breakpoint),
             expected,
             "{} function breakpoint did not use its recommended physical entry",
             case.fixture
         );
-
         assert!(matches!(
             scenario.run_to_stop().await,
             StopReason::Breakpoint { .. }
         ));
-
         assert_entry_stop(&scenario, &case, expected).await;
         scenario.shutdown().await;
     }
@@ -175,29 +105,15 @@ async fn static_locals_resolve_relocated_and_indexed_addresses() {
         "variables-static-gcc-nopie",
     ] {
         let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("variables-static.c", 7)
-            .await;
+        scenario.run_to_line("variables-static.c", 7).await;
 
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        let variables = scenario.vars().await;
+        assert_eq!(variables.len(), 1, "{fixture}: {variables:?}");
+        assert_eq!(variables[0].name.as_ref(), "static_value");
+        assert_variable_value(&variables[0], ScalarValue::Signed(73));
+        assert_memory_source(&variables[0], fixture);
 
-        let snapshot = scenario
-            .operation("inspect static local", scenario.handle().variables())
-            .await;
-
-        assert_eq!(snapshot.variables.len(), 1, "{fixture}: {snapshot:?}");
-        assert_eq!(snapshot.variables[0].name.as_ref(), "static_value");
-        assert_variable_value(&snapshot.variables[0], ScalarValue::Signed(73));
-        assert_memory_source(&snapshot.variables[0], fixture);
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -218,7 +134,6 @@ async fn go_pointers_and_slices_are_printable_at_a_user_breakpoint_without_stepp
     );
 
     assert_go_pointer_values(&scenario, fixture).await;
-
     resume_go_to_exit(&mut scenario, fixture).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
@@ -226,29 +141,17 @@ async fn go_pointers_and_slices_are_printable_at_a_user_breakpoint_without_stepp
 #[tokio::test]
 async fn go_variable_lookup_respects_nested_lexical_shadowing() {
     let fixture = "variables-go-o0";
-    let mut scenario = Scenario::new("Go lexical shadowing", Scenario::fixture(fixture));
+    let mut scenario = Scenario::launch(fixture);
     scenario.add_source_breakpoint("main.go", 77).await;
     run_go_to_breakpoint(&mut scenario, fixture).await;
 
-    let innermost = scenario
-        .operation(
-            "Go innermost shadow",
-            scenario.handle().variable("shadowed"),
-        )
-        .await;
-
-    assert_variable_value(&innermost, ScalarValue::Signed(200));
-    let snapshot = scenario
-        .operation("Go shadow catalog", scenario.handle().variables())
-        .await;
-
-    let shadows = snapshot
-        .variables
+    assert_variable_value(&var(&scenario, "shadowed").await, ScalarValue::Signed(200));
+    let variables = scenario.vars().await;
+    let shadows = variables
         .iter()
         .filter(|variable| variable.name.as_ref() == "shadowed")
         .collect::<Vec<_>>();
-
-    assert_eq!(shadows.len(), 2, "{snapshot:?}");
+    assert_eq!(shadows.len(), 2, "{variables:?}");
     assert_variable_value(shadows[0], ScalarValue::Signed(100));
     assert_variable_value(shadows[1], ScalarValue::Signed(200));
 
@@ -260,19 +163,9 @@ async fn go_variable_lookup_respects_nested_lexical_shadowing() {
 async fn zig_scalars_cover_optimized_partial_locations() {
     let fixture = "variables-zig-o2";
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("inspectScalars").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("inspectScalars").await;
 
-    let snapshot = scenario
-        .operation(
-            "inspect optimized Zig scalars",
-            scenario.handle().variables(),
-        )
-        .await;
-
+    let variables = scenario.vars().await;
     for (name, expected) in [
         ("flag", ScalarValue::Boolean(true)),
         ("signed_value", ScalarValue::Signed(-42)),
@@ -287,17 +180,14 @@ async fn zig_scalars_cover_optimized_partial_locations() {
         ),
         ("local_signed", ScalarValue::Signed(-41)),
     ] {
-        let variable = snapshot
-            .variables
+        let variable = variables
             .iter()
             .find(|variable| variable.name.as_ref() == name)
-            .unwrap_or_else(|| panic!("{fixture} did not expose {name}: {snapshot:?}"));
-
+            .unwrap_or_else(|| panic!("{fixture} did not expose {name}: {variables:?}"));
         assert_variable_value(variable, expected);
     }
 
-    let unavailable = snapshot
-        .variables
+    let unavailable = variables
         .iter()
         .filter(|variable| {
             matches!(
@@ -309,70 +199,43 @@ async fn zig_scalars_cover_optimized_partial_locations() {
         })
         .map(|variable| variable.name.as_ref())
         .collect::<Vec<_>>();
-
     assert_eq!(
         unavailable,
         ["local_unsigned", "local_single", "local_double"],
-        "{snapshot:?}"
+        "{variables:?}"
     );
-
-    assert_eq!(snapshot.variables.len(), 9, "{snapshot:?}");
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_eq!(variables.len(), 9, "{variables:?}");
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn zig_variable_lookup_tracks_nested_lexical_scope() {
     let fixture = "variables-zig-o0";
-    let mut scenario = Scenario::new("Zig lexical scope", Scenario::fixture(fixture));
-    scenario.add_source_breakpoint("variables.zig", 50).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch(fixture);
+    scenario.run_to_line("variables.zig", 50).await;
 
-    let snapshot = scenario
-        .operation("inspect Zig nested scope", scenario.handle().variables())
-        .await;
-
+    let variables = scenario.vars().await;
     for (name, expected) in [
         ("value", ScalarValue::Signed(-42)),
         ("outer_value", ScalarValue::Signed(-41)),
         ("nested_value", ScalarValue::Signed(-40)),
     ] {
-        let variable = snapshot
-            .variables
+        let variable = variables
             .iter()
             .find(|variable| variable.name.as_ref() == name)
-            .unwrap_or_else(|| panic!("{fixture} did not expose {name}: {snapshot:?}"));
-
+            .unwrap_or_else(|| panic!("{fixture} did not expose {name}: {variables:?}"));
         assert_variable_value(variable, expected);
     }
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
 #[tokio::test]
 async fn zig_native_threads_are_all_stopped_selectable_and_variable_aware() {
-    let fixture = "variables-threads-zig";
-    let mut scenario = Scenario::launch(fixture);
-    scenario
-        .add_source_breakpoint("variables-threads.zig", 8)
-        .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch("variables-threads-zig");
+    scenario.run_to_line("variables-threads.zig", 8).await;
 
     let snapshot = scenario.snapshot().await;
     assert_eq!(snapshot.threads.len(), 3, "{snapshot:?}");
@@ -385,7 +248,6 @@ async fn zig_native_threads_are_all_stopped_selectable_and_variable_aware() {
 
     let stop = snapshot.stop_id.expect("stopped");
     let mut values = BTreeSet::new();
-
     for thread in snapshot.threads.iter() {
         scenario
             .operation(
@@ -393,11 +255,7 @@ async fn zig_native_threads_are_all_stopped_selectable_and_variable_aware() {
                 scenario.handle().select_context(thread.id),
             )
             .await;
-
-        let trace = scenario
-            .operation("unwind Zig thread", scenario.handle().backtrace())
-            .await;
-
+        let trace = scenario.bt().await;
         assert_eq!(trace.context, thread.id.into());
         assert!(!trace.frames.is_empty());
         let Some(frame) = trace.frames.iter().find(|frame| {
@@ -422,24 +280,20 @@ async fn zig_native_threads_are_all_stopped_selectable_and_variable_aware() {
                     .variables(),
             )
             .await;
-
         let value = variables
             .variables
             .iter()
             .find(|variable| &*variable.name == "value")
             .unwrap_or_else(|| panic!("no Zig worker value in {variables:?}"));
-
         let microscope::VariableValue::Scalar(ScalarValue::Unsigned(value)) =
             available_value(&value.state)
         else {
             panic!("Zig worker value was not available: {value:?}");
         };
-
         values.insert(*value);
     }
 
     assert_eq!(values, BTreeSet::from([101, 202]));
-
     assert!(matches!(
         scenario.shutdown().await,
         Some(ExitStatus::Terminated(exception)) if exception.code == 9
@@ -448,73 +302,30 @@ async fn zig_native_threads_are_all_stopped_selectable_and_variable_aware() {
 
 #[tokio::test]
 async fn parameters_use_live_values_and_participate_in_lexical_shadowing() {
-    let mut changing = Scenario::new(
-        "changing parameter",
-        Scenario::fixture("variables-parameters-gcc-o0"),
-    );
-
-    changing
-        .add_source_breakpoint("variables-parameters.c", 44)
-        .await;
-
-    assert!(matches!(
-        changing.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let first = changing
-        .operation(
-            "first changing parameter",
-            changing.handle().variable("changing"),
-        )
-        .await;
-
+    let mut changing = Scenario::launch("variables-parameters-gcc-o0");
+    changing.run_to_line("variables-parameters.c", 44).await;
+    let first = var(&changing, "changing").await;
     assert_variable_value(&first, ScalarValue::Signed(17));
     assert_eq!(first.kind, VariableKind::Parameter);
     assert!(matches!(
         changing.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
-
-    let second = changing
-        .operation(
-            "second changing parameter",
-            changing.handle().variable("changing"),
-        )
-        .await;
-
-    assert_variable_value(&second, ScalarValue::Signed(24));
+    assert_variable_value(&var(&changing, "changing").await, ScalarValue::Signed(24));
     changing.shutdown().await;
 
-    let mut shadow = Scenario::new(
-        "parameter shadowing",
-        Scenario::fixture("variables-parameters-gcc-o0"),
-    );
-
-    shadow
-        .add_source_breakpoint("variables-parameters.c", 36)
-        .await;
-
-    assert!(matches!(
-        shadow.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let named = shadow
-        .operation("shadowing local", shadow.handle().variable("shadowed"))
-        .await;
-
+    let mut shadow = Scenario::launch("variables-parameters-gcc-o0");
+    shadow.run_to_line("variables-parameters.c", 36).await;
+    let named = var(&shadow, "shadowed").await;
     assert_eq!(named.kind, VariableKind::Local);
     assert_variable_value(&named, ScalarValue::Signed(200));
-    let listed = shadow
-        .operation("parameter and shadow", shadow.handle().variables())
-        .await;
 
-    assert_eq!(listed.variables.len(), 2);
-    assert_eq!(listed.variables[0].kind, VariableKind::Parameter);
-    assert_variable_value(&listed.variables[0], ScalarValue::Signed(100));
-    assert_eq!(listed.variables[1].kind, VariableKind::Local);
-    assert_variable_value(&listed.variables[1], ScalarValue::Signed(200));
+    let listed = shadow.vars().await;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].kind, VariableKind::Parameter);
+    assert_variable_value(&listed[0], ScalarValue::Signed(100));
+    assert_eq!(listed[1].kind, VariableKind::Local);
+    assert_variable_value(&listed[1], ScalarValue::Signed(200));
     shadow.shutdown().await;
 }
 
@@ -522,31 +333,21 @@ async fn parameters_use_live_values_and_participate_in_lexical_shadowing() {
 async fn variable_inspection_follows_the_selected_inline_frame() {
     for fixture in ["variables-inline-gcc-o0", "variables-inline-clang-o0"] {
         let mut scenario = Scenario::launch(fixture);
-        scenario
-            .add_source_breakpoint("variables-inline.c", 11)
-            .await;
-
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to_line("variables-inline.c", 11).await;
 
         let listed = scenario
             .operation("caller-scope variables", scenario.handle().variables())
             .await;
-
         assert_eq!(
             listed.frame,
             microscope::PresentedFrame::Physical,
             "{fixture}"
         );
-
         let names = listed
             .variables
             .iter()
             .map(|variable| variable.name.as_ref())
             .collect::<Vec<_>>();
-
         assert!(
             names.contains(&"value")
                 && names.contains(&"caller_local")
@@ -554,38 +355,30 @@ async fn variable_inspection_follows_the_selected_inline_frame() {
             "{fixture} caller scope leaked inline data objects: {names:?}"
         );
 
-        let caller_parameter = scenario
-            .operation("caller parameter", scenario.handle().variable("value"))
-            .await;
-
+        let caller_parameter = var(&scenario, "value").await;
         assert_eq!(caller_parameter.kind, VariableKind::Parameter);
         assert_variable_value(&caller_parameter, ScalarValue::Signed(7));
 
         step_to_source_line(&mut scenario, 6).await;
         let snapshot = scenario.snapshot().await;
+        let inline_frame = snapshot
+            .presentation
+            .as_ref()
+            .expect("stopped presentation")
+            .frame
+            .clone();
         assert!(
-            matches!(
-                snapshot
-                    .presentation
-                    .as_ref()
-                    .expect("stopped presentation")
-                    .frame,
-                microscope::PresentedFrame::Inline(_)
-            ),
+            matches!(inline_frame, microscope::PresentedFrame::Inline(_)),
             "{fixture} did not present the inline frame: {snapshot:?}"
         );
 
-        let inline_parameter = scenario
-            .operation("inline parameter", scenario.handle().variable("value"))
-            .await;
-
+        let inline_parameter = var(&scenario, "value").await;
         assert_eq!(inline_parameter.kind, VariableKind::Parameter);
         assert_variable_value(&inline_parameter, ScalarValue::Signed(8));
-        let inline_local = scenario
-            .operation("inline local", scenario.handle().variable("inline_local"))
-            .await;
-
-        assert_variable_value(&inline_local, ScalarValue::Signed(11));
+        assert_variable_value(
+            &var(&scenario, "inline_local").await,
+            ScalarValue::Signed(11),
+        );
         assert!(
             matches!(
                 scenario.handle().variable("caller_local").await,
@@ -597,42 +390,32 @@ async fn variable_inspection_follows_the_selected_inline_frame() {
         let listed = scenario
             .operation("inline-scope variables", scenario.handle().variables())
             .await;
-
         assert_eq!(
-            listed.frame,
-            snapshot.presentation.expect("stopped presentation").frame,
+            listed.frame, inline_frame,
             "{fixture} variable snapshot did not identify the selected inline instance"
         );
-
         let names = listed
             .variables
             .iter()
             .map(|variable| variable.name.as_ref())
             .collect::<Vec<_>>();
-
         assert_eq!(names, ["value", "inline_local"], "{fixture}");
 
         step_to_source_line(&mut scenario, 13).await;
-        let caller_local = scenario
-            .operation("caller local", scenario.handle().variable("caller_local"))
-            .await;
-
-        assert_variable_value(&caller_local, ScalarValue::Signed(8));
-        let inline_result = scenario
-            .operation("inline result", scenario.handle().variable("inline_result"))
-            .await;
-
-        assert_variable_value(&inline_result, ScalarValue::Signed(22));
+        assert_variable_value(
+            &var(&scenario, "caller_local").await,
+            ScalarValue::Signed(8),
+        );
+        assert_variable_value(
+            &var(&scenario, "inline_result").await,
+            ScalarValue::Signed(22),
+        );
         assert!(matches!(
             scenario.handle().variable("inline_local").await,
             Err(Error::VariableNotFound(name)) if name == "inline_local"
         ));
 
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
+        assert_exits_zero(&mut scenario).await;
         scenario.shutdown().await;
     }
 }
@@ -641,38 +424,32 @@ async fn variable_inspection_follows_the_selected_inline_frame() {
 async fn optimized_inline_variables_preserve_scope_and_computed_values() {
     for fixture in ["variables-inline-gcc-o1", "variables-inline-clang-o1"] {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("inline_target").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+        scenario.run_to("inline_target").await;
 
         let stopped = scenario.snapshot().await;
+        let inline_frame = stopped
+            .presentation
+            .as_ref()
+            .expect("stopped presentation")
+            .frame
+            .clone();
         assert!(matches!(
-            stopped
-                .presentation
-                .as_ref()
-                .expect("stopped presentation")
-                .frame,
+            inline_frame,
             microscope::PresentedFrame::Inline(_)
         ));
 
         let listed = scenario
             .operation("optimized inline variables", scenario.handle().variables())
             .await;
-
         assert_eq!(
-            listed.frame,
-            stopped.presentation.expect("stopped presentation").frame,
+            listed.frame, inline_frame,
             "{fixture} variable snapshot did not identify the selected inline instance"
         );
-
         let names = listed
             .variables
             .iter()
             .map(|variable| variable.name.as_ref())
             .collect::<Vec<_>>();
-
         assert_eq!(names, ["value", "inline_local"], "{fixture}: {listed:?}");
         assert_eq!(listed.variables[0].kind, VariableKind::Parameter);
         assert_eq!(listed.variables[1].kind, VariableKind::Local);
@@ -689,43 +466,21 @@ async fn optimized_inline_variables_preserve_scope_and_computed_values() {
             "{fixture}: {listed:?}"
         );
 
-        let parameter = scenario
-            .operation(
-                "optimized inline parameter",
-                scenario.handle().variable("value"),
-            )
-            .await;
-
-        assert_eq!(parameter, listed.variables[0]);
+        assert_eq!(var(&scenario, "value").await, listed.variables[0]);
         assert!(matches!(
             scenario.handle().variable("caller_local").await,
             Err(Error::VariableNotFound(name)) if name == "caller_local"
         ));
-
         scenario.shutdown().await;
     }
 }
 
 #[tokio::test]
 async fn a_line_breakpoint_inside_an_inline_body_presents_the_inline_frame() {
-    let mut scenario = Scenario::new(
-        "inline line stop",
-        Scenario::fixture("variables-inline-gcc-o0"),
-    );
+    let mut scenario = Scenario::launch("variables-inline-gcc-o0");
+    scenario.run_to_line("variables-inline.c", 6).await;
 
-    scenario
-        .add_source_breakpoint("variables-inline.c", 6)
-        .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let trace = scenario
-        .operation("backtrace", scenario.handle().backtrace())
-        .await;
-
+    let trace = scenario.bt().await;
     let names = trace
         .frames
         .iter()
@@ -737,7 +492,6 @@ async fn a_line_breakpoint_inside_an_inline_body_presents_the_inline_frame() {
                 .map(|function| function.name.to_string())
         })
         .collect::<Vec<_>>();
-
     assert_eq!(
         names,
         [
@@ -745,34 +499,22 @@ async fn a_line_breakpoint_inside_an_inline_body_presents_the_inline_frame() {
             Some("inline_caller".to_owned())
         ]
     );
-
-    let value = scenario
-        .operation("value", scenario.handle().variable("value"))
-        .await;
-
-    assert_variable_value(&value, ScalarValue::Signed(8));
+    assert_variable_value(&var(&scenario, "value").await, ScalarValue::Signed(8));
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn variable_inspection_uses_the_selected_threads_stack() {
-    let mut scenario = Scenario::new(
-        "thread-local variable inspection",
-        Scenario::fixture("variables-threads"),
-    );
-
+    let mut scenario = Scenario::launch_mode("c-traps", "variables-threads");
     scenario
-        .add_source_breakpoint("variables-threads.c", 23)
+        .run_to_line(
+            "c-traps.c",
+            support::source_line("tests/fixtures/c/c-traps.c", "variables-threads: return"),
+        )
         .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
 
     let threads = scenario.snapshot().await.threads.clone();
     let mut values = BTreeSet::new();
-
     for thread in threads.iter() {
         scenario
             .operation(
@@ -780,7 +522,6 @@ async fn variable_inspection_uses_the_selected_threads_stack() {
                 scenario.handle().select_context(thread.id),
             )
             .await;
-
         match scenario.handle().variable("thread_value").await {
             Ok(variable) => {
                 let microscope::VariableValue::Scalar(ScalarValue::Signed(value)) =
@@ -788,7 +529,6 @@ async fn variable_inspection_uses_the_selected_threads_stack() {
                 else {
                     panic!("thread_value was not a signed available scalar: {variable:?}");
                 };
-
                 values.insert(*value);
             }
             Err(Error::LocationUnavailable | Error::VariableNotFound(_)) => {}
@@ -809,13 +549,7 @@ async fn assert_go_pointer_values(scenario: &Scenario, fixture: &str) {
         );
     }
 
-    let nil_pointer = scenario
-        .operation(
-            "inspect Go nil pointer",
-            scenario.handle().variable("nilPointer"),
-        )
-        .await;
-
+    let nil_pointer = var(scenario, "nilPointer").await;
     assert!(
         matches!(
             nil_pointer.state,
@@ -834,35 +568,17 @@ async fn assert_go_pointer_values(scenario: &Scenario, fixture: &str) {
     record_page(scenario, &structure.state, 2, fixture).await;
     let recursive = dereference_named(scenario, "recursivePointer", 1).await;
     record_page(scenario, &recursive.state, 2, fixture).await;
-    let slice = scenario
-        .operation("inspect Go slice", scenario.handle().variable("sliceValue"))
-        .await;
-
+    let slice = var(scenario, "sliceValue").await;
     assert_slice_values(scenario, &slice, Some(2), &[20, 22], fixture).await;
 }
 
 async fn step_to_source_line(scenario: &mut Scenario, line: u32) {
     for _ in 0..16 {
-        let reason = scenario.step_to_stop(StepKind::IntoSource).await;
-        assert!(
-            matches!(reason, StopReason::Step { .. }),
-            "source step terminated unexpectedly: {reason:?}"
-        );
-
-        let location = scenario
-            .operation("step location", scenario.handle().current_location())
-            .await;
-
-        if location
-            .image
-            .source
-            .as_ref()
-            .is_some_and(|source| source.line.get() == u64::from(line))
-        {
+        scenario.step(StepKind::IntoSource).await;
+        if location_line(&location(scenario).await) == Some(u64::from(line)) {
             return;
         }
     }
-
     panic!("did not reach source line {line} within the step budget");
 }
 
@@ -921,7 +637,6 @@ fn assert_whole_in_memory(
         Some(size),
         "{fixture}: {variable:?}"
     );
-
     assert!(
         matches!(
             &variable.state,
@@ -935,42 +650,37 @@ fn assert_whole_in_memory(
     );
 }
 
-fn assert_all_parameter_values(snapshot: &microscope::VariableSnapshot, fixture: &str) {
-    assert_parameter_catalog(snapshot, fixture);
-    for (variable, (_, value, size)) in snapshot.variables.iter().zip(c_scalars()) {
+fn assert_all_parameter_values(variables: &[microscope::Variable], fixture: &str) {
+    assert_parameter_catalog(variables, fixture);
+    for (variable, (_, value, size)) in variables.iter().zip(c_scalars()) {
         assert_whole_in_memory(variable, value, size, fixture);
     }
-
-    assert_whole_in_memory(&snapshot.variables[15], ScalarValue::Signed(99), 4, fixture);
+    assert_whole_in_memory(&variables[15], ScalarValue::Signed(99), 4, fixture);
 }
 
-fn assert_parameter_catalog(snapshot: &microscope::VariableSnapshot, fixture: &str) {
-    let names = snapshot
-        .variables
+fn assert_parameter_catalog(variables: &[microscope::Variable], fixture: &str) {
+    let names = variables
         .iter()
         .map(|variable| variable.name.as_ref())
         .collect::<Vec<_>>();
-
     let mut expected = c_scalars().map(|(name, ..)| name).to_vec();
     expected.push("local");
     assert_eq!(names, expected, "{fixture}");
     assert!(
-        snapshot.variables[..15]
+        variables[..15]
             .iter()
             .all(|variable| variable.kind == VariableKind::Parameter)
     );
-
-    assert_eq!(snapshot.variables[15].kind, VariableKind::Local);
+    assert_eq!(variables[15].kind, VariableKind::Local);
 }
 
-fn assert_optimized_parameter_values(snapshot: &microscope::VariableSnapshot, fixture: &str) {
+fn assert_optimized_parameter_values(variables: &[microscope::Variable], fixture: &str) {
     let expected = c_scalars().map(|(_, value, _)| value);
     match fixture {
         "variables-parameters-gcc-o2" => {
-            for (variable, value) in snapshot.variables[..14].iter().zip(&expected) {
+            for (variable, value) in variables[..14].iter().zip(&expected) {
                 assert_variable_value(variable, value.clone());
             }
-
             for (index, register) in [
                 (0, "rdi"),
                 (1, "rsi"),
@@ -981,15 +691,13 @@ fn assert_optimized_parameter_values(snapshot: &microscope::VariableSnapshot, fi
                 (12, "xmm0"),
                 (13, "xmm1"),
             ] {
-                assert_register_source(&snapshot.variables[index], register, fixture);
+                assert_register_source(&variables[index], register, fixture);
             }
-
-            for variable in &snapshot.variables[6..12] {
+            for variable in &variables[6..12] {
                 assert_memory_source(variable, fixture);
             }
-
-            assert_variable_value(&snapshot.variables[14], expected[14].clone());
-            assert_memory_source(&snapshot.variables[14], fixture);
+            assert_variable_value(&variables[14], expected[14].clone());
+            assert_memory_source(&variables[14], fixture);
         }
         "variables-parameters-clang-o2" => {
             for (index, value) in [0, 4, 5]
@@ -997,45 +705,38 @@ fn assert_optimized_parameter_values(snapshot: &microscope::VariableSnapshot, fi
                 .chain(6..14)
                 .map(|index| (index, expected[index].clone()))
             {
-                assert_variable_value(&snapshot.variables[index], value);
+                assert_variable_value(&variables[index], value);
             }
-
             assert!(
                 matches!(
-                    snapshot.variables[0].state,
+                    variables[0].state,
                     VariableState::Available {
                         source: microscope::VariableValueSource::Computed,
                         ..
                     }
                 ),
                 "{fixture}: {:?}",
-                snapshot.variables[0]
+                variables[0]
             );
-
-            for index in 1..4 {
+            for variable in &variables[1..4] {
                 assert_eq!(
-                    snapshot.variables[index].state,
+                    variable.state,
                     VariableState::Unavailable(VariableUnavailableReason::EntryValue(
                         microscope::EntryValueUnavailableReason::NoParameter
                     )),
-                    "{fixture}: {:?}",
-                    snapshot.variables[index]
+                    "{fixture}: {variable:?}"
                 );
             }
-
-            assert_register_source(&snapshot.variables[4], "r8", fixture);
-            assert_register_source(&snapshot.variables[5], "r9", fixture);
-            for variable in &snapshot.variables[6..12] {
+            for (index, register) in [(4, "r8"), (5, "r9"), (12, "xmm0"), (13, "xmm1")] {
+                assert_register_source(&variables[index], register, fixture);
+            }
+            for variable in &variables[6..12] {
                 assert_memory_source(variable, fixture);
             }
-
-            assert_register_source(&snapshot.variables[12], "xmm0", fixture);
-            assert_register_source(&snapshot.variables[13], "xmm1", fixture);
-
-            assert_variable_value(&snapshot.variables[14], expected[14].clone());
+            assert_variable_value(&variables[14], expected[14].clone());
             assert!(
                 matches!(
-                    &snapshot.variables[14].state,
+                    &variables[14].state,
                     VariableState::Available {
                         source: microscope::VariableValueSource::Memory(_),
                         raw: Some(raw),
@@ -1043,32 +744,32 @@ fn assert_optimized_parameter_values(snapshot: &microscope::VariableSnapshot, fi
                     } if raw.len() == 10
                 ),
                 "{fixture}: {:?}",
-                snapshot.variables[14]
+                variables[14]
             );
         }
         _ => panic!("unexpected optimized parameter fixture {fixture}"),
     }
 
-    assert_variable_value(&snapshot.variables[15], ScalarValue::Signed(99));
+    assert_variable_value(&variables[15], ScalarValue::Signed(99));
     assert!(
         matches!(
-            snapshot.variables[15].state,
+            variables[15].state,
             VariableState::Available {
                 source: microscope::VariableValueSource::Constant,
                 ..
             }
         ),
         "{fixture}: {:?}",
-        snapshot.variables[15]
+        variables[15]
     );
 }
 
 fn assert_register_source(variable: &microscope::Variable, name: &str, fixture: &str) {
     assert!(
         matches!(&variable.state, VariableState::Available {
-        source: microscope::VariableValueSource::Register(register),
-        ..
-    } if register.name.as_ref() == name),
+            source: microscope::VariableValueSource::Register(register),
+            ..
+        } if register.name.as_ref() == name),
         "{fixture}: {variable:?}"
     );
 }
@@ -1076,9 +777,9 @@ fn assert_register_source(variable: &microscope::Variable, name: &str, fixture: 
 fn assert_memory_source(variable: &microscope::Variable, fixture: &str) {
     assert!(
         matches!(variable.state, VariableState::Available {
-        source: microscope::VariableValueSource::Memory(address),
-        ..
-    } if address.get() != 0),
+            source: microscope::VariableValueSource::Memory(address),
+            ..
+        } if address.get() != 0),
         "{fixture}: {variable:?}"
     );
 }

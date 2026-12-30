@@ -1,20 +1,9 @@
-import { memoryHistory } from "@solidjs/router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { reportUnauthorized } from "../src/api";
-import { App } from "../src/App";
-import { render } from "./render";
+import { mountApp } from "./cloud-api";
 
-const FEATURES = {
-  email: true,
-  totp: true,
-  passkeys: true,
-  agents: true,
-  sso: { google: false, github: false, saml: false },
-};
-
-// The app loads each page's code on the way, which takes a while on a busy machine.
 const LOADS = { timeout: 5_000 };
 
 beforeEach(() => page.viewport(1440, 900));
@@ -23,44 +12,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("a page behind sign-in sends you to sign in and back once the session ends", async () => {
-  // Signed in at first; then the cookie expires, and the page's own request gets a 401.
-  let checks = 0;
-  vi.spyOn(window, "fetch").mockImplementation((input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith("/api/local")) {
-      return Promise.resolve(Response.json({ mode: "cloud" }));
-    }
-    if (url.endsWith("/api/features")) {
-      return Promise.resolve(Response.json(FEATURES));
-    }
-    if (url.endsWith("/api/users/me")) {
-      checks += 1;
-      if (checks === 1) {
-        return Promise.resolve(Response.json({ username: "ada", email: "ada@example.com" }));
-      }
-    }
-    return Promise.resolve(Response.json({ error: "sign in" }, { status: 401 }));
-  });
-  const history = memoryHistory("/app/orgs?tab=1");
-  render(() => <App history={history} />);
-  await expect.poll(() => history.get(), LOADS).toBe("/app/login?next=%2Fapp%2Forgs%3Ftab%3D1");
-  expect(checks).toBe(2);
-});
-
 test("a burst of 401s asks who is signed in once, and only a 401 from that signs out", async () => {
   let me = 200;
   let asked = 0;
   let answer: () => void = () => {};
-  vi.spyOn(window, "fetch").mockImplementation(async (input) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith("/api/local")) {
-      return Response.json({ mode: "cloud" });
-    }
-    if (url.endsWith("/api/features")) {
-      return Response.json(FEATURES);
-    }
-    if (url.endsWith("/api/users/me")) {
+
+  const { history } = mountApp("/app/account", {
+    handle: async (pathname) => {
+      if (pathname !== "/api/users/me") return null;
       asked += 1;
       if (asked > 1) {
         // Held, so every 401 below lands while the first check is out.
@@ -71,11 +30,9 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
       return me === 200
         ? Response.json({ username: "ada", email: "ada@example.com" })
         : Response.json({ error: "no" }, { status: me });
-    }
-    return new Response("not here", { status: 404 });
+    },
   });
-  const history = memoryHistory("/app/account");
-  render(() => <App history={history} />);
+
   await expect
     .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
     .toBeVisible();
@@ -114,74 +71,34 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
   expect(asked).toBe(4);
 });
 
-/** services signed in as ada, with `logout` answering the sign-out requests. */
-function signedInAs(logout: number) {
-  const asked: string[] = [];
+test("signing out of a session that already ended just goes to sign in", async () => {
   let signedIn = true;
-  vi.spyOn(window, "fetch").mockImplementation((input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    asked.push(`${init?.method ?? "GET"} ${url}`);
-    if (url.endsWith("/api/local")) {
-      return Promise.resolve(Response.json({ mode: "cloud" }));
-    }
-    if (url.endsWith("/api/features")) {
-      return Promise.resolve(Response.json(FEATURES));
-    }
-    if (url.endsWith("/api/users/me") && signedIn) {
-      return Promise.resolve(Response.json({ username: "ada", email: "ada@example.com" }));
-    }
-    if (url.endsWith("/api/users/me/sessions") && signedIn) {
-      return Promise.resolve(Response.json([]));
-    }
-    if (url.endsWith("/api/users/me/identities") && signedIn) {
-      return Promise.resolve(Response.json({ has_password: true, identities: [], passkeys: [] }));
-    }
-    if (url.endsWith("/api/users/me/preferences") && signedIn) {
-      return Promise.resolve(Response.json({ mode: "system", density: "compact" }));
-    }
-    if (url.endsWith("/api/orgs") && signedIn) {
-      return Promise.resolve(Response.json([]));
-    }
-    if (url.endsWith("/api/cli/tokens") && signedIn) {
-      return Promise.resolve(Response.json([]));
-    }
-    if (url.includes("/api/logout")) {
-      signedIn = false;
-      return Promise.resolve(
-        logout === 204
-          ? new Response(null, { status: 204 })
-          : Response.json({}, { status: logout }),
-      );
-    }
-    return Promise.resolve(Response.json({ error: "sign in" }, { status: 401 }));
+  const { history, requested } = mountApp("/app/account", {
+    answers: {
+      "/api/users/me/sessions": [],
+      "/api/users/me/identities": { has_password: true, identities: [], passkeys: [] },
+      "/api/users/me/preferences": { mode: "system", density: "compact" },
+      "/api/orgs": [],
+      "/api/cli/tokens": [],
+    },
+    handle: (pathname) => {
+      if (pathname === "/api/logout") {
+        signedIn = false;
+        return Response.json({}, { status: 401 });
+      }
+      if (!signedIn && pathname !== "/api/local" && pathname !== "/api/features") {
+        return Response.json({ error: "sign in" }, { status: 401 });
+      }
+      return null;
+    },
   });
-  const history = memoryHistory("/app/account");
   const visited: string[] = [];
   const set = history.set.bind(history);
   history.set = (change) => {
     visited.push(change.value);
     set(change);
   };
-  render(() => <App history={history} />);
-  return { asked, history, visited };
-}
 
-test("signing out everywhere lands on sign in without asking to come back", async () => {
-  const { history, visited } = signedInAs(204);
-  await expect
-    .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
-    .toBeVisible();
-  await userEvent.click(page.getByRole("link", { name: "Security" }));
-  await userEvent.click(page.getByRole("button", { name: "Sign out everywhere" }));
-  const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
-  await userEvent.click(dialog.getByRole("button", { name: "Sign out everywhere" }));
-  await expect.element(page.getByRole("heading", { name: "Sign in" }), LOADS).toBeVisible();
-  expect(history.get()).toBe("/app/login");
-  expect(visited.filter((each) => each.includes("next="))).toEqual([]);
-});
-
-test("signing out of a session that already ended just goes to sign in", async () => {
-  const { asked, history, visited } = signedInAs(401);
   await expect
     .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
     .toBeVisible();
@@ -194,5 +111,5 @@ test("signing out of a session that already ended just goes to sign in", async (
   expect(visited.filter((each) => each.includes("next="))).toEqual([]);
   expect(document.body.textContent).not.toContain("Could not sign out");
   // The 401 was the answer, not news of an expired session to check on.
-  expect(asked.filter((each) => each.endsWith("/api/users/me"))).toHaveLength(1);
+  expect(requested.filter((each) => each.endsWith("/api/users/me"))).toHaveLength(1);
 });

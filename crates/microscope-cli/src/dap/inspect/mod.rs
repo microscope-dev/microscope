@@ -5,12 +5,12 @@ use microscope_engine as microscope;
 use microscope::{
     ExecutionContext, StackFrame, StopContext, StopReason, UnwindTermination, VariableKind,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::handles::Variables;
 use super::protocol::{
-    ErrorBody, ScopesArguments, StackFrameFormat, StackTraceArguments, ValueFormat,
-    VariablesArguments,
+    ErrorBody, ScopeDto, ScopesArguments, SourceDto, StackFrameDto, StackFrameFormat,
+    StackTraceArguments, ThreadDto, ValueFormat, VariableDto, VariablesArguments,
 };
 
 use super::run::Stop;
@@ -86,11 +86,11 @@ impl Session {
                 };
 
                 let context = ExecutionContext::Thread(thread.id);
-                threads.push(json!({
-                    "id": self.thread_ids.id(context)?,
-                    "name": thread_name(snapshot, context, stopped)?,
-                    "kind": "thread",
-                }));
+                threads.push(ThreadDto {
+                    id: self.thread_ids.id(context)?,
+                    name: thread_name(snapshot, context, stopped)?,
+                    kind: Some("thread"),
+                });
             }
         }
 
@@ -108,10 +108,14 @@ impl Session {
             },
         );
 
-        Ok(json!({"threads": [{"id": 1, "name": name}]}))
+        Ok(json!({"threads": [ThreadDto { id: 1, name, kind: None }]}))
     }
 
-    async fn task_threads(&mut self, stop: &Stop) -> Result<Option<Vec<Value>>, ErrorBody> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "ranks tasks and threads, formats labels, and appends truncation placeholder"
+    )]
+    async fn task_threads(&mut self, stop: &Stop) -> Result<Option<Vec<ThreadDto>>, ErrorBody> {
         let Some(listing) = self.thread_listing().filter(|listing| listing.tasks) else {
             return Ok(None);
         };
@@ -206,19 +210,24 @@ impl Session {
 
             // Not DAP, which other clients ignore: microscope web lists tasks in their own pane.
             let kind = if task.is_some() { "task" } else { "thread" };
-            threads.push(json!({"id": self.thread_ids.id(context)?, "name": name, "kind": kind}));
+            threads.push(ThreadDto {
+                id: self.thread_ids.id(context)?,
+                name,
+                kind: Some(kind),
+            });
         }
 
         if let Some(task) = tasks.first().filter(|_| omitted > 0) {
             let noun = format!("more {}", task.noun);
-            threads.push(json!({
-                "id": self.thread_ids.placeholder()?,
-                "name": format!(
+            threads.push(ThreadDto {
+                id: self.thread_ids.placeholder()?,
+                name: format!(
                     "{} not shown; maxTasks lists {}",
                     crate::present::format::plural(omitted as u64, &noun),
                     listing.max_tasks
                 ),
-            }));
+                kind: None,
+            });
         }
 
         Ok(Some(threads))
@@ -285,10 +294,6 @@ impl Session {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "each frame's labels and hints, in order"
-    )]
     pub(super) async fn stack_trace(&mut self, arguments: Value) -> Result<Value, ErrorBody> {
         let arguments = parse::<StackTraceArguments>(arguments, "stackTrace arguments")?;
         let stop = self.current_stop()?;
@@ -342,51 +347,40 @@ impl Session {
             .filter(|levels| *levels != 0)
             .unwrap_or(usize::MAX);
         let format = arguments.format.unwrap_or_default();
-        let mut frames = Vec::new();
+        let mut frames: Vec<StackFrameDto> = Vec::new();
 
         for entry in entries.into_iter().skip(start).take(levels) {
             let (frame, iterates) = match entry {
                 Ok(entry) => entry,
                 Err(label) => {
-                    frames.push(json!({
-                        "id": self.references.label()?,
-                        "name": label,
-                        "line": 0,
-                        "column": 0,
-                        "presentationHint": "label",
-                    }));
+                    frames.push(StackFrameDto {
+                        id: self.references.label()?,
+                        name: label,
+                        source: None,
+                        line: 0,
+                        column: 0,
+                        instruction_pointer_reference: None,
+                        module_id: None,
+                        presentation_hint: Some("label"),
+                    });
                     continue;
                 }
             };
 
             let mut body = self.stack_frame(stop.id, context, frame).await?;
 
-            if context == stop.context
-                && frame.id < stop.selected
-                && let Some(object) = body.as_object_mut()
-            {
-                object.insert("presentationHint".into(), "subtle".into());
-                if let Some(source) = object.get_mut("source").and_then(Value::as_object_mut) {
-                    if FOCUSED_REGARDLESS.contains(&stop.told) {
-                        object.remove("source");
-                    } else {
-                        source.insert("presentationHint".into(), "deemphasize".into());
-                    }
+            if context == stop.context && frame.id < stop.selected {
+                body.presentation_hint = Some("subtle");
+                if FOCUSED_REGARDLESS.contains(&stop.told) {
+                    body.source = None;
+                } else if let Some(source) = &mut body.source {
+                    source.presentation_hint = Some("deemphasize");
                 }
             }
 
-            if let Some(level) = iterates
-                && let Some(object) = body.as_object_mut()
-            {
-                let name = format!(
-                    "{} [iterator of #{level}'s loop]",
-                    object
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                );
-                object.insert("name".into(), name.into());
-                object.insert("presentationHint".into(), "subtle".into());
+            if let Some(level) = iterates {
+                body.name = format!("{} [iterator of #{level}'s loop]", body.name);
+                body.presentation_hint = Some("subtle");
             }
 
             self.decorate(
@@ -406,16 +400,12 @@ impl Session {
         Ok(json!({"stackFrames": frames, "totalFrames": total}))
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the body is a JSON object built here, and indexing an object by key inserts"
-    )]
     async fn stack_frame(
         &mut self,
         stop: microscope::StopId,
         execution: ExecutionContext,
         frame: &StackFrame,
-    ) -> Result<Value, ErrorBody> {
+    ) -> Result<StackFrameDto, ErrorBody> {
         let id = self.references.frame(StopContext {
             stop,
             execution,
@@ -438,60 +428,60 @@ impl Session {
             | microscope::FrameKind::Interpreted { .. } => {}
         }
 
-        let mut body = json!({
-            "id": id,
-            "name": name,
-            "line": 0,
-            "column": 0,
-        });
-
-        if let Some(address) = frame.instruction {
-            body["instructionPointerReference"] = format!("{address:#x}").into();
-        }
-
-        if let Some(module) = frame.module {
-            body["moduleId"] = module.get().to_string().into();
-        }
-
-        match crate::present::frames::place(frame, image.as_deref()) {
-            Some(place) => {
-                let names_file = frame
-                    .recorded
-                    .as_ref()
-                    .and_then(|recorded| recorded.place.as_ref())
-                    .is_none_or(microscope::RecordedPlace::names_file);
-                body["source"] = if names_file {
-                    super::sources::source_json(&self.local_path(&place.path))
-                } else {
-                    json!({
-                        "name": place.path.display().to_string(),
-                        "presentationHint": "deemphasize",
-                    })
-                };
-                body["line"] = self.line_to_client(place.line).into();
-                body["column"] = place
-                    .column
-                    .map_or(0, |column| self.column_to_client(column))
-                    .into();
-            }
-            None => body["presentationHint"] = "subtle".into(),
-        }
+        let (source, line, column, mut presentation_hint) =
+            match crate::present::frames::place(frame, image.as_deref()) {
+                Some(place) => {
+                    let names_file = frame
+                        .recorded
+                        .as_ref()
+                        .and_then(|recorded| recorded.place.as_ref())
+                        .is_none_or(microscope::RecordedPlace::names_file);
+                    let source = if names_file {
+                        SourceDto::from_path(&self.local_path(&place.path))
+                    } else {
+                        SourceDto {
+                            name: Some(place.path.display().to_string()),
+                            path: None,
+                            origin: None,
+                            presentation_hint: Some("deemphasize"),
+                        }
+                    };
+                    (
+                        Some(source),
+                        self.line_to_client(place.line),
+                        place
+                            .column
+                            .map_or(0, |column| self.column_to_client(column)),
+                        None,
+                    )
+                }
+                None => (None, 0, 0, Some("subtle")),
+            };
 
         if frame.role != microscope::CodeRole::Ordinary {
-            body["presentationHint"] = "subtle".into();
+            presentation_hint = Some("subtle");
         }
 
-        Ok(body)
+        Ok(StackFrameDto {
+            id,
+            name,
+            source,
+            line,
+            column,
+            instruction_pointer_reference: frame.instruction.map(|address| format!("{address:#x}")),
+            module_id: frame.module.map(|module| module.get().to_string()),
+            presentation_hint,
+        })
     }
 
     async fn decorate(
         &mut self,
-        body: &mut Value,
+        body: &mut StackFrameDto,
         frame: &StackFrame,
         format: &StackFrameFormat,
         context: StopContext,
     ) {
-        let mut name = body["name"].as_str().unwrap_or_default().to_owned();
+        let mut name = std::mem::take(&mut body.name);
 
         if format.parameters == Some(true) {
             let names = format.parameter_names.unwrap_or(true);
@@ -539,8 +529,8 @@ impl Session {
             name = format!("{name}({})", parameters.join(", "));
         }
 
-        if format.line == Some(true) && body["line"].as_u64().is_some_and(|line| line != 0) {
-            name = format!("{name} Line {}", body["line"]);
+        if format.line == Some(true) && body.line != 0 {
+            name = format!("{name} Line {}", body.line);
         }
 
         if format.module == Some(true)
@@ -551,7 +541,7 @@ impl Session {
             name = format!("{name} [{}]", file.to_string_lossy());
         }
 
-        body["name"] = name.into();
+        body.name = name;
     }
 
     fn scope_first_line(frame: &StackFrame) -> Option<u64> {
@@ -573,14 +563,10 @@ impl Session {
         (line > 0).then_some(line)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the body is a JSON object built here, and indexing an object by key inserts"
-    )]
     pub(super) async fn scopes(&mut self, arguments: Value) -> Result<Value, ErrorBody> {
         let arguments = parse::<ScopesArguments>(arguments, "scopes arguments")?;
         let context = self.frame_context(arguments.frame_id)?;
-        let mut scopes = Vec::new();
+        let mut scopes: Vec<ScopeDto> = Vec::new();
         let frame = self.frame_of(context).await;
         let scope_line = frame.as_ref().and_then(Self::scope_first_line);
 
@@ -609,31 +595,25 @@ impl Session {
                     let reference = self
                         .references
                         .variables(Variables::Scope { context, kind })?;
-                    let mut scope = json!({
-                        "name": name,
-                        "variablesReference": reference,
-                        "namedVariables": variables,
-                        "expensive": false,
+                    scopes.push(ScopeDto {
+                        name: name.to_owned(),
+                        presentation_hint: match kind {
+                            VariableKind::Parameter => Some("arguments"),
+                            VariableKind::Local => Some("locals"),
+                            _ => None,
+                        },
+                        variables_reference: reference,
+                        named_variables: Some(variables),
+                        expensive: false,
+                        line: scope_line.map(|line| self.line_to_client(line)),
                     });
-                    if let Some(line) = scope_line {
-                        scope["line"] = self.line_to_client(line).into();
-                    }
-                    let hint = match kind {
-                        VariableKind::Parameter => Some("arguments"),
-                        VariableKind::Local => Some("locals"),
-                        _ => None,
-                    };
-                    if let Some(hint) = hint {
-                        scope["presentationHint"] = hint.into();
-                    }
-                    scopes.push(scope);
                 }
             }
-            Err(error) => scopes.push(json!({
-                "name": format!("No variables: {}", error.format),
-                "variablesReference": 0,
-                "expensive": false,
-            })),
+            Err(error) => scopes.push(ScopeDto::simple(
+                format!("No variables: {}", error.format),
+                0,
+                false,
+            )),
         }
 
         let is_python = frame
@@ -644,9 +624,7 @@ impl Session {
             let reference = self
                 .references
                 .variables(Variables::InterpretedGlobals { context })?;
-            scopes.push(
-                json!({"name": "Globals", "variablesReference": reference, "expensive": true}),
-            );
+            scopes.push(ScopeDto::simple("Globals", reference, true));
         }
 
         if let Some((module, file)) = frame
@@ -658,23 +636,17 @@ impl Session {
                 module,
                 file,
             })?;
-            scopes.push(json!({
-                "name": "Statics",
-                "variablesReference": reference,
-                "expensive": true,
-            }));
+            scopes.push(ScopeDto::simple("Statics", reference, true));
         }
 
         if frame.is_none_or(|frame| frame.kind.has_registers()) {
             let reference = self
                 .references
                 .variables(Variables::Registers { context })?;
-            scopes.push(json!({
-                "name": "Registers",
-                "presentationHint": "registers",
-                "variablesReference": reference,
-                "expensive": true,
-            }));
+            scopes.push(ScopeDto {
+                presentation_hint: Some("registers"),
+                ..ScopeDto::simple("Registers", reference, true)
+            });
         }
 
         Ok(json!({"scopes": scopes}))
@@ -721,14 +693,13 @@ impl Session {
         let rows = self.rows(variables, window, options).await?;
 
         for row in &rows {
-            if let (Some(name), Some(path)) = (
-                row.get("name").and_then(Value::as_str),
-                row.get("evaluateName")
-                    .and_then(Value::as_str)
-                    .and_then(|path| microscope::Expression::parse(path).ok()),
-            ) {
+            if let Some(path) = row
+                .evaluate_name
+                .as_deref()
+                .and_then(|path| microscope::Expression::parse(path).ok())
+            {
                 self.references
-                    .record_path(list, name.to_owned(), context, path);
+                    .record_path(list, row.name.clone(), context, path);
             }
         }
 
@@ -740,7 +711,7 @@ impl Session {
         variables: Variables,
         window: Window,
         options: Options,
-    ) -> Result<Vec<Map<String, Value>>, ErrorBody> {
+    ) -> Result<Vec<VariableDto>, ErrorBody> {
         let context = variables.context();
         let handle = self.target_handle()?;
         let code = self.code();
@@ -826,7 +797,7 @@ impl Session {
         kind: VariableKind,
         window: Window,
         options: Options,
-    ) -> Result<Vec<Map<String, Value>>, ErrorBody> {
+    ) -> Result<Vec<VariableDto>, ErrorBody> {
         let snapshot = self.frame_variables(context).await?;
         let module = self
             .frame_of(context)
@@ -857,7 +828,7 @@ impl Session {
         listed: Vec<Listed>,
         context: StopContext,
         options: Options,
-    ) -> Result<Vec<Map<String, Value>>, ErrorBody> {
+    ) -> Result<Vec<VariableDto>, ErrorBody> {
         listed
             .into_iter()
             .map(|entry| match entry {
@@ -877,7 +848,7 @@ impl Session {
         item: Item<'_>,
         context: StopContext,
         options: Options,
-    ) -> Result<Map<String, Value>, ErrorBody> {
+    ) -> Result<VariableDto, ErrorBody> {
         let handle = self.target_handle()?;
         let code = self.code();
         let row = presenter(&handle, &code, options).row(item, context);

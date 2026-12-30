@@ -23,7 +23,7 @@ async fn signals_are_named_and_follow_gdbs_default_policy() {
     assert_eq!(microscope::signal_named("SIGNOPE"), None);
     assert_eq!(microscope::signal_codes().count(), 64);
 
-    let mut scenario = Scenario::launch("signal-policy");
+    let mut scenario = Scenario::launch_mode("c-signals", "policy");
     let mut events = scenario.handle().subscribe();
 
     assert!(matches!(
@@ -62,7 +62,7 @@ async fn signals_are_named_and_follow_gdbs_default_policy() {
 
 #[tokio::test]
 async fn policies_decide_what_stops_is_reported_and_is_delivered() {
-    let mut scenario = Scenario::launch("signal-policy");
+    let mut scenario = Scenario::launch_mode("c-signals", "policy");
     let handle = scenario.handle().clone();
 
     for signal in [0, 65] {
@@ -399,7 +399,7 @@ async fn go_preemption_signals_never_stop_the_program() {
 
 #[tokio::test]
 async fn a_program_trap_stops_as_the_programs_and_resumes_after_it() {
-    let mut scenario = Scenario::launch("program-trap");
+    let mut scenario = Scenario::launch_mode("c-signals", "program-trap");
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::ProgramBreakpoint { .. }

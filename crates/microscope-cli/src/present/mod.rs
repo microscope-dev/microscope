@@ -8,8 +8,10 @@ pub mod format;
 pub mod frames;
 pub mod ptype;
 pub mod syscalls;
+pub mod table;
 pub mod tasks;
 pub mod terminal;
+pub mod units;
 pub mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -208,10 +210,10 @@ impl Presenter<'_> {
                 presentation,
                 ..
             } => {
+                let children = value::walk::effective_children(children, presentation.as_deref());
                 let presented = presentation
                     .as_deref()
                     .filter(|presentation| presentation.shape != PresentedShape::Raw);
-                let children = presented.map_or(children, |presentation| &presentation.children);
                 let expand = if let ValueChildren::Available(children) = children {
                     let (counts, indexed) = counts(children, value);
                     Some(Expand::Children {
@@ -451,10 +453,7 @@ impl Presenter<'_> {
             ..
         } = &pointee.state
         {
-            let children = presentation
-                .as_deref()
-                .filter(|presentation| presentation.shape != PresentedShape::Raw)
-                .map_or(children, |presentation| &presentation.children);
+            let children = value::walk::effective_children(children, presentation.as_deref());
             if let ValueChildren::Available(children) = children {
                 return self
                     .children(context, children.clone(), path.as_ref(), window)
@@ -532,18 +531,22 @@ impl Presenter<'_> {
         };
 
         let end = end.min(start.saturating_add(window.count));
-        let mut rows = Vec::new();
-        let mut offset = start;
-
-        while offset < end {
-            let limit = u32::try_from(end - offset).unwrap_or(PAGE).min(PAGE);
-            let page = self
-                .handle
-                .value_children(reference.clone(), ValueChildQuery { offset, limit })
-                .await?;
-
-            for child in page.children.iter().filter(|child| shown(child)) {
-                rows.push(self.listed(
+        let mut limits = InspectionLimits::default();
+        let pages = value::walk::read_children_pages(
+            self.handle,
+            &reference,
+            start,
+            end.saturating_sub(start),
+            &mut limits,
+            false,
+        )
+        .await?;
+        let mut rows: Vec<Listed> = pages
+            .children
+            .iter()
+            .filter(|child| shown(child))
+            .map(|child| {
+                self.listed(
                     Item {
                         name: &child_name(child),
                         path: child_path(path, child),
@@ -553,19 +556,12 @@ impl Presenter<'_> {
                         declaration: None,
                     },
                     context,
-                ));
-            }
+                )
+            })
+            .collect();
 
-            if let Some(exhaustion) = page.completion.exhaustion() {
-                rows.push(Listed::Truncated(limit_text(exhaustion)));
-                break;
-            }
-
-            if page.children.is_empty() {
-                break;
-            }
-
-            offset += page.children.len() as u64;
+        if let Some(exhaustion) = pages.exhaustion {
+            rows.push(Listed::Truncated(limit_text(exhaustion)));
         }
 
         Ok(rows)

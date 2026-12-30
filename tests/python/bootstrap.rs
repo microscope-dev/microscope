@@ -1,4 +1,4 @@
-use microscope::{BreakpointSpec, CodeRole, LineNumber, StopReason};
+use microscope::{BreakpointSpec, CodeRole, StopReason};
 
 use crate::session::PythonSession;
 use crate::support::python;
@@ -68,11 +68,8 @@ async fn launch_bootstrap_is_invisible_and_takes_breakpoints(interpreter: &str) 
         );
     }
 
-    let text = std::fs::read_to_string(python::fixture(FIXTURE)).expect("read the fixture");
-    let line = text
-        .lines()
-        .position(|line| line.ends_with("# LOOP_LINE"))
-        .expect("a marked line");
+    let path = python::fixture(FIXTURE);
+    let line = crate::support::line_number(&path, "# LOOP_LINE");
 
     session
         .scenario
@@ -81,10 +78,7 @@ async fn launch_bootstrap_is_invisible_and_takes_breakpoints(interpreter: &str) 
             session
                 .scenario
                 .handle()
-                .add_breakpoint(BreakpointSpec::Source {
-                    path: python::fixture(FIXTURE),
-                    line: LineNumber::new(line as u64 + 1).expect("a one-based line"),
-                }),
+                .add_breakpoint(BreakpointSpec::Source { path, line }),
         )
         .await;
     let reason = session.finish_run().await;

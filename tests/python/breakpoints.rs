@@ -6,16 +6,7 @@ use microscope::{
 use tokio::sync::broadcast;
 
 use crate::session::{PythonSession, as_integer};
-use crate::support::python;
-
-fn line_of(fixture: &str, marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(python::fixture(fixture)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.contains(marker))
-        .expect("a marked line");
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
-}
+use crate::support::{line_number, python};
 
 fn pending() -> BreakpointOptions {
     BreakpointOptions {
@@ -59,13 +50,16 @@ const PLANTED: [Planted; 13] = [
 
 impl Planted {
     fn request(self) -> (BreakpointSpec, BreakpointOptions) {
-        let main = |marker| BreakpointSpec::Source {
-            path: python::fixture("breakpoints.py"),
-            line: line_of("breakpoints.py", marker),
+        let main = |marker| {
+            let path = python::fixture("breakpoints.py");
+            BreakpointSpec::Source {
+                line: line_number(&path, marker),
+                path,
+            }
         };
         let later = |path: std::path::PathBuf| BreakpointSpec::Source {
             path,
-            line: line_of("breakpoints_later.py", "LATER_LINE"),
+            line: line_number(&python::fixture("breakpoints_later.py"), "LATER_LINE"),
         };
         let function = |name: &str| BreakpointSpec::Function(format!("py:{name}"));
         let condition = |text| BreakpointOptions {
@@ -288,7 +282,7 @@ fn logged_integers(parts: &[LogPart]) -> Vec<i128> {
 }
 
 async fn every_kind_of_breakpoint(build: &str) {
-    let main = |marker| Some(line_of("breakpoints.py", marker));
+    let main = |marker| Some(line_number(&python::fixture("breakpoints.py"), marker));
     let (mut run, reason) = Run::launch(build).await;
     let context = run.session.context();
 
@@ -337,8 +331,14 @@ async fn every_kind_of_breakpoint(build: &str) {
             (Planted::LaterDirectory, 1),
         ],
     );
-    run.assert_frame("later", Some(line_of("breakpoints_later.py", "LATER_LINE")))
-        .await;
+    run.assert_frame(
+        "later",
+        Some(line_number(
+            &python::fixture("breakpoints_later.py"),
+            "LATER_LINE",
+        )),
+    )
+    .await;
     assert_eq!(run.integer("value").await, 7, "{context}");
 
     let reason = run.resume().await;
@@ -388,25 +388,12 @@ async fn every_kind_of_breakpoint(build: &str) {
     run.session.shutdown().await;
 }
 
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_12() {
-    every_kind_of_breakpoint("3.12").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_14() {
-    every_kind_of_breakpoint("3.14").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_3_14t() {
-    every_kind_of_breakpoint("3.14t").await;
-}
-
-#[tokio::test]
-async fn every_kind_of_breakpoint_on_standalone_3_14() {
-    every_kind_of_breakpoint("standalone-3.14").await;
-}
+crate::support::matrix_test!(async every_kind_of_breakpoint => [
+    every_kind_of_breakpoint_on_3_12 => "3.12",
+    every_kind_of_breakpoint_on_3_14 => "3.14",
+    every_kind_of_breakpoint_on_3_14t => "3.14t",
+    every_kind_of_breakpoint_on_standalone_3_14 => "standalone-3.14",
+]);
 
 #[tokio::test]
 async fn builtin_breakpoint_works_alongside_microscope_breakpoint() {
@@ -756,9 +743,10 @@ async fn python_conditions_match_cpython_across_all_48_expressions() {
 
     let valid_cases = VALID_COND_CASES;
 
+    let cond_fixture = python::fixture("cond_matrix.py");
     let spec = BreakpointSpec::Source {
-        path: python::fixture("cond_matrix.py"),
-        line: line_of("cond_matrix.py", "HERE"),
+        line: line_number(&cond_fixture, "HERE"),
+        path: cond_fixture,
     };
     let requests: Vec<_> = valid_cases
         .iter()
@@ -823,7 +811,7 @@ async fn python_conditions_match_cpython_across_all_48_expressions() {
 
     let ms_bin = crate::support::microscope_bin();
     let fixture = python::fixture("cond_matrix.py");
-    let here_line = line_of("cond_matrix.py", "HERE").get();
+    let here_line = line_number(&fixture, "HERE").get();
     for (expr, expected_err) in [
         ("undefined_name == 1", "NameError"),
         ("i == 3 && name == \"ann\"", "SyntaxError"),
@@ -864,10 +852,11 @@ async fn condition_on_oneline_loop_and_comprehension_stops_at_matching_iteration
     let requests = ["FOR_LINE", "COMP_LINE", "TWO_LINE"]
         .into_iter()
         .map(|marker| {
+            let path = python::fixture("oneline_loop.py");
             (
                 BreakpointSpec::Source {
-                    path: python::fixture("oneline_loop.py"),
-                    line: line_of("oneline_loop.py", marker),
+                    line: line_number(&path, marker),
+                    path,
                 },
                 BreakpointOptions {
                     condition: Some(Condition::parse_runtime("i == 50").expect("condition")),
@@ -905,11 +894,12 @@ async fn condition_on_oneline_loop_and_comprehension_stops_at_matching_iteration
 
 #[tokio::test]
 async fn false_condition_in_tight_loop_evaluates_in_process_without_trapping() {
+    let fixture = python::fixture("false_cond_cost.py");
     let requests = vec![
         (
             BreakpointSpec::Source {
-                path: python::fixture("false_cond_cost.py"),
-                line: line_of("false_cond_cost.py", "FALSE_COND_LINE"),
+                line: line_number(&fixture, "FALSE_COND_LINE"),
+                path: fixture.clone(),
             },
             BreakpointOptions {
                 condition: Some(Condition::parse_runtime("i == -1").expect("condition")),
@@ -918,8 +908,8 @@ async fn false_condition_in_tight_loop_evaluates_in_process_without_trapping() {
         ),
         (
             BreakpointSpec::Source {
-                path: python::fixture("false_cond_cost.py"),
-                line: line_of("false_cond_cost.py", "DONE_LINE"),
+                line: line_number(&fixture, "DONE_LINE"),
+                path: fixture,
             },
             pending(),
         ),

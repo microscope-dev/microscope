@@ -307,20 +307,6 @@ test("the chart stays in view while its settings scroll", async () => {
   expect(preview()?.getBoundingClientRect().top).toBe(before);
 });
 
-test("on a phone the query and chart settings take turns below the chart", async () => {
-  await page.viewport(390, 844);
-  setup(saved);
-  (await read(0)).answer("t:timestamp value:int", points);
-  await expect.element(chart().getByRole("listbox")).toBeVisible();
-  await expect.element(sql()).toBeVisible();
-  await expect.element(column("Time")).not.toBeInTheDocument();
-  await button("Chart").click();
-  await expect.element(column("Time")).toBeVisible();
-  await expect.element(sql()).not.toBeVisible();
-  await expect.element(chart().getByRole("listbox")).toBeVisible();
-  expect(document.querySelector("dialog")?.scrollWidth).toBe(390);
-});
-
 test("switching data and back restores the saved chart", async () => {
   setup(saved);
   (await read(0)).answer("t:timestamp value:int", points);

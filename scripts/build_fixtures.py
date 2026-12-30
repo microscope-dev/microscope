@@ -1175,9 +1175,9 @@ def _wave_a_shared_libs(gcc_meta: str, rust_sdk_meta: str) -> list[tuple]:
 
 def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
     wave_a: list[tuple] = []
-    for name in ("basic", "attach", "signal-query-filter", "attach-restart", "attach-fork", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "signal-policy", "signals", "fatal-signal", "interrupt", "memfd-exec", "fork", "fork-orphans", "vfork", "signal-altstack", "program-trap", "job-control", "reexec", "exec-target", "process-tree"):
+    for name in ("basic", "attach", "signal-query-filter", "c-lifecycle", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "c-signals", "fatal-signal", "fork", "reexec", "exec-target", "process-tree"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE))
-    for name in ("attach-threads", "attach-sleepers", "attach-clones", "attach-exited-leader", "attach-leader-exits", "syscalls", "exited-leader", "threads", "thread-burst", "vfork-threads", "thread-exec", "exec-other", "hot-calls", "thread-stress"):
+    for name in ("attach-threads", "c-threads", "syscalls", "threads", "thread-exec", "exec-other", "hot-calls"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE_PT))
     for src, pref in (("records.c", "records-c"), ("enums.c", "enums-c"), ("variables-parameters.c", "variables-parameters"), ("frames.c", "frames")):
         for comp in ("gcc", "clang"):
@@ -1200,7 +1200,7 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         wave_a.append(task(build_c, comp, C_DIR / "watch-locals.c", OUT / f"watch-locals-{comp}-o0", *D5_O0_FP_PT))
         wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o0", *D5_O0_FP))
         wave_a.append(task(build_c, comp, C_DIR / "variables.c", OUT / f"variables-{comp}-o2", "-O2", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer", "-fPIE", "-pie"))
-    for name in ("hit-count-threads", "hit-count-spin", "hit-count-signals", "trap-jump", "watch-threads", "watch-steady", "watch-attach", "variables-threads"):
+    for name in ("hit-count-threads", "c-traps", "watch-threads", "watch-steady"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *D5_O0_FP_PT))
     for comp, src, name, fl in [
         ("gcc", "basic.c", "basic-relocated", (*O0_PIE, f"-ffile-prefix-map={ROOT}=/nonexistent/microscope")),
@@ -1208,16 +1208,13 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "basic.c", "basic-split-dwarf", ("-O0", "-g3", "-gsplit-dwarf", "-fPIE", "-pie")),
         ("gcc", "basic.c", "basic.o", ("-O0", "-g3", "-c")),
         ("musl-gcc", "attach-threads.c", "attach-threads-musl", O0_PIE_PT),
-        ("gcc", "syscall-sweep.c", "syscall-sweep", ("-O1", "-g")),
         ("gcc", "syscall-burst.c", "syscall-burst", ("-O2", "-g")),
         ("gcc", "syscall-load.c", "syscall-load", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
         ("gcc", "syscall-exceptions.c", "syscall-exceptions", ("-O1", "-g", "-fno-omit-frame-pointer")),
         ("gcc", "profile-calls.c", "profile-calls", ("-O2", "-g", "-fno-omit-frame-pointer")),
         ("gcc", "refuse-ptrace.c", "refuse-ptrace", ("-O2", "-g")),
         ("gcc", "profile-kernel.c", "profile-kernel", ("-O2", "-g", "-fno-omit-frame-pointer")),
-        ("gcc", "profile-bigframe.c", "profile-bigframe", ("-O2", "-g", "-fomit-frame-pointer")),
         ("gcc", "profile-inline.c", "profile-inline", ("-O2", "-g", "-fno-omit-frame-pointer")),
-        ("gcc", "profile-deep.c", "profile-deep", ("-O2", "-g", "-fno-omit-frame-pointer")),
         ("clang", "profile-inline.c", "profile-inline-clang-split", ("-O2", "-g", "-gsplit-dwarf", "-fdebug-compilation-dir=.", "-fno-omit-frame-pointer")),
         ("gcc", "catch.c", "catch-gcc-o0", D5_O0_FP_PT),
         ("clang", "catch.c", "catch-clang-o2-nopie", ("-g3", "-gdwarf-5", "-pthread", "-O2", "-fomit-frame-pointer", "-no-pie")),
@@ -1236,7 +1233,7 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "variables-static.c", "variables-static-gcc-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),
         ("gcc", "shared/main.c", "globals-shared", (*D5_O0_FP, "-ldl")),
         ("gcc", "code-copy.c", "code-copy", ("-O2", "-g3", "-gdwarf-5", "-fPIE", "-pie")),
-        ("gcc", "null-call.c", "null-call", D5_O0_FP),
+        ("gcc", "c-stepping.c", "c-stepping", D5_O0_FP),
         ("musl-gcc", "threads.c", "threads-musl", O0_PIE_PT),
         ("musl-gcc", "threads.c", "threads-musl-static", ("-O0", "-g3", "-static", "-pthread")),
         ("gcc", "strings.c", "strings-c-gcc-o0", O0_PIE),
@@ -1272,21 +1269,15 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "profile-stacks.c", "profile-stacks-gcc-mold", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-fuse-ld=mold", "-pthread")),
         ("gcc", "profile-attach.c", "profile-attach-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
         ("clang", "profile-attach.c", "profile-attach-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-        ("gcc", "profile-attach-children.c", "profile-attach-children-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
+        ("gcc", "c-profile-o0.c", "c-profile-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
+        ("gcc", "c-profile-o2.c", "c-profile-o2", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("gcc", "profile-signals.c", "profile-signals-gcc-o0", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("clang", "profile-signals.c", "profile-signals-clang-o2-nofp", ("-O2", "-g3", "-fomit-frame-pointer", "-fPIE", "-pie")),
-        ("gcc", "profile-vdso.c", "profile-vdso", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("gcc", "profile-undescribed.c", "profile-undescribed", ("-O2", "-g3", "-mno-red-zone", "-fno-pie", "-no-pie")),
-        ("gcc", "profile-moved-jit.c", "profile-moved-jit", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-        ("gcc", "profile-phases.c", "profile-phases", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-        ("gcc", "profile-offcpu.c", "profile-offcpu", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
         ("gcc", "profile-switches.c", "profile-switches", ("-O1", "-g", "-fno-omit-frame-pointer", "-pthread")),
         ("gcc", "profile-moments.c", "profile-moments", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
         ("gcc", "profile-slow-load.c", "profile-slow-load", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls", "-fPIE", "-pie")),
-        ("gcc", "profile-recursion.c", "profile-recursion", ("-O1", "-g", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls")),
         ("gcc", "overhead.c", "overhead", ("-O2", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie", "-pthread")),
-        ("gcc", "step-over-libc.c", "step-over-libc", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
-        ("gcc", "orphan-frames.c", "orphan-frames", ("-O0", "-g3", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("gcc", "assembly-after-code.c", "assembly-after-code", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("gcc", "undescribed-caller.c", "undescribed-caller", ("-O0", "-g3", "-fno-toplevel-reorder", "-fno-omit-frame-pointer", "-fPIE", "-pie")),
         ("gcc", "freestanding-entry.c", "freestanding-entry", ("-O0", "-g3", "-static", "-nostdlib", "-fno-pie", "-no-pie", "-fno-stack-protector")),
@@ -1307,7 +1298,6 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
         ("gcc", "watch-steady.c", "watch-steady-spin", (*D5_O0_FP_PT, "-DSPIN")),
         ("gcc", "watch-slot-thief.c", "watch-slot-thief-main", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=3")),
         ("gcc", "watch-slot-thief.c", "watch-slot-thief-worker", ("-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-pthread", "-DSTOLEN_SLOTS=4", "-DSTOLEN_BY_WORKER")),
-        ("gcc", "watch-orphaner.c", "watch-orphaner", ("-O0", "-g")),
         ("gcc", "vdso.c", "vdso-gcc-o0", D5_O0_FP),
         ("gcc", "vdso.c", "vdso-gcc-o2", D5_O2_NOFP),
         ("clang", "vdso.c", "vdso-clang-o2-nopie", ("-O2", "-g3", "-gdwarf-5", "-fomit-frame-pointer", "-no-pie")),

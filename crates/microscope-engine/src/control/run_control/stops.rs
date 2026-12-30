@@ -189,7 +189,7 @@ fn arrive_unstopped<P: LiveTraceOps>(
         return reach_plan_site(ctrl, pid, address, kind);
     }
 
-    if super::super::inspector::addons::reach_native_entry(ctrl, pid, address) {
+    if super::super::inspector::steps::reach_native_entry(ctrl, pid, address) {
         return if barrier_active(ctrl) {
             finish_barrier_if_ready(ctrl)
         } else {
@@ -278,7 +278,7 @@ fn reach_plan_site<P: LiveTraceOps>(
     super::super::stepping::note_returned_activation(ctrl, pid, mode)?;
 
     if super::super::runtime_steps::source_step_returned_to_runtime(ctrl, pid, mode)?
-        || super::super::inspector::addons::native_step_returned_to_javascript(ctrl, pid, mode)?
+        || super::super::inspector::steps::native_step_returned_to_javascript(ctrl, pid, mode)?
     {
         super::super::stepping::let_step_run_on(ctrl)?;
         super::super::internal_stops::queue_internal_edit(ctrl, Edit::ReturnToRuntime { pid })?;
@@ -315,8 +315,7 @@ fn note_internal_sites<P: LiveTraceOps>(
         super::super::libraries::queue_module_refresh(ctrl)?;
     }
 
-    super::super::stack_watches::note_stack_move(ctrl, pid, address)?;
-    super::super::interpreted_watches::note_interpreted_move(ctrl, pid, address)?;
+    super::super::watchpoints::note_movable_watch(ctrl, pid, address)?;
     super::super::indirect::note_resolver(ctrl, pid, address)?;
     super::super::inspector::note_inspector_hook(ctrl, pid, address)
 }

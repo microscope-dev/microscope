@@ -502,34 +502,27 @@ pub(super) fn module_json(record: &LoadedModuleRecord, image: Option<&ModuleImag
 }
 
 pub fn source_json(path: &Path) -> Value {
-    json!({
-        "name": path.file_name().map(|name| name.to_string_lossy().into_owned()),
-        "path": path.display().to_string(),
-    })
+    super::protocol::to_value(&super::protocol::SourceDto::from_path(path))
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the source is a JSON object built here, and indexing an object by key inserts"
-)]
 pub(super) fn loaded_source_json(path: &Path, kind: LoadedSourceKind) -> Value {
-    let mut source = source_json(path);
+    let mut source = super::protocol::SourceDto::from_path(path);
     match kind {
         LoadedSourceKind::Script => {
-            source["origin"] = "script".into();
-            source["presentationHint"] = "normal".into();
+            source.origin = Some("script");
+            source.presentation_hint = Some("normal");
         }
         LoadedSourceKind::Program => {}
         LoadedSourceKind::NodeModules => {
-            source["origin"] = "node_modules".into();
-            source["presentationHint"] = "deemphasize".into();
+            source.origin = Some("node_modules");
+            source.presentation_hint = Some("deemphasize");
         }
         LoadedSourceKind::Runtime => {
-            source["origin"] = "runtime".into();
-            source["presentationHint"] = "deemphasize".into();
+            source.origin = Some("runtime");
+            source.presentation_hint = Some("deemphasize");
         }
     }
-    source
+    super::protocol::to_value(&source)
 }
 
 pub(super) fn classify_script(path: &Path) -> LoadedSourceKind {

@@ -884,7 +884,7 @@ mod tests {
     fn sealed(calls: &Calls, pool: &LocationsBuilder) -> crate::image::Image {
         let mut builder = crate::image::Builder::new(microscope_core::TargetDescription::X86_64);
         let mut strings = crate::image::StringsBuilder::default();
-        pool.add_to(&mut builder);
+        pool.add_to(&mut builder).unwrap();
         calls::add_to(&mut builder, &mut strings, calls).expect("the calls fit");
         builder.bytes(crate::image::TableKind::Strings, strings.into_bytes());
 

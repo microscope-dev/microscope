@@ -1,34 +1,25 @@
-use microscope::{BreakpointOptions, BreakpointSpec, LineNumber, StepKind, StopReason};
+use microscope::{BreakpointOptions, BreakpointSpec, StepKind, StopReason};
 
 use crate::oracle::{self, Command, Pause, Planted, Skipping};
 use crate::session::{MATRIX, NodeSession};
-use crate::support::{Scenario, node};
+use crate::support::{Scenario, line_number, node};
 
 const FIXTURE: &str = "addon-steps.js";
 
-fn marked(text: &str, marker: &str) -> u64 {
-    let index = text
-        .lines()
-        .position(|line| line.contains(marker))
-        .unwrap_or_else(|| panic!("no line marked {marker}"));
-    index as u64 + 1
-}
-
 fn script_line(marker: &str) -> u64 {
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    marked(&text, &format!("// {marker}"))
+    line_number(&node::fixture(FIXTURE), &format!("// {marker}")).get()
 }
 
 fn addon_line(marker: &str) -> u64 {
-    let text = std::fs::read_to_string(node::fixture("addon.c")).expect("read the addon");
-    marked(&text, &format!("/* {marker} */"))
+    line_number(&node::fixture("addon.c"), &format!("/* {marker} */")).get()
 }
 
 fn breakpoint(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
+    let path = node::fixture(FIXTURE);
     (
         BreakpointSpec::Source {
-            path: node::fixture(FIXTURE),
-            line: LineNumber::new(script_line(marker)).expect("a line"),
+            line: line_number(&path, &format!("// {marker}")),
+            path,
         },
         BreakpointOptions {
             pending: true,
@@ -181,12 +172,7 @@ async fn check_builds(nixpkgs: bool) {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-#[tokio::test]
-async fn steps_enter_an_addons_c_functions_and_come_back_where_v8_does() {
-    check_builds(false).await;
-}
-
-#[tokio::test]
-async fn steps_enter_an_addons_c_functions_and_come_back_on_nixpkgs_builds() {
-    check_builds(true).await;
-}
+crate::support::matrix_test!(async check_builds => [
+    steps_enter_an_addons_c_functions_and_come_back_where_v8_does => false,
+    steps_enter_an_addons_c_functions_and_come_back_on_nixpkgs_builds => true,
+]);

@@ -226,6 +226,12 @@ impl<T: IntoBytes + Immutable> AsBytes for Vec<T> {
     }
 }
 
+impl AsBytes for rkyv::util::AlignedVec {
+    fn bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 pub struct Tables<'a, F: Format> {
     tables: Vec<(F::Kind, usize, usize, TableBytes<'a>)>,
 }

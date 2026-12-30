@@ -29,14 +29,15 @@ pub mod syscalls;
 pub(crate) mod task;
 #[cfg(test)]
 mod task_tests;
+#[cfg(test)]
+mod test_util;
 pub(crate) mod threads;
 pub(crate) mod tid_map;
 pub mod types;
 pub mod wire;
 
 use std::collections::BTreeMap;
-use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd as _, BorrowedFd};
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -50,17 +51,16 @@ use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NamedProcess, ProcessId, Result};
 
 pub use debug_modules::in_system_cache;
+#[cfg(test)]
+pub use host::bind_unlistening_tcp_socket;
 pub(crate) use host::process_exe_link;
 pub use host::{
     ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,
     hardware_cycles_error_detail, host_cpu_model, jit_identify, list_attachable_processes,
     listening_tcp_ports, load_system_cached_module, loopback_listeners, mapped_executable_paths,
     monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
-    poll_socket_and_wake, process_began_by, process_cmdline, process_environ,
-    process_executable_path, set_tcp_quickack,
+    process_began_by, process_cmdline, process_environ, process_executable_path, set_tcp_quickack,
 };
-#[cfg(test)]
-pub use host::{bind_unlistening_tcp_socket, has_thread_named};
 pub use sys::{
     ProcessSummary, ProcessTaskStats, hostname, list_listening_loopback_sockets,
     list_listening_tcp_ports, os_product_version, process_task_stats,
@@ -329,83 +329,7 @@ pub fn attached_process_threads(
     ProcessHandle::from_pid(pid).attached_threads()
 }
 
-/// Self-pipe wakeup primitive mirroring Linux `eventfd` for the CDP transport.
-pub struct WakeSignal {
-    reader: io::PipeReader,
-    writer: io::PipeWriter,
-}
-
-impl WakeSignal {
-    pub fn new() -> io::Result<Self> {
-        let (reader, writer) = io::pipe()?;
-        sys::set_nonblocking(reader.as_fd())?;
-        sys::set_nonblocking(writer.as_fd())?;
-        Ok(Self { reader, writer })
-    }
-
-    pub fn signal(&self) {
-        let mut writer = &self.writer;
-        let _ = writer.write(&[1_u8]);
-    }
-
-    pub fn drain(&self) {
-        let mut reader = &self.reader;
-        let mut buf = [0_u8; 64];
-        while reader.read(&mut buf).is_ok_and(|n| n > 0) {}
-    }
-
-    #[must_use]
-    pub fn as_fd(&self) -> BorrowedFd<'_> {
-        self.reader.as_fd()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asleep {
-    pub number: u32,
-    pub args: [u64; 6],
-    pub stack_pointer: u64,
-    pub instruction: u64,
-    record: Vec<u8>,
-}
-
-#[cfg(test)]
-impl Asleep {
-    #[must_use]
-    pub fn from_record(record: &[u8]) -> Option<Self> {
-        let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
-        let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
-            return None;
-        };
-        let decimal = |bytes: &[u8]| -> Option<u64> {
-            if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-                return None;
-            }
-            std::str::from_utf8(bytes).ok()?.parse().ok()
-        };
-        let hex = |field: &[u8]| -> Option<u64> {
-            let digits = field.strip_prefix(b"0x")?;
-            (!digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit))
-                .then(|| u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok())
-                .flatten()
-        };
-        let number = u32::try_from(decimal(number)?).ok()?;
-        if arguments.len() != 6 {
-            return None;
-        }
-        let mut args = [0_u64; 6];
-        for (slot, field) in args.iter_mut().zip(arguments) {
-            *slot = hex(field)?;
-        }
-        Some(Self {
-            number,
-            args,
-            stack_pointer: hex(stack_pointer)?,
-            instruction: hex(instruction)?,
-            record: record.to_vec(),
-        })
-    }
-}
+pub use crate::backend::types::Asleep;
 
 #[derive(Debug)]
 pub struct ThreadFiles {

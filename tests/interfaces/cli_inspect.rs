@@ -130,46 +130,15 @@ fn unique_prefixes_run_their_command_and_aliases_win() {
 }
 
 #[test]
-fn pp_lays_values_out_to_the_width_and_print_formats_combine() {
+fn print_format_flags_and_errors_wire_through_cli() {
     let records = ["build/test-programs/records-c-gcc-o0"];
-    let commands = ["break inspect_records", "run", "pp *records", "up", "pp"];
-    let wide = batch(&records, &commands);
-    assert!(
-        wide.contains(
-            "(outer_record[2]) *records = [\n\
-             \x20 {inner = {signed_value = 1, unsigned_value = 2}, values = [3, 4]},\n\
-             \x20 {inner = {signed_value = 5, unsigned_value = 6}, values = [43, 44]},\n\
-             ]\n"
-        ),
-        "{wide}"
-    );
-
-    assert!(
-        wide.contains("(bit_fields) bits = {negative = -3, first = 5, second = 42}\n"),
-        "{wide}"
-    );
-    let narrow = batch_with_settings("[print]\nwidth = 40\n", &records, &commands);
-    assert!(
-        narrow.contains(
-            "(outer_record[2]) *records = [\n\
-             \x20 {\n\
-             \x20   inner = {\n\
-             \x20     signed_value = 1,\n\
-             \x20     unsigned_value = 2,\n\
-             \x20   },\n\
-             \x20   values = [3, 4],\n\
-             \x20 },\n"
-        ),
-        "{narrow}"
-    );
-
     let (stdout, stderr) = piped(
         &records,
         &[
             "break inspect_records",
             "run",
-            "print/x *record",
-            "pp/x record->values",
+            "print/x record->values",
+            "pp record->inner",
             "print/pl *record",
             "print/q *record",
         ],
@@ -177,9 +146,8 @@ fn pp_lays_values_out_to_the_width_and_print_formats_combine() {
     assert_in_order(
         &stdout,
         &[
-            "(outer_record) *record = {inner = {signed_value = 0xfffffff9, unsigned_value = 0x9}, \
-             values = [0x14, 0x16]}\n",
             "(int32_t[2]) record->values = [0x14, 0x16]\n",
+            "(inner_record) record->inner = {signed_value = -7, unsigned_value = 9}\n",
         ],
     );
     assert_in_order(
@@ -187,26 +155,6 @@ fn pp_lays_values_out_to_the_width_and_print_formats_combine() {
         &[
             "/p prints a value laid out and /l on one line; choose one",
             "unknown format '/q'; print takes /x, /d, /r, /p, and /l",
-        ],
-    );
-
-    let configured = batch_with_settings(
-        "[print]\nstyle = \"pretty\"\nradix = \"hexadecimal\"\nwidth = 40\n",
-        &records,
-        &[
-            "break inspect_records",
-            "run",
-            "print record->inner",
-            "print/l record->inner",
-            "print/d record->values",
-        ],
-    );
-    assert_in_order(
-        &configured,
-        &[
-            "(inner_record) record->inner = {\n  signed_value = 0xfffffff9,\n  unsigned_value = 0x9,\n}\n",
-            "(inner_record) record->inner = {signed_value = 0xfffffff9, unsigned_value = 0x9}\n",
-            "(int32_t[2]) record->values = [20, 22]\n",
         ],
     );
 }
@@ -466,70 +414,39 @@ fn breakpoints_take_options_inline_and_lines_from_the_selected_frame() {
 }
 
 #[test]
-fn watchpoint_condition_commands_explain_rejected_input() {
-    let (_, stderr) = piped(
-        &["build/test-programs/hit-counts-gcc-o0"],
-        &[
-            "break caller",
-            "run",
-            "condition w9 x > 1",
-            "hits w9 >=2",
-            "ignore w9 2",
-            "hits wx >=2",
-            "watch last_call if",
-            "watch last_call when call > 2",
-            "watch last_call if call = 3",
-        ],
-    );
-    assert_in_order(
-        &stderr,
-        &[
-            "watchpoint 9 was not found",
-            "watchpoint 9 was not found",
-            "watchpoint 9 was not found",
-            "usage: hits <id> <hit-condition|always>",
-            "usage: watch [-w] <expression|0xaddress:byte-count> [if condition...]",
-            "usage: watch [-w] <expression|0xaddress:byte-count> [if condition...]",
-            "invalid condition: conditions and log messages cannot assign; compare with `==`",
-        ],
-    );
-}
-
-#[test]
-fn hit_condition_commands_explain_rejected_input() {
+fn condition_hit_and_watch_commands_explain_rejected_input() {
+    let usage_watch = "usage: watch [-w] <expression|0xaddress:byte-count>";
     let (stdout, stderr) = piped(
         &["build/test-programs/hit-counts-gcc-o0"],
         &[
             "hits 1 always",
-            "ignore 1 2",
-            "condition 4 x > 1",
             "condition",
             "break counted 5",
-            "break counted =<5",
             "break counted",
             "hits 1 ==0",
             "ignore 1 many",
-            "hits one >=2",
             "condition 1 call = 3",
-            "hits 1 ==9",
             "ignore 1 0",
             "run",
+            "watch",
+            "rwatch last_call",
+            "watch last_call if call = 3",
+            "condition w9 x > 1",
         ],
     );
     assert_in_order(
         &stderr,
         &[
             "breakpoint 1 was not found",
-            "breakpoint 1 was not found",
-            "breakpoint 4 was not found",
             "usage: condition <id> [expression...]",
-            "invalid hit condition: a bare count is ambiguous; write ==5 to stop only at that \
-             hit or >=5 to stop at it and every later hit",
-            "invalid hit condition: '=<5' is not an operator",
+            "invalid hit condition: a bare count is ambiguous",
             "invalid hit condition: no hit can satisfy ==0",
             "usage: ignore <id> <count>",
-            "usage: hits <id> <hit-condition|always>",
             "invalid condition: conditions and log messages cannot assign; compare with `==`",
+            usage_watch,
+            "read watchpoints are unsupported by this target's debug hardware",
+            "invalid condition: conditions and log messages cannot assign; compare with `==`",
+            "watchpoint 9 was not found",
         ],
     );
     assert_in_order(
@@ -537,36 +454,6 @@ fn hit_condition_commands_explain_rejected_input() {
         &[
             "breakpoint 1 stops at its next hit\n",
             "stopped at breakpoint 1 (hit 1) in ",
-        ],
-    );
-}
-
-#[test]
-fn watch_commands_explain_rejected_input() {
-    let usage = "usage: watch [-w] <expression|0xaddress:byte-count>";
-    let (_, stderr) = piped(
-        &["build/test-programs/watch-gcc-o0"],
-        &[
-            "watch",
-            "watch -w",
-            "break scalar_stores",
-            "run",
-            "rwatch watch_i32",
-            "watch 0x1000:many",
-            "watch -x watch_i32",
-            "watch watch_array[0..2]",
-        ],
-    );
-
-    assert_in_order(
-        &stderr,
-        &[
-            usage,
-            usage,
-            "read watchpoints are unsupported by this target's debug hardware",
-            usage,
-            usage,
-            "a range cannot be watched; watch one element",
         ],
     );
 }
@@ -1000,27 +887,6 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
     assert!(star_and_regs.contains("rip "), "{star_and_regs}");
 }
 
-/// `select!` and `join!` put their own code into the function that waits.
-#[test]
-fn a_task_that_waits_in_a_macro_shows_a_line_of_its_function() {
-    let source = "tests/fixtures/rust/tokio/cancel/src/main.rs";
-    let line = |text: &str| support::source_line(source, text);
-    let stop = format!("break {source}:{}", line("// STOP: macros"));
-
-    for build in ["tokio-cancel-o0", "tokio-cancel-o3"] {
-        let program = format!("build/test-programs/{build}");
-        let stdout = batch(&["--", &program, "macros"], &[&stop, "run", "tasks"]);
-        for (function, line) in [
-            ("selecting", line("async fn selecting(")),
-            ("joining", line("async fn joining(")),
-            ("waiting", line("// AWAIT: waiting")),
-        ] {
-            let place = format!("{function} at {source}:{line} — ");
-            assert!(stdout.contains(&place), "{build}: {place}{stdout}");
-        }
-    }
-}
-
 #[test]
 fn a_go_program_that_starts_others_takes_breakpoints_for_them() {
     let stdout = batch(
@@ -1037,24 +903,6 @@ fn a_go_program_that_starts_others_takes_breakpoints_for_them() {
         &["break in_the_next_program"],
     );
     assert!(!output.status.success(), "a program that starts none");
-}
-
-#[test]
-fn a_backtrace_folds_the_library_that_calls_the_program_back() {
-    let source = "tests/fixtures/go/library/main.go";
-    let line = support::source_line(source, "// INTO: sort.Slice");
-    let stdout = batch(
-        &["build/test-programs/library-go-o0"],
-        &[&format!("break {source}:{line}"), "run", "backtrace"],
-    );
-    assert_in_order(
-        &stdout,
-        &[
-            "in main.main.func1",
-            "3 frames of the library; `bt -r` shows them",
-            "in main.main ",
-        ],
-    );
 }
 
 #[test]

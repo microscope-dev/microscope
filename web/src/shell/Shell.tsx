@@ -11,7 +11,7 @@ import {
   Show,
 } from "solid-js";
 
-import { savePreferences } from "../account/api";
+import { savePreferences } from "../account/preferencesApi";
 import { CODE_FONTS, THEMES, UI_FONTS } from "../appearance/library";
 import { createWatcher, WatcherContext } from "../dashboards/packages/watch";
 import { sectionNames, sections } from "../home/sections";

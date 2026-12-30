@@ -6,7 +6,10 @@ use microscope_engine::{
 };
 use serde_json::{Value, json};
 
-use super::protocol::{self, DataBreakpointInfoArguments, ErrorBody, SetDataBreakpointsArguments};
+use super::protocol::{
+    self, BreakpointDto, BreakpointEventDto, DataBreakpointInfoArguments, DataBreakpointInfoDto,
+    ErrorBody, SetDataBreakpointsArguments, to_value,
+};
 use super::session::{Closed, Session, error, parse};
 
 #[derive(Debug, Clone)]
@@ -233,11 +236,11 @@ impl Session {
             .filter_map(|access| access_name(*access))
             .collect::<Vec<_>>();
 
-        Ok(json!({
-            "dataId": data_id,
-            "description": description,
-            "accessTypes": access,
-            "canPersist": false,
+        Ok(to_value(&DataBreakpointInfoDto {
+            data_id: Some(data_id),
+            description,
+            access_types: Some(access),
+            can_persist: Some(false),
         }))
     }
 
@@ -338,7 +341,7 @@ impl Session {
             entries.push(entry);
         }
 
-        let body = entries.iter().map(data_json).collect::<Vec<_>>();
+        let body = entries.iter().map(data_dto).collect::<Vec<_>>();
         self.data.entries = entries;
         Ok(json!({"breakpoints": body}))
     }
@@ -435,7 +438,7 @@ impl Session {
                 .any(|watchpoint| watchpoint.id == id && !watchpoint.enabled);
             if disabled != entry.disabled {
                 entry.disabled = disabled;
-                changed.push(data_json(entry));
+                changed.push(data_dto(entry));
             }
         }
 
@@ -443,7 +446,10 @@ impl Session {
             self.client
                 .event(
                     "breakpoint",
-                    json!({"reason": "changed", "breakpoint": breakpoint}),
+                    to_value(&BreakpointEventDto {
+                        reason: "changed",
+                        breakpoint,
+                    }),
                 )
                 .await?;
         }
@@ -455,7 +461,14 @@ impl Session {
         self.client
             .event(
                 "breakpoint",
-                json!({"reason": "removed", "breakpoint": {"id": id, "verified": false}}),
+                to_value(&BreakpointEventDto {
+                    reason: "removed",
+                    breakpoint: BreakpointDto {
+                        id: Some(id),
+                        verified: false,
+                        ..BreakpointDto::default()
+                    },
+                }),
             )
             .await
     }
@@ -531,19 +544,33 @@ fn scope_text(scope: &WatchScope) -> String {
 }
 
 fn unwatchable(reason: &str) -> Value {
-    json!({"dataId": null, "description": reason})
+    to_value(&DataBreakpointInfoDto {
+        data_id: None,
+        description: reason.to_owned(),
+        access_types: None,
+        can_persist: None,
+    })
 }
 
-fn data_json(entry: &DataEntry) -> Value {
+fn data_dto(entry: &DataEntry) -> BreakpointDto {
     match &entry.watchpoint {
-        Ok(id) if entry.disabled => json!({
-            "id": entry.id,
-            "verified": false,
-            "message": format!("disabled; enable w{id} in the debug console"),
-        }),
-        Ok(_) => json!({"id": entry.id, "verified": true}),
-        Err(message) => {
-            json!({"id": entry.id, "verified": false, "message": message, "reason": "failed"})
-        }
+        Ok(id) if entry.disabled => BreakpointDto {
+            id: Some(entry.id),
+            verified: false,
+            message: Some(format!("disabled; enable w{id} in the debug console")),
+            ..BreakpointDto::default()
+        },
+        Ok(_) => BreakpointDto {
+            id: Some(entry.id),
+            verified: true,
+            ..BreakpointDto::default()
+        },
+        Err(message) => BreakpointDto {
+            id: Some(entry.id),
+            verified: false,
+            message: Some(message.clone()),
+            reason: Some("failed"),
+            ..BreakpointDto::default()
+        },
     }
 }

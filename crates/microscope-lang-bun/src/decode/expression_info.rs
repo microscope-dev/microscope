@@ -112,9 +112,7 @@ impl Diff {
 }
 
 fn read_u32_word(bytes: &[u8], word_index: usize) -> Option<u32> {
-    let off = word_index.checked_mul(4)?;
-    let slice = bytes.get(off..off.checked_add(4)?)?;
-    Some(u32::from_le_bytes(slice.try_into().ok()?))
+    microscope_primitives::encoding::read_u32_le(bytes, word_index.checked_mul(4)?)
 }
 
 /// Finds the `ExpressionInfo` entry for `target_inst_pc` inside a payload.

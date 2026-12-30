@@ -144,21 +144,10 @@ pub(super) fn byte_array(reader: &Reader<'_>, array: Object) -> Result<Vec<u8>, 
 
 #[cfg(test)]
 mod tests {
+    use microscope_primitives::encoding::write_uleb128 as varint;
     use proptest::prelude::*;
 
     use super::*;
-
-    fn varint(mut value: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
-        }
-    }
 
     fn zig(value: i64) -> u64 {
         ((value << 1) ^ (value >> 63)).cast_unsigned()

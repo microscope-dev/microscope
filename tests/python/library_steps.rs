@@ -4,28 +4,20 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use microscope::{
-    BreakpointOptions, BreakpointSpec, CodeRole, ExitStatus, LineNumber, StackFrame, StepKind,
-    StepRuntime, StopReason,
+    BreakpointOptions, BreakpointSpec, CodeRole, ExitStatus, StackFrame, StepKind, StepRuntime,
+    StopReason,
 };
 
 use crate::session::PythonSession;
-use crate::support::python;
+use crate::support::{line_number, python};
 
 const FIXTURE: &str = "library.py";
 
-fn marked(marker: &str) -> u32 {
-    let text = std::fs::read_to_string(python::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("# {marker}")))
-        .unwrap_or_else(|| panic!("no line is marked {marker}"));
-    u32::try_from(index + 1).expect("a small line")
-}
-
 async fn launch(build: &str, marker: &str) -> PythonSession {
+    let path = python::fixture(FIXTURE);
     let at = BreakpointSpec::Source {
-        path: python::fixture(FIXTURE),
-        line: LineNumber::new(marked(marker).into()).expect("a one-based line"),
+        line: line_number(&path, &format!("# {marker}")),
+        path,
     };
     let options = BreakpointOptions {
         pending: true,
@@ -111,25 +103,12 @@ async fn steps_pass_over_the_library(build: &str) {
     );
 }
 
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_12() {
-    steps_pass_over_the_library("3.12").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_14() {
-    steps_pass_over_the_library("3.14").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_3_15t() {
-    steps_pass_over_the_library("3.15t").await;
-}
-
-#[tokio::test]
-async fn steps_pass_over_the_library_on_debian() {
-    steps_pass_over_the_library("debian-3.13").await;
-}
+crate::support::matrix_test!(async steps_pass_over_the_library => [
+    steps_pass_over_the_library_on_3_12 => "3.12",
+    steps_pass_over_the_library_on_3_14 => "3.14",
+    steps_pass_over_the_library_on_3_15t => "3.15t",
+    steps_pass_over_the_library_on_debian => "debian-3.13",
+]);
 
 #[tokio::test]
 async fn next_and_finish_leave_the_library_with_the_callback() {

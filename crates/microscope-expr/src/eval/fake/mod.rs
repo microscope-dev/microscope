@@ -20,14 +20,16 @@ use super::target::{
 };
 use super::types::{TypeSource, c_type_key_of_name};
 use microscope_core::{
-    AddressValue, ArrayDimension, ArrayOrdering, BaseType, BaseTypeEncoding, ByteOrder,
-    DereferenceState, EnumerationOrigin, Enumerator, FloatValue, InspectedValue,
-    InspectionCompletion, InspectionUsage, IntegerValue, ModuleImageId, NamedTypeRelationship,
-    OptimizedOutReason, RecordKind, RecordMember, RecordMemberLayout, ScalarValue, SliceWords,
-    TextCompletion, TextSummary, TypeArgument, TypeId, TypeInfo, TypeKind, TypeModifier,
-    TypeReference, ValueAccessUnavailableReason, ValueChildren, VariableState,
-    VariableUnavailableReason, VariableValue, VariableValueSource, VariantDiscriminant,
-    VirtualAddress,
+    Accessibility, AddressValue, ArgumentOrigin, ArrayDimension, ArrayOrdering, BaseClass,
+    BaseClassVirtuality, BaseType, BaseTypeEncoding, ByteOrder, CBaseType, DereferenceState,
+    EnumerationOrigin, Enumerator, FloatValue, InspectedValue, InspectionCompletion,
+    InspectionUsage, IntegerValue, ModuleImageId, NamedTypeRelationship, OptimizedOutReason,
+    Presentation, RecordKind, RecordMember, RecordMemberLayout, ReferenceKind, ScalarValue,
+    SliceWords, SourceLanguage, TargetDescription, TextCompletion, TextSummary, TypeArgument,
+    TypeId, TypeIdentity, TypeInfo, TypeKind, TypeModifier, TypeReference,
+    ValueAccessUnavailableReason, ValueChildren, VariableState, VariableUnavailableReason,
+    VariableValue, VariableValueSource, Variant, VariantDiscriminant, VariantSelection,
+    VariantSelector, VariantStorageKind, VirtualAddress,
 };
 
 const IMAGE: ModuleImageId = ModuleImageId::new(1);
@@ -35,13 +37,8 @@ const IMAGE: ModuleImageId = ModuleImageId::new(1);
 #[derive(Debug, Clone)]
 enum Storage {
     Memory(u64),
-    Register {
-        name: &'static str,
-        bytes: Vec<u8>,
-    },
+    Register { name: &'static str, bytes: Vec<u8> },
     OptimizedOut,
-
-    /// A value of a dynamic type, by its index in [`World::dynamic`].
     Dynamic(usize),
 }
 
@@ -63,7 +60,6 @@ pub enum Place {
         bytes: Vec<u8>,
         ty: TypeReference,
     },
-
     Dynamic(usize),
 }
 
@@ -71,7 +67,7 @@ impl Place {
     const fn ty(&self) -> TypeReference {
         match self {
             Self::Memory { ty, .. } | Self::Register { ty, .. } => *ty,
-            Self::Dynamic(_) => panic!("a value of a dynamic type has no static type"),
+            Self::Dynamic(_) => panic!("a dynamic value has no static type"),
         }
     }
 }
@@ -83,7 +79,6 @@ pub enum Step {
         offset: u64,
         ty: TypeReference,
     },
-
     VariantMember {
         tag: u8,
         name: Arc<str>,
@@ -99,18 +94,13 @@ pub enum Step {
         element_size: u64,
         ty: TypeReference,
     },
-
     Global(usize),
-
     Entry {
         key: TypeReference,
         value: TypeReference,
     },
-
     Presented(TypeReference),
-
     Attribute(Arc<str>),
-
     Item,
 }
 
@@ -118,28 +108,17 @@ pub enum Step {
 pub struct World {
     types: Vec<TypeInfo>,
     objects: Vec<Object>,
-
     memory: BTreeMap<u64, Vec<u8>>,
-
     poisoned: Vec<(u64, u64)>,
     registers: BTreeMap<&'static str, Option<u128>>,
-
     next: u64,
-
     pub reads: Vec<(u64, usize)>,
-
     pub work: Option<u64>,
-
     maps: Vec<(TypeReference, TypeReference, TypeReference)>,
-
     shared: Vec<(TypeReference, TypeReference)>,
-
     pub task: Option<u64>,
-
     pub call: Option<super::target::CallValues>,
-
     functions: BTreeMap<u64, Vec<(Arc<str>, TypeReference)>>,
-
     dynamic: Vec<Dynamic>,
 }
 
@@ -148,7 +127,6 @@ pub enum Dynamic {
     Nothing,
     Bool(bool),
     Int(i128),
-
     BigInt(&'static str),
     Float(f64),
     Str(&'static str),
@@ -156,7 +134,6 @@ pub enum Dynamic {
     List(Vec<usize>),
     Tuple(Vec<usize>),
     Dict(Vec<(usize, usize)>),
-
     Instance {
         type_name: &'static str,
         bases: Vec<&'static str>,
@@ -181,6 +158,73 @@ impl Dynamic {
     }
 }
 
+fn field(name: Option<&str>, type_ref: TypeReference, offset: u64) -> RecordMember {
+    RecordMember {
+        name: name.map(Into::into),
+        type_ref,
+        layout: RecordMemberLayout::ByteOffset(offset),
+        accessibility: Accessibility::Public,
+        artificial: name.is_none(),
+        embedded: false,
+        declaration: None,
+    }
+}
+
+fn type_err(msg: impl Into<String>) -> Refusal {
+    Refusal::new(ErrorKind::Type, msg)
+}
+
+fn refuse(kind: ErrorKind, msg: impl Into<String>) -> Stop {
+    Stop::Refused(Refusal::new(kind, msg))
+}
+
+fn unavail(reason: VariableUnavailableReason) -> Stop {
+    Stop::missing(VariableState::Unavailable(reason))
+}
+
+fn text_summary(bytes: &[u8], completion: TextCompletion) -> TextSummary {
+    TextSummary {
+        extent: None,
+        bytes: bytes.into(),
+        completion,
+    }
+}
+
+fn available_state(
+    source: VariableValueSource,
+    value: VariableValue,
+    raw: Option<Vec<u8>>,
+    presentation: Option<Arc<Presentation>>,
+) -> VariableState {
+    VariableState::Available {
+        source,
+        value,
+        raw: raw.map(Into::into),
+        dereference: DereferenceState::NotApplicable,
+        children: ValueChildren::NotApplicable,
+        text: None,
+        presentation,
+    }
+}
+
+fn le_u64(bytes: &[u8], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("8 bytes"))
+}
+
+const fn is_signed(enc: BaseTypeEncoding) -> bool {
+    matches!(
+        enc,
+        BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter
+    )
+}
+
+const fn byte_offset(layout: &RecordMemberLayout) -> u64 {
+    match *layout {
+        RecordMemberLayout::ByteOffset(offset) => offset,
+        _ => panic!("byte offsets only"),
+    }
+}
+
 impl World {
     #[must_use]
     pub fn new() -> Self {
@@ -191,11 +235,8 @@ impl World {
     }
 
     fn add(&mut self, name: &str, byte_size: Option<u64>, kind: TypeKind) -> TypeReference {
-        let reference = TypeReference {
-            image: IMAGE,
-            id: TypeId::new(u32::try_from(self.types.len()).expect("few types")),
-        };
-
+        let id = TypeId::new(u32::try_from(self.types.len()).expect("few types"));
+        let reference = TypeReference { image: IMAGE, id };
         self.types.push(TypeInfo {
             reference,
             name: name.into(),
@@ -207,7 +248,11 @@ impl World {
     }
 
     fn info(&self, ty: TypeReference) -> &TypeInfo {
-        &self.types[usize::try_from(ty.id.get()).expect("small ids")]
+        &self.types[ty.id.get() as usize]
+    }
+
+    fn info_mut(&mut self, ty: TypeReference) -> &mut TypeInfo {
+        &mut self.types[ty.id.get() as usize]
     }
 
     pub fn base(
@@ -216,162 +261,112 @@ impl World {
         encoding: BaseTypeEncoding,
         byte_size: u64,
     ) -> TypeReference {
-        self.add(
-            name,
-            Some(byte_size),
-            TypeKind::Base(BaseType {
-                name: name.into(),
-                base_name: name.into(),
-                encoding,
-                byte_size,
-                bit_size: None,
-            }),
-        )
-    }
-
-    fn info_mut(&mut self, ty: TypeReference) -> &mut TypeInfo {
-        &mut self.types[usize::try_from(ty.id.get()).expect("small ids")]
+        let kind = TypeKind::Base(BaseType {
+            name: name.into(),
+            base_name: name.into(),
+            encoding,
+            byte_size,
+            bit_size: None,
+        });
+        self.add(name, Some(byte_size), kind)
     }
 
     pub fn record(
         &mut self,
         name: &str,
-        byte_size: u64,
+        size: u64,
         members: &[(&str, TypeReference, u64)],
     ) -> TypeReference {
-        let record = self.add(
-            name,
-            Some(byte_size),
-            TypeKind::Record {
-                kind: RecordKind::Struct,
-                members: Arc::from([]),
-                bases: Arc::from([]),
-                incomplete: false,
-            },
-        );
-        self.set_members(record, members);
-        record
+        let kind = TypeKind::Record {
+            kind: RecordKind::Struct,
+            members: Arc::from([]),
+            bases: Arc::from([]),
+            incomplete: false,
+        };
+        let ty = self.add(name, Some(size), kind);
+        self.set_members(ty, members);
+        ty
     }
 
-    pub fn set_bases(&mut self, record: TypeReference, bases: &[(TypeReference, u64)]) {
-        let bases: Vec<microscope_core::BaseClass> = bases
+    pub fn set_members(&mut self, record: TypeReference, members: &[(&str, TypeReference, u64)]) {
+        let list: Vec<_> = members
             .iter()
-            .map(|(ty, offset)| microscope_core::BaseClass {
-                type_ref: *ty,
-                layout: RecordMemberLayout::ByteOffset(*offset),
-                accessibility: microscope_core::Accessibility::Public,
-                virtuality: microscope_core::BaseClassVirtuality::None,
+            .map(|&(n, ty, off)| field(Some(n), ty, off))
+            .collect();
+        let TypeKind::Record { members: dst, .. } = &mut self.info_mut(record).kind else {
+            panic!("only records have members");
+        };
+        *dst = list.into();
+    }
+
+    fn set_bases(&mut self, record: TypeReference, bases: &[(TypeReference, u64)]) {
+        let list: Vec<_> = bases
+            .iter()
+            .map(|&(type_ref, off)| BaseClass {
+                type_ref,
+                layout: RecordMemberLayout::ByteOffset(off),
+                accessibility: Accessibility::Public,
+                virtuality: BaseClassVirtuality::None,
             })
             .collect();
-        let TypeKind::Record {
-            bases: existing, ..
-        } = &mut self.info_mut(record).kind
-        else {
+        let TypeKind::Record { bases: dst, .. } = &mut self.info_mut(record).kind else {
             panic!("only records have bases");
         };
-        *existing = bases.into();
+        *dst = list.into();
     }
 
     fn base_offsets(&self, from: TypeReference, target: TypeReference, at: u64) -> Vec<u64> {
         let TypeKind::Record { bases, .. } = &self.info(from).kind else {
             return Vec::new();
         };
-
         let mut found = Vec::new();
         for base in bases.iter() {
-            let RecordMemberLayout::ByteOffset(offset) = base.layout else {
-                panic!("the world lays bases out at byte offsets");
-            };
-
+            let off = at + byte_offset(&base.layout);
             if base.type_ref == target {
-                found.push(at + offset);
+                found.push(off);
             } else {
-                found.extend(self.base_offsets(base.type_ref, target, at + offset));
+                found.extend(self.base_offsets(base.type_ref, target, off));
             }
         }
-
         found
     }
 
-    pub fn set_members(&mut self, record: TypeReference, members: &[(&str, TypeReference, u64)]) {
-        let members: Vec<RecordMember> = members
-            .iter()
-            .map(|(member, ty, offset)| RecordMember {
-                name: Some((*member).into()),
-                type_ref: *ty,
-                layout: RecordMemberLayout::ByteOffset(*offset),
-                accessibility: microscope_core::Accessibility::Public,
-                artificial: false,
-                embedded: false,
-                declaration: None,
-            })
-            .collect();
-        let TypeKind::Record {
-            members: existing, ..
-        } = &mut self.info_mut(record).kind
-        else {
-            panic!("only records have members");
-        };
-        *existing = members.into();
-    }
-
     pub fn function(&mut self, address: u64, generics: &[(&str, TypeReference)]) {
-        self.functions.insert(
-            address,
-            generics
-                .iter()
-                .map(|(name, ty)| (Arc::from(*name), *ty))
-                .collect(),
-        );
+        let list = generics.iter().map(|&(n, ty)| (Arc::from(n), ty)).collect();
+        self.functions.insert(address, list);
     }
 
-    pub fn variant(
+    fn variant(
         &mut self,
         name: &str,
-        byte_size: u64,
+        size: u64,
         variants: &[(&str, TypeReference, u64)],
     ) -> TypeReference {
         let tag = self.base("u8", BaseTypeEncoding::Unsigned, 1);
-        let member = |name: Option<&str>, ty, offset| RecordMember {
-            name: name.map(Into::into),
-            type_ref: ty,
-            layout: RecordMemberLayout::ByteOffset(offset),
-            accessibility: microscope_core::Accessibility::Public,
-            artificial: name.is_none(),
-            embedded: false,
-            declaration: None,
-        };
-
-        let variants: Vec<microscope_core::Variant> = variants
+        let list: Vec<_> = variants
             .iter()
             .zip(0_u128..)
-            .map(|((variant, ty, offset), index)| microscope_core::Variant {
+            .map(|(&(v, ty, off), i)| Variant {
                 name: None,
-                selection: microscope_core::VariantSelection::Selectors(Arc::from([
-                    microscope_core::VariantSelector::Value(IntegerValue::Unsigned(index)),
-                ])),
-                members: Arc::from([member(Some(variant), *ty, *offset)]),
+                selection: VariantSelection::Selectors(Arc::from([VariantSelector::Value(
+                    IntegerValue::Unsigned(i),
+                )])),
+                members: Arc::from([field(Some(v), ty, off)]),
             })
             .collect();
-        self.add(
-            name,
-            Some(byte_size),
-            TypeKind::Variant {
-                storage: microscope_core::VariantStorageKind::Struct,
-                common_members: Arc::from([]),
-                bases: Arc::from([]),
-                discriminant: Box::new(VariantDiscriminant::Stored(member(None, tag, 0))),
-                variants: variants.into(),
-                incomplete: false,
-            },
-        )
+        let kind = TypeKind::Variant {
+            storage: VariantStorageKind::Struct,
+            common_members: Arc::from([]),
+            bases: Arc::from([]),
+            discriminant: Box::new(VariantDiscriminant::Stored(field(None, tag, 0))),
+            variants: list.into(),
+            incomplete: false,
+        };
+        self.add(name, Some(size), kind)
     }
 
     pub fn pointer(&mut self, target: Option<TypeReference>) -> TypeReference {
-        let name = target.map_or_else(
-            || "void*".to_owned(),
-            |target| format!("{}*", self.info(target).name),
-        );
+        let name = target.map_or_else(|| "void*".to_owned(), |t| format!("{}*", self.info(t).name));
         self.add(
             &name,
             Some(8),
@@ -382,166 +377,137 @@ impl World {
         )
     }
 
-    pub fn reference(&mut self, target: TypeReference) -> TypeReference {
+    fn reference(&mut self, target: TypeReference) -> TypeReference {
         let name = format!("{}&", self.info(target).name);
-        self.add(
-            &name,
-            Some(8),
-            TypeKind::Reference {
-                kind: microscope_core::ReferenceKind::Lvalue,
-                target,
-                address_class: 0,
-            },
-        )
+        let kind = TypeKind::Reference {
+            kind: ReferenceKind::Lvalue,
+            target,
+            address_class: 0,
+        };
+        self.add(&name, Some(8), kind)
     }
 
     pub fn array(&mut self, element: TypeReference, counts: &[u64]) -> TypeReference {
+        use std::fmt::Write as _;
         let size =
             self.info(element).byte_size.unwrap_or_default() * counts.iter().product::<u64>();
-        let name = format!(
-            "{}{}",
-            self.info(element).name,
-            counts.iter().fold(String::new(), |mut name, count| {
-                use std::fmt::Write as _;
-                let _ = write!(name, "[{count}]");
-                name
-            })
-        );
-        let dimensions: Vec<ArrayDimension> = counts
+        let mut name = self.info(element).name.to_string();
+        for &count in counts {
+            let _ = write!(name, "[{count}]");
+        }
+        let dimensions: Vec<_> = counts
             .iter()
             .map(|&count| ArrayDimension {
                 lower_bound: 0,
                 count,
             })
             .collect();
-        self.add(
-            &name,
-            Some(size),
-            TypeKind::Array {
-                element,
-                dimensions: dimensions.into(),
-                ordering: ArrayOrdering::RowMajor,
-            },
-        )
+        let kind = TypeKind::Array {
+            element,
+            dimensions: dimensions.into(),
+            ordering: ArrayOrdering::RowMajor,
+        };
+        self.add(&name, Some(size), kind)
     }
 
-    pub fn slice(&mut self, element: TypeReference) -> TypeReference {
-        let name = format!("[]{}", self.info(element).name);
+    fn slice_kind(&mut self, element: TypeReference, cap: bool) -> TypeReference {
+        let name = if cap {
+            format!("[]{} with room", self.info(element).name)
+        } else {
+            format!("[]{}", self.info(element).name)
+        };
+        let words = if cap {
+            SliceWords::POINTER_LENGTH_CAPACITY
+        } else {
+            SliceWords::POINTER_LENGTH
+        };
         self.add(
             &name,
-            Some(16),
+            Some(if cap { 24 } else { 16 }),
             TypeKind::Slice {
                 element,
-                words: SliceWords::POINTER_LENGTH,
+                words,
                 text: false,
             },
         )
     }
 
-    pub fn slice_with_capacity(&mut self, element: TypeReference) -> TypeReference {
-        let name = format!("[]{} with room", self.info(element).name);
-        self.add(
-            &name,
-            Some(24),
-            TypeKind::Slice {
-                element,
-                words: SliceWords::POINTER_LENGTH_CAPACITY,
-                text: false,
-            },
-        )
-    }
-
-    pub fn map_type(
-        &mut self,
-        name: &str,
-        key: TypeReference,
-        value: TypeReference,
-    ) -> TypeReference {
-        let u64 = self.base("u64", BaseTypeEncoding::Unsigned, 8);
-        let keys = self.pointer(Some(key));
-        let values = self.pointer(Some(value));
+    fn map_type(&mut self, name: &str, key: TypeReference, value: TypeReference) -> TypeReference {
+        let (u64_ty, ks, vs) = (
+            self.base("u64", BaseTypeEncoding::Unsigned, 8),
+            self.pointer(Some(key)),
+            self.pointer(Some(value)),
+        );
         let map = self.record(
             name,
             24,
-            &[("keys", keys, 0), ("values", values, 8), ("n", u64, 16)],
+            &[("keys", ks, 0), ("values", vs, 8), ("n", u64_ty, 16)],
         );
         self.maps.push((map, key, value));
         map
     }
 
-    pub fn shared_type(&mut self, name: &str, value: TypeReference) -> TypeReference {
-        let u64 = self.base("u64", BaseTypeEncoding::Unsigned, 8);
-        let pointer = self.pointer(Some(value));
-        let shared = self.record(name, 16, &[("count", u64, 0), ("value", pointer, 8)]);
+    fn shared_type(&mut self, name: &str, value: TypeReference) -> TypeReference {
+        let (u64_ty, ptr) = (
+            self.base("u64", BaseTypeEncoding::Unsigned, 8),
+            self.pointer(Some(value)),
+        );
+        let shared = self.record(name, 16, &[("count", u64_ty, 0), ("value", ptr, 8)]);
         self.shared.push((shared, value));
         shared
-    }
-
-    pub fn map_bytes(&mut self, keys: &[u8], values: &[u8], count: u64) -> Vec<u8> {
-        let keys = self.allocate(keys);
-        let values = self.allocate(values);
-        let mut bytes = keys.to_le_bytes().to_vec();
-        bytes.extend(values.to_le_bytes());
-        bytes.extend(count.to_le_bytes());
-        bytes
     }
 
     pub fn enumeration(
         &mut self,
         name: &str,
-        representation: TypeReference,
+        repr: TypeReference,
         values: &[(&str, i128)],
     ) -> TypeReference {
-        let TypeKind::Base(base) = self.info(representation).kind.clone() else {
-            panic!("an enumeration's representation is a base type");
+        let TypeKind::Base(base) = self.info(repr).kind.clone() else {
+            panic!("enum representation must be a base type");
         };
-
-        let enumerators: Vec<Enumerator> = values
+        let signed = is_signed(base.encoding);
+        let enumerators: Vec<_> = values
             .iter()
-            .map(|(enumerator, value)| Enumerator {
-                name: (*enumerator).into(),
-                value: if matches!(
-                    base.encoding,
-                    BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter
-                ) {
-                    IntegerValue::Signed(*value)
+            .map(|&(label, v)| Enumerator {
+                name: label.into(),
+                value: if signed {
+                    IntegerValue::Signed(v)
                 } else {
-                    IntegerValue::Unsigned(value.cast_unsigned())
+                    IntegerValue::Unsigned(v.cast_unsigned())
                 },
             })
             .collect();
         let size = base.byte_size;
-        self.add(
-            name,
-            Some(size),
-            TypeKind::Enumeration {
-                representation: base,
-                underlying: Some(representation),
-                enumerators: enumerators.into(),
-                origin: EnumerationOrigin::Language,
-                scoped: false,
-            },
-        )
+        let kind = TypeKind::Enumeration {
+            representation: base,
+            underlying: Some(repr),
+            enumerators: enumerators.into(),
+            origin: EnumerationOrigin::Language,
+            scoped: false,
+        };
+        self.add(name, Some(size), kind)
     }
 
     pub fn identify(
         &mut self,
         ty: TypeReference,
-        language: microscope_core::SourceLanguage,
+        language: SourceLanguage,
         path: &[&str],
         base: &str,
-        arguments: Vec<microscope_core::TypeArgument>,
+        arguments: Vec<TypeArgument>,
     ) {
-        self.info_mut(ty).identity = Some(Arc::new(microscope_core::TypeIdentity {
+        let origin = if arguments.is_empty() {
+            ArgumentOrigin::None
+        } else {
+            ArgumentOrigin::Dwarf
+        };
+        self.info_mut(ty).identity = Some(Arc::new(TypeIdentity {
             language,
-            path: path.iter().map(|segment| Arc::from(*segment)).collect(),
+            path: path.iter().map(|s| Arc::from(*s)).collect(),
             inline_namespaces: Arc::default(),
             base: base.into(),
-            origin: if arguments.is_empty() {
-                microscope_core::ArgumentOrigin::None
-            } else {
-                microscope_core::ArgumentOrigin::Dwarf
-            },
+            origin,
             arguments: arguments.into(),
             pack: None,
             go: None,
@@ -549,27 +515,19 @@ impl World {
     }
 
     pub fn pack(&mut self, ty: TypeReference, start: usize) {
-        let identity = self
-            .info_mut(ty)
-            .identity
-            .as_mut()
-            .expect("an identified type");
-        Arc::make_mut(identity).pack = Some(start);
+        Arc::make_mut(self.info_mut(ty).identity.as_mut().expect("identified")).pack = Some(start);
     }
 
     pub fn typedef(&mut self, name: &str, target: TypeReference) -> TypeReference {
         let size = self.info(target).byte_size;
-        self.add(
-            name,
-            size,
-            TypeKind::Named {
-                target: Some(target),
-                relationship: NamedTypeRelationship::Synonym,
-            },
-        )
+        let kind = TypeKind::Named {
+            target: Some(target),
+            relationship: NamedTypeRelationship::Synonym,
+        };
+        self.add(name, size, kind)
     }
 
-    pub fn constant(&mut self, target: TypeReference) -> TypeReference {
+    fn constant(&mut self, target: TypeReference) -> TypeReference {
         let name = format!("const {}", self.info(target).name);
         let size = self.info(target).byte_size;
         self.add(
@@ -603,54 +561,20 @@ impl World {
         address
     }
 
-    pub fn register_variable(
-        &mut self,
-        name: &str,
-        ty: TypeReference,
-        register: &'static str,
-        bytes: &[u8],
-    ) {
-        self.objects.push(Object {
-            name: name.to_owned(),
-            ty,
-            storage: Storage::Register {
-                name: register,
-                bytes: bytes.to_vec(),
-            },
-        });
-    }
-
-    pub fn optimized_out(&mut self, name: &str, ty: TypeReference) {
-        self.objects.push(Object {
-            name: name.to_owned(),
-            ty,
-            storage: Storage::OptimizedOut,
-        });
-    }
-
-    pub fn set_register(&mut self, name: &'static str, value: u128) {
-        self.registers.insert(name, Some(value));
-    }
-
     pub fn write_register(&mut self, register: &Register, bytes: &[u8]) {
-        let value = self
+        let slot = self
             .registers
             .values_mut()
             .nth(usize::from(register.number))
-            .expect("a register the scope named");
+            .expect("register");
         let mut wide = [0_u8; 16];
         wide[..bytes.len()].copy_from_slice(bytes);
-        *value = Some(u128::from_le_bytes(wide));
-    }
-
-    pub fn lost_register(&mut self, name: &'static str) {
-        self.registers.insert(name, None);
+        *slot = Some(u128::from_le_bytes(wide));
     }
 
     pub fn set(&mut self, name: &str, bytes: &[u8]) {
         let address = self.address_of(name);
-        let region = self.memory.get_mut(&address).expect("a mapped variable");
-        region[..bytes.len()].copy_from_slice(bytes);
+        self.memory.get_mut(&address).expect("mapped")[..bytes.len()].copy_from_slice(bytes);
     }
 
     pub fn write(&mut self, at: &Place, bytes: &[u8]) {
@@ -660,20 +584,20 @@ impl World {
                     .memory
                     .range_mut(..=*address)
                     .next_back()
-                    .expect("a mapped place");
-                let offset = usize::try_from(address - start).expect("small offsets");
-                region[offset..offset + bytes.len()].copy_from_slice(bytes);
+                    .expect("mapped");
+                let off = usize::try_from(address - start).expect("offset");
+                region[off..off + bytes.len()].copy_from_slice(bytes);
             }
-            Place::Dynamic(_) => panic!("a value of a dynamic type is not written"),
+            Place::Dynamic(_) => panic!("dynamic value is not written"),
             Place::Register { name, .. } => {
-                for object in &mut self.objects {
+                for obj in &mut self.objects {
                     if let Storage::Register {
-                        name: register,
-                        bytes: stored,
-                    } = &mut object.storage
-                        && register == name
+                        name: reg,
+                        bytes: dst,
+                    } = &mut obj.storage
+                        && reg == name
                     {
-                        stored[..bytes.len()].copy_from_slice(bytes);
+                        dst[..bytes.len()].copy_from_slice(bytes);
                     }
                 }
             }
@@ -688,8 +612,8 @@ impl World {
     pub fn type_of(&self, name: &str) -> TypeReference {
         self.objects
             .iter()
-            .find(|object| object.name == name)
-            .map_or_else(|| panic!("no variable `{name}`"), |object| object.ty)
+            .find(|o| o.name == name)
+            .map_or_else(|| panic!("no `{name}`"), |o| o.ty)
     }
 
     #[must_use]
@@ -697,8 +621,8 @@ impl World {
         match self
             .objects
             .iter()
-            .find(|object| object.name == name)
-            .map(|object| &object.storage)
+            .find(|o| o.name == name)
+            .map(|o| &o.storage)
         {
             Some(Storage::Memory(address)) => *address,
             _ => panic!("`{name}` is not in memory"),
@@ -709,50 +633,43 @@ impl World {
         loop {
             match &self.info(ty).kind {
                 TypeKind::Named {
-                    target: Some(target),
-                    ..
+                    target: Some(t), ..
                 }
-                | TypeKind::Modified { target, .. } => {
-                    ty = *target;
-                }
+                | TypeKind::Modified { target: t, .. } => ty = *t,
                 _ => return self.info(ty),
             }
         }
     }
 
     fn size(&self, ty: TypeReference) -> usize {
-        usize::try_from(self.info(ty).byte_size.unwrap_or_default()).expect("small sizes")
+        usize::try_from(self.info(ty).byte_size.unwrap_or_default()).expect("size")
     }
 
     fn read_memory(&mut self, address: u64, size: usize) -> Result<Vec<u8>, Stop> {
         let end = address.saturating_add(size as u64);
-        if let Some((start, stop)) = self
+        if let Some((lo, hi)) = self
             .poisoned
             .iter()
-            .find(|(start, stop)| address < *stop && *start < end)
+            .find(|(lo, hi)| address < *hi && *lo < end)
         {
-            panic!("read {address:#x}..{end:#x} overlaps poisoned memory {start:#x}..{stop:#x}");
+            panic!("read {address:#x}..{end:#x} overlaps poisoned {lo:#x}..{hi:#x}");
         }
-
         self.reads.push((address, size));
-        let region = self
+        let Some((start, bytes)) = self
             .memory
             .range(..=address)
             .next_back()
-            .filter(|(start, bytes)| end <= **start + bytes.len() as u64);
-        let Some((start, bytes)) = region else {
-            return Err(Stop::missing(VariableState::Unavailable(
-                VariableUnavailableReason::MemoryInaccessible {
-                    address: VirtualAddress::new(address),
-                    requested: size as u64,
-                    completed: 0,
-                    next_address: VirtualAddress::new(address),
-                },
-            )));
+            .filter(|(start, bytes)| end <= **start + bytes.len() as u64)
+        else {
+            return Err(unavail(VariableUnavailableReason::MemoryInaccessible {
+                address: VirtualAddress::new(address),
+                requested: size as u64,
+                completed: 0,
+                next_address: VirtualAddress::new(address),
+            }));
         };
-
-        let offset = usize::try_from(address - start).expect("small offsets");
-        Ok(bytes[offset..offset + size].to_vec())
+        let off = usize::try_from(address - start).expect("offset");
+        Ok(bytes[off..off + size].to_vec())
     }
 
     fn bytes(&mut self, place: &Place) -> Result<Vec<u8>, Stop> {
@@ -760,38 +677,33 @@ impl World {
         match place {
             Place::Memory { address, .. } => self.read_memory(*address, size),
             Place::Register { bytes, .. } => Ok(bytes[..size.min(bytes.len())].to_vec()),
-            Place::Dynamic(_) => panic!("a value of a dynamic type has no bytes"),
+            Place::Dynamic(_) => panic!("dynamic value has no bytes"),
         }
     }
 
     fn decode(&self, ty: TypeReference, bytes: &[u8]) -> VariableValue {
         let mut wide = [0_u8; 16];
-        wide[..bytes.len().min(16)].copy_from_slice(&bytes[..bytes.len().min(16)]);
+        let copy = bytes.len().min(16);
+        wide[..copy].copy_from_slice(&bytes[..copy]);
         let raw = u128::from_le_bytes(wide);
-        let signed = |size: usize| {
-            let shift = 128 - size * 8;
-            (raw.cast_signed() << shift) >> shift
-        };
+        let signed = || (raw.cast_signed() << (128 - bytes.len() * 8)) >> (128 - bytes.len() * 8);
 
         match &self.representation(ty).kind {
             TypeKind::Base(base) => VariableValue::Scalar(match base.encoding {
                 BaseTypeEncoding::Boolean => ScalarValue::Boolean(raw != 0),
                 BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter => {
-                    ScalarValue::Signed(signed(bytes.len()))
+                    ScalarValue::Signed(signed())
                 }
                 BaseTypeEncoding::Unsigned | BaseTypeEncoding::UnsignedCharacter => {
                     ScalarValue::Unsigned(raw)
                 }
-                BaseTypeEncoding::ComplexFloating => {
-                    unreachable!("the fake program has no complex numbers")
-                }
+                BaseTypeEncoding::ComplexFloating => unreachable!("no complex numbers"),
                 BaseTypeEncoding::Floating => ScalarValue::Floating(match bytes.len() {
-                    4 => FloatValue::Binary32(u32::try_from(raw).expect("four bytes")),
-                    8 => FloatValue::Binary64(u64::try_from(raw).expect("eight bytes")),
+                    4 => FloatValue::Binary32(u32::try_from(raw).expect("4 bytes")),
+                    8 => FloatValue::Binary64(u64::try_from(raw).expect("8 bytes")),
                     _ => FloatValue::X87Extended {
-                        significand: u64::try_from(raw & u128::from(u64::MAX))
-                            .expect("eight bytes"),
-                        sign_exponent: u16::try_from((raw >> 64) & 0xffff).expect("two bytes"),
+                        significand: u64::try_from(raw & u128::from(u64::MAX)).expect("8 bytes"),
+                        sign_exponent: u16::try_from((raw >> 64) & 0xffff).expect("2 bytes"),
                     },
                 }),
             }),
@@ -800,18 +712,14 @@ impl World {
                 enumerators,
                 ..
             } => {
-                let value = if matches!(
-                    representation.encoding,
-                    BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter
-                ) {
-                    IntegerValue::Signed(signed(bytes.len()))
+                let value = if is_signed(representation.encoding) {
+                    IntegerValue::Signed(signed())
                 } else {
                     IntegerValue::Unsigned(raw)
                 };
-
-                let matches: Vec<Enumerator> = enumerators
+                let matches: Vec<_> = enumerators
                     .iter()
-                    .filter(|enumerator| enumerator.value == value)
+                    .filter(|e| e.value == value)
                     .cloned()
                     .collect();
                 VariableValue::Enumeration {
@@ -822,51 +730,30 @@ impl World {
             TypeKind::Pointer { .. } | TypeKind::Reference { .. } => {
                 VariableValue::Address(AddressValue {
                     function: None,
-                    address: VirtualAddress::new(u64::try_from(raw).expect("eight bytes")),
+                    address: VirtualAddress::new(u64::try_from(raw).expect("8 bytes")),
                 })
             }
             TypeKind::Array { dimensions, .. } => VariableValue::Array {
                 dimensions: Arc::clone(dimensions),
             },
             TypeKind::Slice { words, .. } if bytes.len() as u64 >= words.span() * 8 => {
-                let word = |at: u8| {
-                    let at = usize::from(at) * 8;
-                    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
-                };
-
                 VariableValue::Slice {
-                    length: word(words.length),
-                    capacity: words.capacity.map(word),
+                    length: le_u64(bytes, usize::from(words.length) * 8),
+                    capacity: words.capacity.map(|at| le_u64(bytes, usize::from(at) * 8)),
                 }
             }
             _ => VariableValue::Record,
         }
     }
 
-    fn available(
+    fn inspected(
         &self,
         ty: TypeReference,
         source: VariableValueSource,
         bytes: Vec<u8>,
-    ) -> VariableState {
-        VariableState::Available {
-            source,
-            value: self.decode(ty, &bytes),
-            raw: Some(bytes.into()),
-            dereference: DereferenceState::NotApplicable,
-            children: ValueChildren::NotApplicable,
-            text: None,
-            presentation: None,
-        }
-    }
-
-    fn inspected(&self, ty: TypeReference, state: VariableState) -> InspectedValue {
-        InspectedValue {
-            type_info: Some(self.info(ty).clone()),
-            state,
-            completion: InspectionCompletion::Complete,
-            usage: InspectionUsage::default(),
-        }
+    ) -> InspectedValue {
+        let state = available_state(source, self.decode(ty, &bytes), Some(bytes), None);
+        self.finish(Some(self.info(ty).clone()), state)
     }
 
     fn is_char(&self, ty: TypeReference) -> bool {
@@ -881,94 +768,65 @@ impl World {
 
     fn c_string(&mut self, address: u64, limit: usize) -> TextSummary {
         let mut bytes = Vec::new();
-        for offset in 0..limit {
-            let at = address.wrapping_add(offset as u64);
+        for off in 0..limit {
+            let at = address.wrapping_add(off as u64);
             match self.read_memory(at, 1) {
-                Ok(byte) if byte[0] == 0 => {
-                    return TextSummary {
-                        extent: None,
-                        bytes: bytes.into(),
-                        completion: TextCompletion::Complete,
-                    };
-                }
-                Ok(byte) => bytes.push(byte[0]),
+                Ok(b) if b[0] == 0 => return text_summary(&bytes, TextCompletion::Complete),
+                Ok(b) => bytes.push(b[0]),
                 Err(_) => {
-                    return TextSummary {
-                        extent: None,
-                        bytes: bytes.into(),
-                        completion: TextCompletion::Unreadable {
+                    return text_summary(
+                        &bytes,
+                        TextCompletion::Unreadable {
                             address: VirtualAddress::new(at),
                         },
-                    };
+                    );
                 }
             }
         }
+        text_summary(&bytes, TextCompletion::Truncated { length: None })
+    }
 
-        TextSummary {
-            extent: None,
-            bytes: bytes.into(),
-            completion: TextCompletion::Truncated { length: None },
+    fn plan_member(info: &TypeInfo, name: &str) -> Result<Planned<Step>, Refusal> {
+        match &info.kind {
+            TypeKind::Record { members, .. } => {
+                let m = members
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some(name))
+                    .ok_or_else(|| type_err(format!("`{}` has no member `{name}`", info.name)))?;
+                Ok(Planned {
+                    step: Step::Member {
+                        offset: byte_offset(&m.layout),
+                        ty: m.type_ref,
+                    },
+                    result: Some(m.type_ref),
+                    consumed: 0,
+                })
+            }
+            TypeKind::Variant { variants, .. } => {
+                let (tag, m) = variants
+                    .iter()
+                    .zip(0_u8..)
+                    .find_map(|(v, tag)| {
+                        let m = v.members.first()?;
+                        (m.name.as_deref() == Some(name)).then_some((tag, m))
+                    })
+                    .ok_or_else(|| type_err(format!("`{}` has no member `{name}`", info.name)))?;
+                Ok(Planned {
+                    step: Step::VariantMember {
+                        tag,
+                        name: name.into(),
+                        offset: byte_offset(&m.layout),
+                        ty: m.type_ref,
+                    },
+                    result: Some(m.type_ref),
+                    consumed: 0,
+                })
+            }
+            _ => Err(type_err(format!(
+                "`{}` does not take member `{name}`",
+                info.name
+            ))),
         }
-    }
-}
-
-impl World {
-    fn plan_presented(&self, info: &TypeInfo) -> Result<Planned<Step>, Refusal> {
-        let (_, value) = self
-            .shared
-            .iter()
-            .find(|(shared, _)| *shared == info.reference)
-            .ok_or_else(|| type_error(format!("`{}` is no pointer", info.name)))?;
-        Ok(Planned {
-            step: Step::Presented(*value),
-            result: Some(*value),
-            consumed: 0,
-        })
-    }
-
-    fn plan_variant_member(
-        info: &TypeInfo,
-        variants: &[microscope_core::Variant],
-        name: &str,
-    ) -> Result<Planned<Step>, Refusal> {
-        let (tag, member) = variants
-            .iter()
-            .zip(0_u8..)
-            .find_map(|(variant, tag)| {
-                let member = variant.members.first()?;
-                (member.name.as_deref() == Some(name)).then_some((tag, member))
-            })
-            .ok_or_else(|| type_error(format!("`{}` has no member `{name}`", info.name)))?;
-        let RecordMemberLayout::ByteOffset(offset) = member.layout else {
-            panic!("the world lays members out at byte offsets");
-        };
-
-        Ok(Planned {
-            step: Step::VariantMember {
-                tag,
-                name: name.into(),
-                offset,
-                ty: member.type_ref,
-            },
-            result: Some(member.type_ref),
-            consumed: 0,
-        })
-    }
-
-    fn plan_entry(&self, info: &TypeInfo) -> Result<Planned<Step>, Refusal> {
-        let (_, key, value) = self
-            .maps
-            .iter()
-            .find(|(map, ..)| *map == info.reference)
-            .ok_or_else(|| type_error(format!("`{}` is no map", info.name)))?;
-        Ok(Planned {
-            step: Step::Entry {
-                key: *key,
-                value: *value,
-            },
-            result: Some(*value),
-            consumed: 1,
-        })
     }
 }
 
@@ -980,16 +838,14 @@ impl TypeSource for World {
     fn pointer_size(&self) -> u8 {
         8
     }
-
     fn byte_order(&self) -> ByteOrder {
         ByteOrder::Little
     }
-
-    fn target(&self) -> microscope_core::TargetDescription {
-        microscope_core::TargetDescription::X86_64
+    fn target(&self) -> TargetDescription {
+        TargetDescription::X86_64
     }
 
-    fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
+    fn c_base_type(&self, ty: CBaseType) -> Option<BaseType> {
         microscope_core::model::c_base_type(self.target(), ty)
     }
 
@@ -997,33 +853,24 @@ impl TypeSource for World {
         if left == right {
             return true;
         }
-
-        let (Some(left), Some(right)) = (
+        let (Some(l), Some(r)) = (
             self.info(left).identity.as_deref(),
             self.info(right).identity.as_deref(),
         ) else {
             return false;
         };
-
-        left.language == right.language
-            && left.path == right.path
-            && left.base == right.base
-            && left.arguments.len() == right.arguments.len()
-            && left
-                .arguments
+        l.language == r.language
+            && l.path == r.path
+            && l.base == r.base
+            && l.arguments.len() == r.arguments.len()
+            && l.arguments
                 .iter()
-                .zip(right.arguments.iter())
+                .zip(r.arguments.iter())
                 .all(|pair| match pair {
-                    (TypeArgument::Type(left), TypeArgument::Type(right)) => {
-                        self.same_type(*left, *right)
-                    }
-                    (left, right) => left == right,
+                    (TypeArgument::Type(a), TypeArgument::Type(b)) => self.same_type(*a, *b),
+                    (a, b) => a == b,
                 })
     }
-}
-
-fn type_error(message: impl Into<String>) -> Refusal {
-    Refusal::new(ErrorKind::Type, message)
 }
 
 impl Scope for World {
@@ -1031,66 +878,61 @@ impl Scope for World {
     type Step = Step;
 
     fn lookup(&self, name: &str, _outermost: bool) -> Result<Lookup<usize>, Refusal> {
-        let objects: Vec<usize> = (0..self.objects.len())
-            .filter(|&index| self.objects[index].name == name)
+        let objs: Vec<_> = (0..self.objects.len())
+            .filter(|&i| self.objects[i].name == name)
             .collect();
-        match objects.as_slice() {
-            [index] if matches!(self.objects[*index].storage, Storage::Dynamic(_)) => {
-                return Ok(Lookup::Dynamic(*index));
+        match objs.as_slice() {
+            [i] if matches!(self.objects[*i].storage, Storage::Dynamic(_)) => {
+                return Ok(Lookup::Dynamic(*i));
             }
-            [index] => {
+            [i] => {
                 return Ok(Lookup::Object {
-                    object: *index,
-                    ty: Ok(self.objects[*index].ty),
+                    object: *i,
+                    ty: Ok(self.objects[*i].ty),
                 });
             }
             [_, ..] => {
                 return Ok(Lookup::Ambiguous(
-                    (0..objects.len())
-                        .map(|copy| format!("unit{copy}.c::{name}"))
+                    (0..objs.len())
+                        .map(|c| format!("unit{c}.c::{name}"))
                         .collect(),
                 ));
             }
             [] => {}
         }
-
         let mut found = Vec::new();
         for info in &self.types {
             if let TypeKind::Enumeration { enumerators, .. } = &info.kind {
-                for enumerator in enumerators.iter() {
-                    let qualified = format!("{}::{}", info.name, enumerator.name);
-                    if enumerator.name.as_ref() == name || qualified == name {
-                        found.push((qualified, Exact::from(enumerator.value), info.reference));
+                for e in enumerators.iter() {
+                    let qual = format!("{}::{}", info.name, e.name);
+                    if e.name.as_ref() == name || qual == name {
+                        found.push((qual, Exact::from(e.value), info.reference));
                     }
                 }
             }
         }
-
         Ok(match found.as_slice() {
             [] => Lookup::NotFound,
             [(_, value, ty)] => Lookup::Enumerator {
                 value: *value,
                 ty: *ty,
             },
-            _ => Lookup::Ambiguous(found.into_iter().map(|(qualified, ..)| qualified).collect()),
+            _ => Lookup::Ambiguous(found.into_iter().map(|(q, ..)| q).collect()),
         })
     }
 
     fn lookup_type(&self, query: &TypeQuery) -> TypeLookup {
-        let found: Vec<TypeReference> = self
+        let found: Vec<_> = self
             .types
             .iter()
-            .filter(|info| {
+            .filter(|i| {
                 !matches!(
-                    info.kind,
+                    i.kind,
                     TypeKind::Pointer { .. } | TypeKind::Array { .. } | TypeKind::Reference { .. }
-                )
+                ) && (i.name.as_ref() == query.name
+                    || c_type_key_of_name(&i.name).is_some_and(|k| k == query.name))
             })
-            .filter(|info| {
-                info.name.as_ref() == query.name
-                    || c_type_key_of_name(&info.name).is_some_and(|key| key == query.name)
-            })
-            .map(|info| info.reference)
+            .map(|i| i.reference)
             .collect();
         match found.as_slice() {
             [] => TypeLookup::NotFound,
@@ -1106,43 +948,20 @@ impl Scope for World {
 
     fn plan(&self, from: TypeReference, step: StepKind<'_>) -> Result<Planned<Step>, Refusal> {
         let info = self.representation(from);
-        let planned = |step, result: TypeReference, consumed| Planned {
+        let ok = |step, result, consumed| Planned {
             step,
             result: Some(result),
             consumed,
         };
-
         match (step, &info.kind) {
+            (StepKind::Member(name), _) => Self::plan_member(info, name),
             (
                 StepKind::Deref,
                 TypeKind::Pointer {
-                    target: Some(target),
-                    ..
+                    target: Some(t), ..
                 }
-                | TypeKind::Reference { target, .. },
-            ) => Ok(planned(Step::Deref(*target), *target, 0)),
-            (StepKind::Member(name), TypeKind::Record { members, .. }) => {
-                let member = members
-                    .iter()
-                    .find(|member| member.name.as_deref() == Some(name))
-                    .ok_or_else(|| type_error(format!("`{}` has no member `{name}`", info.name)))?;
-                let RecordMemberLayout::ByteOffset(offset) = member.layout else {
-                    panic!("the world lays members out at byte offsets");
-                };
-
-                Ok(planned(
-                    Step::Member {
-                        offset,
-                        ty: member.type_ref,
-                    },
-                    member.type_ref,
-                    0,
-                ))
-            }
-            (StepKind::Member(name), TypeKind::Variant { variants, .. }) => {
-                Self::plan_variant_member(info, variants, name)
-            }
-
+                | TypeKind::Reference { target: t, .. },
+            ) => Ok(ok(Step::Deref(*t), *t, 0)),
             (
                 StepKind::Index { available },
                 TypeKind::Array {
@@ -1152,34 +971,37 @@ impl Scope for World {
                 },
             ) => {
                 if available < dimensions.len() {
-                    return Err(type_error(format!(
+                    return Err(type_err(format!(
                         "`{}` takes {} indices",
                         info.name,
                         dimensions.len()
                     )));
                 }
-
-                Ok(planned(
+                let element_size = self.info(*element).byte_size.unwrap_or_default();
+                Ok(ok(
                     Step::Array {
                         dimensions: Arc::clone(dimensions),
-                        element_size: self.info(*element).byte_size.unwrap_or_default(),
+                        element_size,
                         ty: *element,
                     },
                     *element,
                     dimensions.len(),
                 ))
             }
-            (StepKind::Index { .. }, TypeKind::Slice { element, .. }) => Ok(planned(
-                Step::Slice {
-                    element_size: self.info(*element).byte_size.unwrap_or_default(),
-                    ty: *element,
-                },
-                *element,
-                1,
-            )),
+            (StepKind::Index { .. }, TypeKind::Slice { element, .. }) => {
+                let element_size = self.info(*element).byte_size.unwrap_or_default();
+                Ok(ok(
+                    Step::Slice {
+                        element_size,
+                        ty: *element,
+                    },
+                    *element,
+                    1,
+                ))
+            }
             (StepKind::Base(target), TypeKind::Record { .. }) => {
                 match self.base_offsets(from, target, 0).as_slice() {
-                    [offset] => Ok(planned(
+                    [offset] => Ok(ok(
                         Step::Member {
                             offset: *offset,
                             ty: target,
@@ -1187,7 +1009,7 @@ impl Scope for World {
                         target,
                         0,
                     )),
-                    [] => Err(type_error(format!(
+                    [] => Err(type_err(format!(
                         "`{}` is not a base class of `{}`",
                         self.info(target).name,
                         info.name
@@ -1202,12 +1024,23 @@ impl Scope for World {
                     )),
                 }
             }
-            (StepKind::Entry, TypeKind::Record { .. }) => self.plan_entry(info),
-            (StepKind::Deref, TypeKind::Record { .. }) => self.plan_presented(info),
-            (step, _) => Err(type_error(format!(
-                "`{}` does not take {step:?}",
-                info.name
-            ))),
+            (StepKind::Entry, TypeKind::Record { .. }) => {
+                let &(_, key, value) = self
+                    .maps
+                    .iter()
+                    .find(|(m, ..)| *m == info.reference)
+                    .ok_or_else(|| type_err(format!("`{}` is no map", info.name)))?;
+                Ok(ok(Step::Entry { key, value }, value, 1))
+            }
+            (StepKind::Deref, TypeKind::Record { .. }) => {
+                let &(_, value) = self
+                    .shared
+                    .iter()
+                    .find(|(s, _)| *s == info.reference)
+                    .ok_or_else(|| type_err(format!("`{}` is no pointer", info.name)))?;
+                Ok(ok(Step::Presented(value), value, 0))
+            }
+            (step, _) => Err(type_err(format!("`{}` does not take {step:?}", info.name))),
         }
     }
 
@@ -1215,14 +1048,13 @@ impl Scope for World {
         match step {
             StepKind::Member(name) => Ok(Step::Attribute(name.into())),
             StepKind::Entry => Ok(Step::Item),
-            _ => Err(type_error("a dynamic value takes attributes and items")),
+            _ => Err(type_err("a dynamic value takes attributes and items")),
         }
     }
 
     fn dynamic_type(&self, name: &str) -> bool {
         name == "py" && !self.dynamic.is_empty()
     }
-
     fn call_values(&self) -> Option<&super::target::CallValues> {
         self.call.as_ref()
     }
@@ -1234,11 +1066,7 @@ impl Scope for World {
             "fp" => "rbp",
             other => other,
         };
-
-        let number = self
-            .registers
-            .keys()
-            .position(|register| *register == name)?;
+        let number = self.registers.keys().position(|r| *r == name)?;
         Some(Register {
             number: u16::try_from(number).ok()?,
             width: 64,
@@ -1248,19 +1076,19 @@ impl Scope for World {
     fn types_with_base(&self, base: &str) -> Vec<TypeReference> {
         self.types
             .iter()
-            .filter(|info| {
-                info.identity
+            .filter(|i| {
+                i.identity
                     .as_deref()
-                    .is_some_and(|identity| identity.base.as_ref() == base)
+                    .is_some_and(|id| id.base.as_ref() == base)
             })
-            .map(|info| info.reference)
+            .map(|i| i.reference)
             .collect()
     }
 
     fn global_step(&self, name: &str) -> Result<Option<(Step, TypeReference)>, Refusal> {
-        let mut objects = (0..self.objects.len()).filter(|&index| self.objects[index].name == name);
-        match (objects.next(), objects.next()) {
-            (Some(index), None) => Ok(Some((Step::Global(index), self.objects[index].ty))),
+        let mut objs = (0..self.objects.len()).filter(|&i| self.objects[i].name == name);
+        match (objs.next(), objs.next()) {
+            (Some(i), None) => Ok(Some((Step::Global(i), self.objects[i].ty))),
             (None, _) => Ok(None),
             (Some(_), Some(_)) => Err(Refusal::new(
                 ErrorKind::AmbiguousName,

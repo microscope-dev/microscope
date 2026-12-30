@@ -4,7 +4,7 @@ use microscope::{
 };
 
 use crate::session::PythonSession;
-use crate::support::python;
+use crate::support::{line_u32, python};
 
 const FIXTURE: &str = "watches.py";
 
@@ -13,12 +13,7 @@ fn expression(text: &str) -> Expression {
 }
 
 fn line(marker: &str) -> u32 {
-    let text = std::fs::read_to_string(python::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("# {marker}")))
-        .unwrap_or_else(|| panic!("no line is marked {marker}"));
-    u32::try_from(index + 1).expect("a small line")
+    line_u32(&python::fixture(FIXTURE), &format!("# {marker}"))
 }
 
 async fn selected(session: &mut PythonSession) -> StackFrame {
@@ -193,22 +188,9 @@ async fn a_variable_is_watched_for_its_frames_life(interpreter: &str) {
     session.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_12() {
-    a_variable_is_watched_for_its_frames_life("3.12").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_14() {
-    a_variable_is_watched_for_its_frames_life("3.14").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_15t() {
-    a_variable_is_watched_for_its_frames_life("3.15t").await;
-}
-
-#[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_standalone_3_14() {
-    a_variable_is_watched_for_its_frames_life("standalone-3.14").await;
-}
+crate::support::matrix_test!(async a_variable_is_watched_for_its_frames_life => [
+    a_variable_is_watched_for_its_frames_life_on_3_12 => "3.12",
+    a_variable_is_watched_for_its_frames_life_on_3_14 => "3.14",
+    a_variable_is_watched_for_its_frames_life_on_3_15t => "3.15t",
+    a_variable_is_watched_for_its_frames_life_on_standalone_3_14 => "standalone-3.14",
+]);

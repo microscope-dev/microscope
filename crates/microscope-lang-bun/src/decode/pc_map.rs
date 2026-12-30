@@ -11,25 +11,16 @@ pub struct MappedOrigin {
     pub inline_call_frame: u64,
 }
 
-fn read_u8(buf: &[u8], pos: &mut usize) -> Option<u8> {
-    let b = *buf.get(*pos)?;
-    *pos += 1;
-    Some(b)
-}
+use crate::layout::{read_u8, read_u64};
 
 fn read_i8(buf: &[u8], pos: &mut usize) -> Option<i8> {
     Some(read_u8(buf, pos)?.cast_signed())
 }
 
-fn read_u64(buf: &[u8], pos: &mut usize) -> Option<u64> {
-    let end = pos.checked_add(8)?;
-    let slice = buf.get(*pos..end)?;
-    *pos = end;
-    Some(u64::from_le_bytes(slice.try_into().ok()?))
-}
-
 fn read_i64(buf: &[u8], pos: &mut usize) -> Option<i64> {
-    Some(read_u64(buf, pos)?.cast_signed())
+    let val = microscope_primitives::encoding::read_i64_le(buf, *pos)?;
+    *pos += 8;
+    Some(val)
 }
 
 /// Decodes the delta-compressed `PCToCodeOriginMap` streams to find the

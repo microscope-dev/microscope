@@ -5,6 +5,7 @@ mod bar_chart;
 mod bitmap;
 mod bits;
 mod box_plot;
+mod chart;
 mod donut_chart;
 mod events;
 mod flame_graph;

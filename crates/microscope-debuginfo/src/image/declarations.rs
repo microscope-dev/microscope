@@ -1,11 +1,7 @@
 use std::sync::Arc;
 
-use zerocopy::little_endian::{U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
 use super::strings::{StrId, Strings, StringsBuilder};
-use super::types::Item;
-use super::{Builder, Image, NONE, Record, TableKind};
+use super::{Builder, Image, NONE, TableKind};
 use microscope_core::{ImageAddress, IntegerValue, TypeId};
 
 #[derive(Debug, Clone, Default)]
@@ -17,33 +13,32 @@ pub struct Declarations {
     pub producers: Vec<Arc<str>>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct NamedConstantRecord {
-    pub name: U32,
-
-    pub value: [u8; 16],
-
-    pub signed: u8,
+#[derive(Debug, Clone, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct DeclarationsBlob {
+    pub constants: Vec<NamedConstantEntry>,
+    pub vtables: Vec<(u64, u32)>,
+    pub producers: Vec<u32>,
 }
 
-impl Record for NamedConstantRecord {
-    const KIND: TableKind = TableKind::NamedConstants;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct NamedConstantEntry {
+    pub name: u32,
+    pub value: IntValue,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct VtableRecord {
-    pub address: U64,
-    pub ty: U32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) enum IntValue {
+    Signed(i128),
+    Unsigned(u128),
 }
 
-impl Record for VtableRecord {
-    const KIND: TableKind = TableKind::Vtables;
+impl From<IntValue> for IntegerValue {
+    fn from(value: IntValue) -> Self {
+        match value {
+            IntValue::Signed(value) => Self::Signed(value),
+            IntValue::Unsigned(value) => Self::Unsigned(value),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -61,15 +56,13 @@ pub fn add_to(
     let constants = constants
         .into_iter()
         .map(|(name, value)| {
-            let (value, signed) = match *value {
-                IntegerValue::Signed(value) => (value.to_le_bytes(), 1),
-                IntegerValue::Unsigned(value) => (value.to_le_bytes(), 0),
+            let value = match *value {
+                IntegerValue::Signed(value) => IntValue::Signed(value),
+                IntegerValue::Unsigned(value) => IntValue::Unsigned(value),
             };
-
-            Ok(NamedConstantRecord {
-                name: strings.push(name).ok_or(TooMany)?.0.into(),
+            Ok(NamedConstantEntry {
+                name: strings.push(name).ok_or(TooMany)?.0,
                 value,
-                signed,
             })
         })
         .collect::<Result<Vec<_>, TooMany>>()?;
@@ -79,10 +72,7 @@ pub fn add_to(
     vtables.dedup_by_key(|(address, _)| *address);
     let vtables = vtables
         .into_iter()
-        .map(|(address, ty)| VtableRecord {
-            address: address.get().into(),
-            ty: ty.get().into(),
-        })
+        .map(|(address, ty)| (address.get(), ty.get()))
         .collect::<Vec<_>>();
 
     let mut named = std::collections::HashSet::new();
@@ -90,14 +80,24 @@ pub fn add_to(
     for producer in &declarations.producers {
         let id = strings.push(producer).ok_or(TooMany)?.0;
         if named.insert(id) {
-            producers.push(Item { value: id.into() });
+            producers.push(id);
         }
     }
 
+    if constants.is_empty() && vtables.is_empty() && producers.is_empty() {
+        return Ok(());
+    }
+
     builder
-        .owned_table(constants)
-        .owned_table(vtables)
-        .owned_shared(TableKind::Producers, producers);
+        .rkyv(
+            TableKind::Declarations,
+            &DeclarationsBlob {
+                constants,
+                vtables,
+                producers,
+            },
+        )
+        .map_err(|_| TooMany)?;
 
     Ok(())
 }
@@ -105,107 +105,105 @@ pub fn add_to(
 #[derive(Debug, Clone, Copy)]
 pub struct DeclarationView<'a> {
     strings: Strings<'a>,
-    constants: &'a [NamedConstantRecord],
-    vtables: &'a [VtableRecord],
-    producers: &'a [Item],
-}
-
-const fn value(record: &NamedConstantRecord) -> IntegerValue {
-    if record.signed == 0 {
-        IntegerValue::Unsigned(u128::from_le_bytes(record.value))
-    } else {
-        IntegerValue::Signed(i128::from_le_bytes(record.value))
-    }
+    data: &'a DeclarationsBlob,
 }
 
 impl<'a> DeclarationView<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
+        let data = image.caches().declarations.get_or_init(|| {
+            image
+                .decode_rkyv(TableKind::Declarations)
+                .unwrap_or_default()
+        });
         Self {
             strings: image.strings(),
-            constants: image.table(),
-            vtables: image.table(),
-            producers: image.shared(TableKind::Producers),
+            data,
         }
     }
 
-    fn name(self, record: &NamedConstantRecord) -> &'a str {
-        self.strings.get(StrId(record.name.get()))
+    fn name(self, record: &NamedConstantEntry) -> &'a str {
+        self.strings.get(StrId(record.name))
     }
 
     #[must_use]
     pub fn constant(self, name: &str) -> Option<IntegerValue> {
         let found = self
+            .data
             .constants
             .binary_search_by(|record| self.name(record).cmp(name))
             .ok()?;
-        Some(value(self.constants.get(found)?))
+        Some(self.data.constants.get(found)?.value.into())
     }
 
     #[must_use]
     pub fn constants(self) -> impl ExactSizeIterator<Item = (&'a str, IntegerValue)> + 'a {
-        self.constants
+        self.data
+            .constants
             .iter()
-            .map(move |record| (self.name(record), value(record)))
+            .map(move |record| (self.name(record), record.value.into()))
     }
 
     #[must_use]
     pub fn vtable(self, address: ImageAddress) -> Option<TypeId> {
         let found = self
+            .data
             .vtables
-            .binary_search_by_key(&address.get(), |record| record.address.get())
+            .binary_search_by_key(&address.get(), |&(addr, _)| addr)
             .ok()?;
-        Some(TypeId::new(self.vtables.get(found)?.ty.get()))
+        Some(TypeId::new(self.data.vtables.get(found)?.1))
     }
 
     #[must_use]
     pub fn vtables(self) -> impl ExactSizeIterator<Item = (ImageAddress, TypeId)> + 'a {
-        self.vtables.iter().map(|record| {
-            (
-                ImageAddress::new(record.address.get()),
-                TypeId::new(record.ty.get()),
-            )
-        })
+        self.data
+            .vtables
+            .iter()
+            .map(|&(address, ty)| (ImageAddress::new(address), TypeId::new(ty)))
     }
 
     #[must_use]
     pub fn producers(self) -> impl ExactSizeIterator<Item = &'a str> + 'a {
-        self.producers
+        self.data
+            .producers
             .iter()
-            .map(move |item| self.strings.get(StrId(item.value.get())))
+            .map(move |&id| self.strings.get(StrId(id)))
     }
 }
 
 pub(super) fn validate(image: &Image) -> Result<(), String> {
-    let view = DeclarationView::new(image);
-    let strings = view.strings;
-    if !view
+    let Some(blob) = image.access_rkyv::<DeclarationsBlob>(TableKind::Declarations)? else {
+        return Ok(());
+    };
+    let strings = image.strings();
+    if !blob
         .constants
         .iter()
-        .all(|record| strings.contains(StrId(record.name.get())) && record.signed <= 1)
-        || !view
-            .constants
-            .is_sorted_by(|earlier, later| view.name(earlier) < view.name(later))
+        .all(|record| strings.contains(StrId(record.name.to_native())))
+        || !blob.constants.is_sorted_by(|earlier, later| {
+            strings.get(StrId(earlier.name.to_native()))
+                < strings.get(StrId(later.name.to_native()))
+        })
     {
         return Err("a named constant is malformed".into());
     }
 
-    let types = image.table::<super::types::TypeRecord>().len();
-    if !view
+    let types = super::types::count(image)?;
+    if !blob
         .vtables
         .iter()
-        .all(|record| record.ty.get() != NONE && (record.ty.get() as usize) < types)
-        || !view
+        .all(|record| record.1.to_native() != NONE && (record.1.to_native() as usize) < types)
+        || !blob
             .vtables
-            .is_sorted_by(|earlier, later| earlier.address.get() < later.address.get())
+            .is_sorted_by(|earlier, later| earlier.0.to_native() < later.0.to_native())
     {
         return Err("a vtable is malformed".into());
     }
 
-    let mut producers = view
+    let mut producers = blob
         .producers
         .iter()
-        .map(|item| item.value.get())
+        .map(|id| id.to_native())
         .collect::<Vec<_>>();
     producers.sort_unstable();
     if !producers.iter().all(|id| strings.contains(StrId(*id)))

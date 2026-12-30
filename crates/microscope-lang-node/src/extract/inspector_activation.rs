@@ -4,13 +4,17 @@
 //! proving the handler, semaphore, watchdog thread, and `std::vector` append
 //! sequence from the exported `Agent::Start` on stripped builds.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{
+    Decoder, DecoderOptions, FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpKind,
+    Register,
+};
 use object::{Object, ObjectSection, ObjectSymbol, ObjectSymbolTable, SectionFlags};
 
 use super::symbols::{ExtractorSymbols, REGISTRIES};
+use super::x86_eval::{self, TemplateBranchMode};
 use microscope_core::ImageAddress;
 
 const START: &str = "_ZN4node9inspector5Agent5StartERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS_12DebugOptionsESt10shared_ptrINS_15ExclusiveAccessINS_8HostPortENS_9MutexBaseINS_16LibuvMutexTraitsEEEEEEb";
@@ -131,18 +135,8 @@ fn writable(object: &object::File<'_>, address: u64, length: u64) -> Result<(), 
 }
 
 fn decode(bytes: &[u8], address: u64) -> Result<Vec<Instruction>, Arc<str>> {
-    let mut decoder = Decoder::with_ip(64, bytes, address, DecoderOptions::NONE);
-    let mut instructions = Vec::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        if instruction.is_invalid() {
-            return Err(
-                "Node's inspector activation has invalid or unsupported instructions".into(),
-            );
-        }
-        instructions.push(instruction);
-    }
-    Ok(instructions)
+    x86_eval::decode_strict(bytes, address)
+        .ok_or_else(|| "Node's inspector activation has invalid or unsupported instructions".into())
 }
 
 fn calls(syms: &ExtractorSymbols<'_, '_>, instruction: &Instruction, name: &str) -> bool {
@@ -204,36 +198,7 @@ pub(super) fn resolves(syms: &ExtractorSymbols<'_, '_>, address: u64, name: &str
 }
 
 fn reachable(instructions: &[Instruction]) -> BTreeSet<u64> {
-    let by_ip: BTreeMap<_, _> = instructions
-        .iter()
-        .map(|instruction| (instruction.ip(), instruction))
-        .collect();
-    let mut queue: Vec<_> = instructions
-        .first()
-        .map(Instruction::ip)
-        .into_iter()
-        .collect();
-    let mut seen = BTreeSet::new();
-    while let Some(ip) = queue.pop() {
-        if !seen.insert(ip) {
-            continue;
-        }
-        let Some(instruction) = by_ip.get(&ip) else {
-            continue;
-        };
-        match instruction.flow_control() {
-            FlowControl::Next | FlowControl::Call | FlowControl::IndirectCall => {
-                queue.push(instruction.next_ip());
-            }
-            FlowControl::ConditionalBranch => {
-                queue.push(instruction.near_branch_target());
-                queue.push(instruction.next_ip());
-            }
-            FlowControl::UnconditionalBranch => queue.push(instruction.near_branch_target()),
-            _ => {}
-        }
-    }
-    seen
+    x86_eval::reachable_ips(instructions, None).unwrap_or_default()
 }
 
 fn argument(
@@ -250,26 +215,12 @@ fn argument(
     let (Some(before), Some(called)) = (instructions.get(..call), instructions.get(call)) else {
         return Err(UNSUPPORTED.into());
     };
-    let mut factory = iced_x86::InstructionInfoFactory::new();
+    let mut factory = InstructionInfoFactory::new();
     for instruction in before.iter().rev().take(64) {
         if !matches!(instruction.flow_control(), FlowControl::Next) {
             return Err("Node's inspector activation argument crosses control flow".into());
         }
-        let writes = factory
-            .info(instruction)
-            .used_registers()
-            .iter()
-            .any(|used| {
-                used.register().full_register() == register
-                    && matches!(
-                        used.access(),
-                        iced_x86::OpAccess::Write
-                            | iced_x86::OpAccess::CondWrite
-                            | iced_x86::OpAccess::ReadWrite
-                            | iced_x86::OpAccess::ReadCondWrite
-                    )
-            });
-        if !writes {
+        if !x86_eval::writes_register(&mut factory, instruction, register) {
             continue;
         }
         if instructions.iter().any(|branch| {
@@ -322,35 +273,16 @@ fn shape(
     template: &[u8],
     tail: bool,
 ) -> Result<Vec<Instruction>, Arc<str>> {
-    let instructions = decode(bytes, address)?;
-    let expected = decode(template, 0)?;
-    if instructions.len() != expected.len() {
-        return Err(UNSUPPORTED.into());
-    }
-    for (index, (actual, expected)) in instructions.iter().zip(&expected).enumerate() {
-        let mut normalized = *actual;
-        normalized.set_ip(expected.ip());
-        if actual.is_ip_rel_memory_operand() {
-            normalized.set_memory_displacement64(expected.memory_displacement64());
-        }
-        if actual.op0_kind() == OpKind::NearBranch64 {
-            let target = if actual.flow_control() == FlowControl::Call
-                || tail && index + 1 == instructions.len()
-            {
-                expected.near_branch_target()
-            } else {
-                actual
-                    .near_branch_target()
-                    .checked_sub(address)
-                    .ok_or(UNSUPPORTED)?
-            };
-            normalized.set_near_branch64(target);
-        }
-        if normalized != *expected {
-            return Err(UNSUPPORTED.into());
-        }
-    }
-    Ok(instructions)
+    x86_eval::match_template(
+        bytes,
+        address,
+        template,
+        TemplateBranchMode::PreserveInternal {
+            base: address,
+            tail,
+        },
+    )
+    .ok_or_else(|| UNSUPPORTED.into())
 }
 
 fn prove_writer(

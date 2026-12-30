@@ -19,9 +19,7 @@ const MATRIX: [&str; 4] = [
 const UNOPTIMIZED: [&str; 2] = ["hit-counts-gcc-o0", "hit-counts-clang-o0"];
 
 const CALLS: u64 = 40;
-
 const SECOND_SITE_OFFSET: u64 = 1000;
-
 const CONTENDED_HITS: u64 = 4 * 100;
 
 fn condition(text: &str) -> HitCondition {
@@ -29,18 +27,7 @@ fn condition(text: &str) -> HitCondition {
 }
 
 fn source_line(text: &str) -> u64 {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/c/hit-counts.c"
-    ))
-    .expect("read hit-counts.c");
-    let mut lines = source
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains(text));
-    let (index, _) = lines.next().expect("source text exists");
-    assert!(lines.next().is_none(), "{text:?} is not unique");
-    u64::try_from(index + 1).expect("line fits u64")
+    support::source_line("tests/fixtures/c/hit-counts.c", text)
 }
 
 async fn add(scenario: &Scenario, function: &str, text: &str) -> Breakpoint {
@@ -52,6 +39,26 @@ async fn add(scenario: &Scenario, function: &str, text: &str) -> Breakpoint {
             handle.add_breakpoint_with_hit_condition(spec, condition(text)),
         )
         .await
+}
+
+async fn set_hit_condition(
+    scenario: &Scenario,
+    id: BreakpointId,
+    text: Option<&str>,
+) -> Breakpoint {
+    scenario
+        .operation(
+            "set hit condition",
+            scenario
+                .handle()
+                .set_breakpoint_hit_condition(id, text.map(condition)),
+        )
+        .await
+}
+
+async fn add_line_condition(scenario: &mut Scenario, line: u64, text: &str) -> Breakpoint {
+    let bp = scenario.add_source_breakpoint("hit-counts.c", line).await;
+    set_hit_condition(scenario, bp.id, Some(text)).await
 }
 
 async fn breakpoint(scenario: &mut Scenario, id: BreakpointId) -> Breakpoint {
@@ -72,15 +79,11 @@ async fn global(scenario: &Scenario, name: &str) -> u64 {
 }
 
 async fn program_counter(scenario: &Scenario) -> VirtualAddress {
-    scenario
-        .operation("location", scenario.handle().current_location())
-        .await
-        .address
+    super::location(scenario).await.address
 }
 
 async fn line(scenario: &Scenario) -> u64 {
-    scenario
-        .operation("location", scenario.handle().current_location())
+    super::location(scenario)
         .await
         .image
         .source
@@ -91,21 +94,17 @@ async fn line(scenario: &Scenario) -> u64 {
 
 async fn sites(scenario: &Scenario, breakpoint: &Breakpoint) -> Vec<VirtualAddress> {
     let mut sites = Vec::new();
-
+    let main = scenario
+        .operation("modules", scenario.handle().loaded_modules())
+        .await
+        .modules[0]
+        .module;
     for resolved in breakpoint.locations.iter() {
         let BreakpointLocation::Image(image) = resolved.location else {
             panic!("function breakpoints resolve in the image");
         };
-
-        let main = scenario
-            .operation("modules", scenario.handle().loaded_modules())
-            .await
-            .modules[0]
-            .module;
-
         sites.push(main.virtual_address(image).expect("relocate site"));
     }
-
     sites
 }
 
@@ -161,18 +160,17 @@ async fn colocated_hit_conditions_each_count_every_hit() {
     for (id, _) in conditions {
         assert_eq!(breakpoint(&mut scenario, id).await.hit_count, CALLS);
     }
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn only_a_thread_that_hit_a_breakpoint_steps_over_one_added_where_it_stands() {
     let mut scenario = Scenario::launch("hit-counts-gcc-o0");
-    let first = scenario.add_breakpoint("counted").await;
+    let first = scenario.bp("counted").await;
     scenario.run_to_stop().await;
     assert_eq!(global(&scenario, "last_call").await, 0);
     scenario.remove_breakpoint(first.id).await;
-    let second = scenario.add_breakpoint("counted").await;
+    let second = scenario.bp("counted").await;
     assert_ne!(second.id, first.id);
     assert_eq!(
         hits(&scenario.resume_to_stop().await),
@@ -207,7 +205,7 @@ async fn only_a_thread_that_hit_a_breakpoint_steps_over_one_added_where_it_stand
         "the stop is the same call's"
     );
 
-    let fourth = scenario.add_breakpoint("counted").await;
+    let fourth = scenario.bp("counted").await;
     assert_eq!(
         hits(&scenario.resume_to_stop().await),
         [BreakpointHit {
@@ -253,7 +251,7 @@ async fn only_a_thread_that_hit_a_breakpoint_steps_over_one_added_where_it_stand
 #[tokio::test]
 async fn a_thread_kept_stopped_steps_over_a_breakpoint_replaced_where_it_hit_one() {
     let mut scenario = Scenario::launch("hit-count-threads");
-    let first = scenario.add_breakpoint("contended").await;
+    let first = scenario.bp("contended").await;
     scenario.run_to_stop().await;
     let snapshot = scenario.snapshot().await;
     let InferiorState::Stopped {
@@ -266,7 +264,6 @@ async fn a_thread_kept_stopped_steps_over_a_breakpoint_replaced_where_it_hit_one
     };
 
     scenario.remove_breakpoint(first.id).await;
-
     let main = ThreadId::new(process_id.get());
     let handle = scenario.handle().clone();
     let stop = snapshot.stop_id.expect("stopped");
@@ -277,7 +274,7 @@ async fn a_thread_kept_stopped_steps_over_a_breakpoint_replaced_where_it_hit_one
         )
         .await;
 
-    let second = scenario.add_breakpoint("contended").await;
+    let second = scenario.bp("contended").await;
     assert_eq!(
         scenario.operation("pause", handle.pause()).await,
         StopReason::Pause
@@ -335,7 +332,6 @@ async fn one_breakpoints_hits_are_numbered_across_all_its_locations() {
                 }],
                 "{fixture}"
             );
-
             let site = usize::from(expected.is_multiple_of(2));
             assert_eq!(*address, sites[site], "{fixture}: hit {expected}");
             assert_eq!(
@@ -365,7 +361,7 @@ async fn one_breakpoints_hits_are_numbered_across_all_its_locations() {
 async fn skipped_hits_are_transparent_to_next_and_finish() {
     for fixture in UNOPTIMIZED {
         let mut scenario = Scenario::launch(fixture);
-        let caller = scenario.add_breakpoint("caller").await;
+        let caller = scenario.bp("caller").await;
         assert!(matches!(
             scenario.run_to_stop().await,
             StopReason::Breakpoint { .. }
@@ -375,13 +371,7 @@ async fn skipped_hits_are_transparent_to_next_and_finish() {
         let shared = add(&scenario, "shared", "==1000").await;
         assert_eq!(line(&scenario).await, source_line("counted(call);"));
 
-        assert_eq!(
-            scenario.step_to_stop(StepKind::OverSource).await,
-            StopReason::Step {
-                kind: StepKind::OverSource
-            },
-            "{fixture}"
-        );
+        scenario.step(StepKind::OverSource).await;
         assert_eq!(line(&scenario).await, source_line("shared(call);"));
         assert_eq!(breakpoint(&mut scenario, counted.id).await.hit_count, 1);
 
@@ -392,13 +382,7 @@ async fn skipped_hits_are_transparent_to_next_and_finish() {
         );
         assert_eq!(breakpoint(&mut scenario, shared.id).await.hit_count, 1);
 
-        assert_eq!(
-            scenario.step_to_stop(StepKind::Out).await,
-            StopReason::Step {
-                kind: StepKind::Out
-            },
-            "{fixture}"
-        );
+        scenario.step(StepKind::Out).await;
         assert_eq!(breakpoint(&mut scenario, shared.id).await.hit_count, 2);
         assert_eq!(global(&scenario, "last_call").await, 1);
 
@@ -425,22 +409,14 @@ async fn skipped_hits_are_transparent_to_next_and_finish() {
 async fn skipped_hits_deep_inside_a_call_are_transparent_to_next() {
     for fixture in UNOPTIMIZED {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("main").await;
-        scenario.run_to_stop().await;
+        scenario.run_to("main").await;
 
         while line(&scenario).await != source_line("caller(call);") {
             scenario.step_to_stop(StepKind::OverSource).await;
         }
 
         let counted = add(&scenario, "counted", "==2").await;
-
-        assert_eq!(
-            scenario.step_to_stop(StepKind::OverSource).await,
-            StopReason::Step {
-                kind: StepKind::OverSource
-            },
-            "{fixture}"
-        );
+        scenario.step(StepKind::OverSource).await;
 
         let after = line(&scenario).await;
         assert!(
@@ -456,25 +432,13 @@ async fn skipped_hits_deep_inside_a_call_are_transparent_to_next() {
 #[tokio::test]
 async fn a_skipped_hit_before_a_deep_callees_epilogue_is_transparent_to_next() {
     let mut scenario = Scenario::launch("hit-counts-clang-o2");
-    let calls_caller = source_line("caller(call);");
     scenario
-        .add_source_breakpoint("hit-counts.c", calls_caller)
+        .run_to_line("hit-counts.c", source_line("caller(call);"))
         .await;
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
     scenario.remove_all_breakpoints().await;
 
     let counted = add(&scenario, "counted", "==1000").await;
-
-    assert_eq!(
-        scenario.step_to_stop(StepKind::OverSource).await,
-        StopReason::Step {
-            kind: StepKind::OverSource
-        }
-    );
+    scenario.step(StepKind::OverSource).await;
     assert!(breakpoint(&mut scenario, counted.id).await.hit_count > 0);
     scenario.shutdown().await;
 }
@@ -483,36 +447,21 @@ async fn a_skipped_hit_before_a_deep_callees_epilogue_is_transparent_to_next() {
 async fn a_step_onto_a_skipped_site_stops_there_and_counts_the_hit_once() {
     for fixture in UNOPTIMIZED {
         let mut scenario = Scenario::launch(fixture);
-        let caller = scenario.add_breakpoint("caller").await;
+        let caller = scenario.bp("caller").await;
         scenario.run_to_stop().await;
-        let body = scenario
-            .add_breakpoint_spec(BreakpointSpec::Source {
-                path: "hit-counts.c".into(),
-                line: microscope::LineNumber::new(source_line("shared_total += value;"))
-                    .expect("one-based"),
-            })
-            .await;
-        let body = scenario
-            .operation(
-                "condition",
-                scenario
-                    .handle()
-                    .set_breakpoint_hit_condition(body.id, Some(condition("==1000"))),
-            )
-            .await;
+        let body = add_line_condition(
+            &mut scenario,
+            source_line("shared_total += value;"),
+            "==1000",
+        )
+        .await;
         let sites = sites(&scenario, &body).await;
 
         for call in 1..=2 {
             scenario.step_to_stop(StepKind::OverSource).await;
             assert_eq!(line(&scenario).await, source_line("shared(call);"));
 
-            assert_eq!(
-                scenario.step_to_stop(StepKind::IntoSource).await,
-                StopReason::Step {
-                    kind: StepKind::IntoSource
-                },
-                "{fixture}"
-            );
+            scenario.step(StepKind::IntoSource).await;
             assert_eq!(program_counter(&scenario).await, sites[0], "{fixture}");
             assert_eq!(
                 breakpoint(&mut scenario, body.id).await.hit_count,
@@ -536,7 +485,6 @@ async fn a_step_onto_a_skipped_site_stops_there_and_counts_the_hit_once() {
             );
             assert_eq!(breakpoint(&mut scenario, body.id).await.hit_count, 2 * call);
         }
-
         scenario.shutdown().await;
     }
 }
@@ -545,36 +493,16 @@ async fn a_step_onto_a_skipped_site_stops_there_and_counts_the_hit_once() {
 async fn a_next_ending_on_a_skipped_site_steps_over_it_before_running_on() {
     for fixture in UNOPTIMIZED {
         let mut scenario = Scenario::launch(fixture);
-        let caller = scenario.add_breakpoint("caller").await;
+        let caller = scenario.bp("caller").await;
         scenario.run_to_stop().await;
         let destination = source_line("shared(call + SECOND_SITE_OFFSET);");
-        let skipped = scenario
-            .add_breakpoint_spec(BreakpointSpec::Source {
-                path: "hit-counts.c".into(),
-                line: microscope::LineNumber::new(destination).expect("one-based"),
-            })
-            .await;
-
-        scenario
-            .operation(
-                "condition",
-                scenario
-                    .handle()
-                    .set_breakpoint_hit_condition(skipped.id, Some(condition("==1000"))),
-            )
-            .await;
+        let skipped = add_line_condition(&mut scenario, destination, "==1000").await;
 
         for call in 1..=2 {
             scenario.step_to_stop(StepKind::OverSource).await;
             assert_eq!(line(&scenario).await, source_line("shared(call);"));
 
-            assert_eq!(
-                scenario.step_to_stop(StepKind::OverSource).await,
-                StopReason::Step {
-                    kind: StepKind::OverSource
-                },
-                "{fixture}"
-            );
+            scenario.step(StepKind::OverSource).await;
             assert_eq!(line(&scenario).await, destination, "{fixture}");
             assert_eq!(breakpoint(&mut scenario, skipped.id).await.hit_count, call);
 
@@ -590,7 +518,6 @@ async fn a_next_ending_on_a_skipped_site_steps_over_it_before_running_on() {
                 }]
             );
         }
-
         scenario.shutdown().await;
     }
 }
@@ -606,7 +533,6 @@ async fn concurrent_hits_are_each_counted_exactly_once() {
 
     while matches!(reason, StopReason::Breakpoint { .. }) {
         assert_eq!(hits(&reason).len(), 1, "{reason:?}");
-
         for thread in scenario.snapshot().await.threads.iter() {
             if let ThreadState::Stopped {
                 reason: Some(thread_reason),
@@ -615,36 +541,31 @@ async fn concurrent_hits_are_each_counted_exactly_once() {
                 accepted.extend(hits(thread_reason).iter().map(|hit| hit.hit_count));
             }
         }
-
         reason = scenario.resume_to_stop().await;
     }
 
     assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)));
-
     let mut expected = (25..=CONTENDED_HITS).step_by(25).collect::<Vec<_>>();
     accepted.sort_unstable();
     expected.sort_unstable();
     assert_eq!(accepted, expected, "every 25th hit stopped exactly once");
-    assert_eq!(
-        breakpoint(&mut scenario, every.id).await.hit_count,
-        CONTENDED_HITS
-    );
-    assert_eq!(
-        breakpoint(&mut scenario, never.id).await.hit_count,
-        CONTENDED_HITS
-    );
+    for id in [every.id, never.id] {
+        assert_eq!(
+            breakpoint(&mut scenario, id).await.hit_count,
+            CONTENDED_HITS
+        );
+    }
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn signals_during_internal_stops_are_reported_and_no_hit_is_lost() {
-    let mut scenario = Scenario::launch("hit-count-signals");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-signals");
     let contended = add(&scenario, "contended", "==1000000000").await;
-    let finished = scenario.add_breakpoint("finished").await;
+    let finished = scenario.bp("finished").await;
 
     let mut signals = 0;
     let mut reason = scenario.run_to_stop().await;
-
     while let StopReason::Exception(exception) = &reason {
         assert_eq!(exception.code, nix::sys::signal::Signal::SIGUSR1 as u64);
         signals += 1;
@@ -662,22 +583,18 @@ async fn signals_during_internal_stops_are_reported_and_no_hit_is_lost() {
     );
     assert_eq!(signals, 24);
     let calls = global(&scenario, "calls").await;
-
     assert!(calls >= 24 * 20, "workers called while signals arrived");
     assert_eq!(
         breakpoint(&mut scenario, contended.id).await.hit_count,
         calls
     );
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
+    super::assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
-    let mut scenario = Scenario::launch("hit-count-spin");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-spin");
     let spun = add(&scenario, "spun", "==1000000000").await;
 
     let running = scenario.start_running().await;
@@ -687,27 +604,18 @@ async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
     assert_eq!(paused, StopReason::Pause);
     let at_pause = breakpoint(&mut scenario, spun.id).await.hit_count;
     let spins = global(&scenario, "spins").await;
-
     assert!(
         spins <= at_pause && at_pause <= spins + 4,
         "{spins} spins, {at_pause} hits"
     );
 
     let resumed = scenario.start_resuming().await;
-    let amended = scenario
-        .operation(
-            "amend while running",
-            scenario
-                .handle()
-                .set_breakpoint_hit_condition(spun.id, Some(condition(">=1"))),
-        )
-        .await;
+    let amended = set_hit_condition(&scenario, spun.id, Some(">=1")).await;
     assert!(amended.hit_count >= at_pause);
     let stop = resumed.await.expect("resume task").expect("resume");
     let [hit] = hits(&stop) else {
         panic!("one breakpoint stopped: {stop:?}");
     };
-
     assert_eq!(hit.breakpoint, spun.id);
     assert!(hit.hit_count > amended.hit_count);
     assert_eq!(
@@ -715,15 +623,7 @@ async fn pause_amend_and_shutdown_interrupt_endless_skipped_hits() {
         Some(condition(">=1"))
     );
 
-    scenario
-        .operation(
-            "restore condition",
-            scenario
-                .handle()
-                .set_breakpoint_hit_condition(spun.id, Some(condition("==1000000000"))),
-        )
-        .await;
-
+    set_hit_condition(&scenario, spun.id, Some("==1000000000")).await;
     let _running = scenario.start_resuming().await;
     scenario
         .wait_for_breakpoint_hits(spun.id, hit.hit_count + 100)
@@ -747,7 +647,7 @@ async fn continue_from(
 
 #[tokio::test]
 async fn repeated_pauses_among_skipped_hits_each_end_their_execution_in_one_stop() {
-    let mut scenario = Scenario::launch("hit-count-spin");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-spin");
     let spun = add(&scenario, "spun", "==1000000000").await;
     let handle = scenario.handle().clone();
     let mut events = handle.subscribe();
@@ -851,8 +751,10 @@ async fn repeated_pauses_among_skipped_hits_each_end_their_execution_in_one_stop
 
 #[tokio::test]
 async fn attached_processes_skip_hits_and_detach_mid_run_unharmed() {
-    let child = support::ExternalProcess::spawn_running(&Scenario::fixture("hit-count-spin"));
-
+    let child = support::ExternalProcess::spawn_running_args(
+        &Scenario::fixture("c-traps"),
+        &["hit-count-spin"],
+    );
     let tasks = format!("/proc/{}/task", child.process_id());
     support::wait_until("the fixture started its workers", || {
         std::fs::read_dir(&tasks).is_ok_and(|entries| entries.count() == 4)
@@ -865,22 +767,12 @@ async fn attached_processes_skip_hits_and_detach_mid_run_unharmed() {
         let [hit] = hits(&reason) else {
             panic!("one breakpoint stopped: {reason:?}");
         };
-
         assert_eq!(hit.breakpoint, spun.id);
         assert_eq!(hit.hit_count, 50 * stop);
     }
 
     let spins = global(&scenario, "spins").await;
-
-    scenario
-        .operation(
-            "never stop",
-            scenario
-                .handle()
-                .set_breakpoint_hit_condition(spun.id, Some(condition("==1000000000"))),
-        )
-        .await;
-
+    set_hit_condition(&scenario, spun.id, Some("==1000000000")).await;
     let _running = scenario.start_resuming().await;
     scenario.wait_for_breakpoint_hits(spun.id, 350).await;
     scenario.shutdown().await;
@@ -909,26 +801,22 @@ async fn hit_counts_start_again_in_each_process() {
             }]
         );
         scenario.resume_to_stop().await;
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
+        super::assert_exits_zero(&mut scenario).await;
         assert_eq!(breakpoint(&mut scenario, counted.id).await.hit_count, CALLS);
     }
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn hit_condition_requests_reject_unknown_breakpoints_and_keep_definitions() {
     let mut scenario = Scenario::launch("hit-counts-gcc-o0");
-    let plain = scenario.add_breakpoint("counted").await;
+    let plain = scenario.bp("counted").await;
     let conditioned = add(&scenario, "counted", "==2").await;
     assert_ne!(
         plain.id, conditioned.id,
         "conditions distinguish breakpoints"
     );
-    assert_eq!(scenario.add_breakpoint("counted").await.id, plain.id);
+    assert_eq!(scenario.bp("counted").await.id, plain.id);
 
     let missing = scenario
         .attempt(
@@ -944,14 +832,7 @@ async fn hit_condition_requests_reject_unknown_breakpoints_and_keep_definitions(
     ));
 
     scenario.run_to_stop().await;
-    let cleared = scenario
-        .operation(
-            "clear condition",
-            scenario
-                .handle()
-                .set_breakpoint_hit_condition(conditioned.id, None),
-        )
-        .await;
+    let cleared = set_hit_condition(&scenario, conditioned.id, None).await;
     assert_eq!(
         cleared,
         Breakpoint {
@@ -978,8 +859,7 @@ async fn hit_condition_requests_reject_unknown_breakpoints_and_keep_definitions(
 async fn stepping_one_instruction_through_a_skipped_trap_counts_it_once_and_moves_on() {
     for fixture in UNOPTIMIZED {
         let mut scenario = Scenario::launch(fixture);
-        scenario.add_breakpoint("caller").await;
-        scenario.run_to_stop().await;
+        scenario.run_to("caller").await;
         let entry = scenario
             .operation("symbol", scenario.handle().runtime_address("counted"))
             .await;
@@ -999,15 +879,9 @@ async fn stepping_one_instruction_through_a_skipped_trap_counts_it_once_and_move
             assert!(program_counter(&scenario).await < site, "{fixture}");
             scenario.step_to_stop(StepKind::Instruction).await;
         }
-
         assert_eq!(breakpoint(&mut scenario, counted.id).await.hit_count, 0);
 
-        assert_eq!(
-            scenario.step_to_stop(StepKind::Instruction).await,
-            StopReason::Step {
-                kind: StepKind::Instruction
-            }
-        );
+        scenario.step(StepKind::Instruction).await;
         assert!(program_counter(&scenario).await > site, "{fixture}");
         assert_eq!(breakpoint(&mut scenario, counted.id).await.hit_count, 1);
         assert_eq!(global(&scenario, "last_call").await, 0);
@@ -1020,21 +894,18 @@ const MIN_LINE_BREAKPOINTS: usize = 16;
 async fn step_script(fixture: &str, skipping: bool) -> (Vec<(StopReason, VirtualAddress)>, u64) {
     use StepKind::{Instruction, IntoSource, Out, OverSource};
     let mut scenario = Scenario::launch(fixture);
-    scenario.add_breakpoint("caller").await;
-    scenario.run_to_stop().await;
+    scenario.run_to("caller").await;
     let mut skipped = Vec::new();
     if skipping {
         let handle = scenario.handle().clone();
         for function in ["counted", "caller", "main"] {
             skipped.push(add(&scenario, function, "==1000000").await.id);
         }
-
         for line in 1..=31 {
             let spec = BreakpointSpec::Source {
                 path: "hit-counts.c".into(),
                 line: microscope::LineNumber::new(line).expect("one-based"),
             };
-
             match scenario
                 .attempt(
                     "skipping line breakpoint",
@@ -1047,7 +918,6 @@ async fn step_script(fixture: &str, skipping: bool) -> (Vec<(StopReason, Virtual
                 Err(error) => panic!("{fixture}: line {line}: {error}"),
             }
         }
-
         assert!(
             skipped.len() >= 3 + MIN_LINE_BREAKPOINTS,
             "{fixture}: only {} breakpoints skip hits",
@@ -1093,7 +963,6 @@ async fn step_script(fixture: &str, skipping: bool) -> (Vec<(StopReason, Virtual
             stops.push((reason, VirtualAddress::new(0)));
             break;
         }
-
         stops.push((reason, program_counter(&scenario).await));
     }
 

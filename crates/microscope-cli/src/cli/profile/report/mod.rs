@@ -31,17 +31,7 @@ impl<'a> MetricScale<'a> {
         requested: Option<Metric>,
         event: Option<u32>,
     ) -> Result<Self> {
-        let native: Cow<'a, str> = if source == Source::Samples
-            && let Some(ev) = event
-            && let Some(info) = profile
-                .recorded_events()
-                .into_iter()
-                .find(|info| info.index == ev)
-        {
-            Cow::Owned(info.unit)
-        } else {
-            Cow::Borrowed(unit(profile, source))
-        };
+        let native = event_unit(profile, source, event);
         let denominator =
             event.map_or_else(|| profile.total_weight(), |ev| profile.event_totals(ev).1);
         let pmu_cycles = profile
@@ -333,14 +323,11 @@ pub fn write(
         base_scale.scale_tree(&mut base_tree);
         compared_tree((&keys, &tree), (&base_keys, &base_tree), options, unit, out)?;
     } else {
-        let mut rows = pair_normalized_diffs(
-            diff_costs((&keys, &costs), (&base_keys, &base_costs)),
-            &keys,
-            &base_keys,
+        let rows = sorted_diff_rows(
+            (&keys, &costs),
+            (&base_keys, &base_costs),
             options.normalize_symbols,
         );
-        rows.retain(|row| row.cost.own > 0 || row.cost.base_own > 0);
-        rows.sort_by_key(|row| std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)));
         writeln!(out, "Own cost (after - before):")?;
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(&keys, &base_keys, row);
@@ -1091,6 +1078,41 @@ fn relations(
     Ok(())
 }
 
+pub fn event_unit(profile: &Profile, source: Source, event: Option<u32>) -> Cow<'_, str> {
+    if source == Source::Samples
+        && let Some(ev) = event
+        && let Some(info) = profile
+            .recorded_events()
+            .into_iter()
+            .find(|info| info.index == ev)
+    {
+        Cow::Owned(info.unit)
+    } else {
+        Cow::Borrowed(unit(profile, source))
+    }
+}
+
+pub fn sorted_diff_rows(
+    current: (&Keys<'_>, &Costs),
+    base: (&Keys<'_>, &Costs),
+    normalize_symbols: bool,
+) -> Vec<PairedDiffCost> {
+    let mut rows = pair_normalized_diffs(
+        diff_costs(current, base),
+        current.0,
+        base.0,
+        normalize_symbols,
+    );
+    rows.retain(|row| row.cost.own > 0 || row.cost.base_own > 0);
+    rows.sort_by_key(|row| {
+        (
+            std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)),
+            std::cmp::Reverse(row.cost.own),
+        )
+    });
+    rows
+}
+
 fn unit(profile: &Profile, source: Source) -> &str {
     match source {
         Source::Waits => "nanoseconds",
@@ -1183,27 +1205,17 @@ fn table(
     rows: impl IntoIterator<Item = (Vec<String>, String)>,
     out: &mut impl Write,
 ) -> Result<()> {
-    let rows: Vec<_> = rows.into_iter().collect();
-    let widths: Vec<usize> = headings
+    let mut columns: Vec<_> = headings
         .iter()
-        .enumerate()
-        .map(|(column, heading)| {
-            rows.iter()
-                .map(|(cells, _)| cells.get(column).map_or(0, String::len))
-                .fold(heading.len(), usize::max)
-        })
+        .map(|&h| crate::present::table::Column::right(h))
         .collect();
-    let line = |cells: &mut dyn Iterator<Item = &str>, name: &str| {
-        let cells: Vec<_> = cells
-            .zip(&widths)
-            .map(|(cell, width)| format!("{cell:>width$}"))
-            .collect();
-        format!("{}  {name}", cells.join("  "))
-    };
-    writeln!(out, "{}", line(&mut headings.iter().copied(), name))?;
-    for (cells, name) in &rows {
-        writeln!(out, "{}", line(&mut cells.iter().map(String::as_str), name))?;
+    columns.push(crate::present::table::Column::left(name));
+    let mut rendered = crate::present::table::Table::new(columns);
+    for (mut cells, label) in rows {
+        cells.push(label);
+        rendered.row(cells);
     }
+    writeln!(out, "{}", rendered.render())?;
     Ok(())
 }
 

@@ -1,4 +1,5 @@
-import { getJson, isRecord, sendJson } from "../api";
+import { sendJson } from "../api";
+import { type Checked, get, list, nullish, num, record, send, str } from "../orgs/shape";
 
 /** One single-use signup invite code. Timestamps are Unix seconds. */
 export interface InviteCode {
@@ -13,67 +14,54 @@ export interface InviteCode {
   revokedAt: number | null;
 }
 
-const num = (value: unknown): value is number => typeof value === "number";
-const str = (value: unknown): value is string => typeof value === "string";
-const maybeNum = (value: unknown): value is number | null => value === null || num(value);
-const maybeStr = (value: unknown): value is string | null => value === null || str(value);
+const rawInviteCode = record({
+  id: num,
+  code: str,
+  note: str,
+  created_by: nullish(str),
+  created_at: num,
+  used_by: nullish(str),
+  used_by_email: nullish(str),
+  used_at: nullish(num),
+  revoked_at: nullish(num),
+});
 
-function parseInviteCode(body: unknown, what: string): InviteCode {
-  if (
-    !isRecord(body) ||
-    !num(body.id) ||
-    !str(body.code) ||
-    !str(body.note) ||
-    !maybeStr(body.created_by ?? null) ||
-    !num(body.created_at) ||
-    !maybeStr(body.used_by ?? null) ||
-    !maybeStr(body.used_by_email ?? null) ||
-    !maybeNum(body.used_at ?? null) ||
-    !maybeNum(body.revoked_at ?? null)
-  ) {
-    throw new Error(`${what} answered with an unexpected shape`);
-  }
-  return {
-    id: body.id,
-    code: body.code,
-    note: body.note,
-    createdBy: (body.created_by as string | null | undefined) ?? null,
-    createdAt: body.created_at,
-    usedBy: (body.used_by as string | null | undefined) ?? null,
-    usedByEmail: (body.used_by_email as string | null | undefined) ?? null,
-    usedAt: (body.used_at as number | null | undefined) ?? null,
-    revokedAt: (body.revoked_at as number | null | undefined) ?? null,
-  };
-}
+const toInviteCode = (body: Checked<typeof rawInviteCode>): InviteCode => ({
+  id: body.id,
+  code: body.code,
+  note: body.note,
+  createdBy: body.created_by ?? null,
+  createdAt: body.created_at,
+  usedBy: body.used_by ?? null,
+  usedByEmail: body.used_by_email ?? null,
+  usedAt: body.used_at ?? null,
+  revokedAt: body.revoked_at ?? null,
+});
 
 export async function fetchInviteCodes(): Promise<InviteCode[]> {
-  const what = "GET /api/admin/invite-codes";
-  const body = await getJson("/api/admin/invite-codes");
-  if (!Array.isArray(body)) {
-    throw new TypeError(`${what} answered with an unexpected shape`);
-  }
-  return body.map((item) => parseInviteCode(item, what));
+  return (await get("/api/admin/invite-codes", list(rawInviteCode))).map((item) =>
+    toInviteCode(item),
+  );
 }
 
 export async function createInviteCode(note: string): Promise<InviteCode> {
-  const body = await sendJson("POST", "/api/admin/invite-codes", { note: note.trim() });
-  return parseInviteCode(body, "POST /api/admin/invite-codes");
+  return toInviteCode(
+    await send("POST", "/api/admin/invite-codes", { note: note.trim() }, rawInviteCode),
+  );
 }
 
 export async function createInviteCodesBulk(count: number, note: string): Promise<InviteCode[]> {
-  const what = "POST /api/admin/invite-codes/bulk";
-  const body = await sendJson("POST", "/api/admin/invite-codes/bulk", {
-    count,
-    note: note.trim(),
-  });
-  if (!Array.isArray(body)) {
-    throw new TypeError(`${what} answered with an unexpected shape`);
-  }
-  return body.map((item) => parseInviteCode(item, what));
+  const rows = await send(
+    "POST",
+    "/api/admin/invite-codes/bulk",
+    { count, note: note.trim() },
+    list(rawInviteCode),
+  );
+  return rows.map((item) => toInviteCode(item));
 }
 
 export async function revokeInviteCode(id: number): Promise<void> {
-  await getJson(`/api/admin/invite-codes/${id}`, { method: "DELETE" });
+  await sendJson("DELETE", `/api/admin/invite-codes/${id}`);
 }
 
 export function formatUnixDay(seconds: number): string {

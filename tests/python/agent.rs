@@ -458,15 +458,10 @@ async fn bootstrap_failure_reports_its_generation_through_the_owned_library() {
     }
 }
 
-#[tokio::test]
-async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_14() {
-    user_reentry_and_interruptions_are_visible_at_the_native_boundary("3.14").await;
-}
-
-#[tokio::test]
-async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_15t() {
-    user_reentry_and_interruptions_are_visible_at_the_native_boundary("3.15t").await;
-}
+crate::support::matrix_test!(async user_reentry_and_interruptions_are_visible_at_the_native_boundary => [
+    user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_14 => "3.14",
+    user_reentry_and_interruptions_are_visible_at_the_native_boundary_on_3_15t => "3.15t",
+]);
 
 async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(interpreter: &str) {
     use crate::session::PythonSession;
@@ -519,16 +514,9 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
 #[tokio::test]
 async fn a_python_line_breakpoint_installs_without_cooperation_and_retires_its_files() {
     use crate::session::PythonSession;
-    use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, LineNumber, StopReason};
+    use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, StopReason};
     let source = python::fixture("control.py");
-    let text = std::fs::read_to_string(&source).expect("read fixture");
-    let line = LineNumber::new(
-        text.lines()
-            .position(|line| line.contains("# TARGET_LINE"))
-            .expect("marked line") as u64
-            + 1,
-    )
-    .expect("nonzero line");
+    let line = crate::support::line_number(&source, "# TARGET_LINE");
 
     for interpreter in PEP_768 {
         let (mut session, reason, _) = PythonSession::launch_to_stop(
@@ -624,15 +612,9 @@ async fn a_python_line_breakpoint_installs_without_cooperation_and_retires_its_f
 
 fn control_line(fixture: &str, marker: &str) -> microscope::BreakpointSpec {
     let path = python::fixture(fixture);
-    let text = std::fs::read_to_string(&path).expect("read fixture");
-    let line = text
-        .lines()
-        .position(|line| line.contains(marker))
-        .expect("marked line") as u64
-        + 1;
     microscope::BreakpointSpec::Source {
+        line: crate::support::line_number(&path, marker),
         path,
-        line: microscope::LineNumber::new(line).expect("nonzero line"),
     }
 }
 

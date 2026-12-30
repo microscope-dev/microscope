@@ -85,168 +85,32 @@ pub fn parse_override(text: &str) -> Result<Override, String> {
     // A value that reads as a number or a boolean may be meant as text, as
     // the 10 of `record.segment=10`: the text is tried where the value is
     // refused for its type, and the text's refusal says what is expected.
-    let fits = |value: &toml::Value| -> Result<(), OverrideDeError> {
+    let fits = |value: &toml::Value| -> Result<(), (bool, String)> {
         let set = Override {
             path: path.clone(),
             value: value.clone(),
         };
-        Config::deserialize(TypedTomlDeserializer(toml::Value::Table(overrides_table(
-            &[set],
-        ))))
-        .map(drop)
+        let table = toml::Value::Table(overrides_table(&[set]));
+        table.try_into::<Config>().map(drop).map_err(|err| {
+            let msg = err.message().to_owned();
+            let is_type = msg.starts_with("invalid type:");
+            (is_type, msg)
+        })
     };
 
     let value = match typed.map(|typed| fits(&typed).map(|()| typed)) {
         Some(Ok(typed)) => typed,
-        Some(Err(OverrideDeError::Other(refusal))) => return Err(refusal),
+        Some(Err((false, refusal))) => return Err(refusal),
         typed => {
-            fits(&text).map_err(|refusal| match (typed, refusal) {
-                (Some(Err(typed)), OverrideDeError::InvalidType(_)) => typed.into_message(),
-                (_, refusal) => refusal.into_message(),
+            fits(&text).map_err(|(is_type, refusal)| match (typed, is_type) {
+                (Some(Err((_, typed_msg))), true) => typed_msg,
+                _ => refusal,
             })?;
             text
         }
     };
 
     Ok(Override { path, value })
-}
-
-/// Structured deserialization error distinguishing serde type mismatches from
-/// semantic / unknown-field rejections without matching error message text.
-#[derive(Debug, thiserror::Error)]
-enum OverrideDeError {
-    #[error("{0}")]
-    InvalidType(String),
-    #[error("{0}")]
-    Other(String),
-}
-
-impl OverrideDeError {
-    fn into_message(self) -> String {
-        match self {
-            Self::InvalidType(message) | Self::Other(message) => message,
-        }
-    }
-}
-
-impl serde::de::Error for OverrideDeError {
-    fn custom<T: std::fmt::Display>(msg: T) -> Self {
-        Self::Other(msg.to_string())
-    }
-
-    fn invalid_type(unexp: serde::de::Unexpected<'_>, exp: &dyn serde::de::Expected) -> Self {
-        Self::InvalidType(format!("invalid type: {unexp}, expected {exp}"))
-    }
-}
-
-struct TypedTomlDeserializer(toml::Value);
-
-impl<'de> serde::Deserializer<'de> for TypedTomlDeserializer {
-    type Error = OverrideDeError;
-
-    fn deserialize_any<V: serde::de::Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        match self.0 {
-            toml::Value::String(s) => visitor.visit_string(s),
-            toml::Value::Integer(i) => visitor.visit_i64(i),
-            toml::Value::Float(f) => visitor.visit_f64(f),
-            toml::Value::Boolean(b) => visitor.visit_bool(b),
-            toml::Value::Datetime(dt) => visitor.visit_string(dt.to_string()),
-            toml::Value::Array(items) => visitor.visit_seq(TypedSeqAccess(items.into_iter())),
-            toml::Value::Table(map) => visitor.visit_map(TypedMapAccess {
-                iter: map.into_iter(),
-                value: None,
-            }),
-        }
-    }
-
-    fn deserialize_option<V: serde::de::Visitor<'de>>(
-        self,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_some(self)
-    }
-
-    fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
-        self,
-        _name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_newtype_struct(self)
-    }
-
-    fn deserialize_enum<V: serde::de::Visitor<'de>>(
-        self,
-        _name: &'static str,
-        _variants: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        match self.0 {
-            toml::Value::String(s) => {
-                use serde::de::IntoDeserializer as _;
-                visitor.visit_enum(s.into_deserializer())
-            }
-            other => Self(other).deserialize_any(visitor),
-        }
-    }
-
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
-        identifier ignored_any
-    }
-}
-
-struct TypedSeqAccess(std::vec::IntoIter<toml::Value>);
-
-impl<'de> serde::de::SeqAccess<'de> for TypedSeqAccess {
-    type Error = OverrideDeError;
-
-    fn next_element_seed<T: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: T,
-    ) -> Result<Option<T::Value>, Self::Error> {
-        self.0
-            .next()
-            .map(|value| seed.deserialize(TypedTomlDeserializer(value)))
-            .transpose()
-    }
-}
-
-struct TypedMapAccess {
-    iter: toml::map::IntoIter<String, toml::Value>,
-    value: Option<toml::Value>,
-}
-
-impl<'de> serde::de::MapAccess<'de> for TypedMapAccess {
-    type Error = OverrideDeError;
-
-    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Self::Error> {
-        match self.iter.next() {
-            Some((key, value)) => {
-                self.value = Some(value);
-                seed.deserialize(TypedTomlDeserializer(toml::Value::String(key)))
-                    .map(Some)
-            }
-            None => Ok(None),
-        }
-    }
-
-    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: V,
-    ) -> Result<V::Value, Self::Error> {
-        let value = self
-            .value
-            .take()
-            .ok_or_else(|| OverrideDeError::Other("missing map value".to_owned()))?;
-        seed.deserialize(TypedTomlDeserializer(value))
-    }
 }
 
 fn overrides_table(overrides: &[Override]) -> toml::Table {
@@ -293,6 +157,14 @@ pub enum UserFile {
 }
 
 impl UserFile {
+    pub fn resolve_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Disabled => None,
+            Self::Standard => user_directory().map(|directory| directory.join("config.toml")),
+            Self::Named(path) => Some(path.clone()),
+        }
+    }
+
     pub fn choose(no_config: bool, config: Option<&Path>) -> Self {
         if no_config {
             return Self::Disabled;
@@ -406,13 +278,7 @@ impl Files {
         let mut table = toml::Table::new();
         let mut origins = BTreeMap::new();
 
-        let path = match user {
-            UserFile::Disabled => None,
-            UserFile::Standard => user_directory().map(|directory| directory.join("config.toml")),
-            UserFile::Named(path) => Some(path.clone()),
-        };
-
-        if let Some(path) = path {
+        if let Some(path) = user.resolve_path() {
             match read_text(&path).map_err(|error| ConfigError::new(None, error))? {
                 Some(text) => table = File::parse(FileKind::User, path, text)?.table,
                 None if matches!(user, UserFile::Named(_)) => {
@@ -449,13 +315,7 @@ impl Files {
             project: root.join(".microscope/config.toml"),
             local: root.join(".microscope/config.local.toml"),
             root,
-            user: match user {
-                UserFile::Disabled => None,
-                UserFile::Standard => {
-                    user_directory().map(|directory| directory.join("config.toml"))
-                }
-                UserFile::Named(path) => Some(path.clone()),
-            },
+            user: user.resolve_path(),
             enabled: !matches!(user, UserFile::Disabled),
             read: Vec::new(),
             overrides: Vec::new(),
@@ -773,7 +633,7 @@ impl File {
         }
 
         for name in config.signals.keys() {
-            if microscope_engine::signal_named(name).is_none() {
+            if !super::is_valid_signal_name(name, false) {
                 let names = microscope_engine::signal_codes()
                     .filter_map(microscope_engine::signal_name)
                     .collect::<Vec<_>>();

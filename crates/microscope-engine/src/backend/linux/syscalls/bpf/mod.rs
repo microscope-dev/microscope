@@ -17,8 +17,9 @@ use aya::maps::{MapData, RingBuf};
 use super::super::bpf::sampler::{GoLayouts, PythonLayouts, V8Layouts};
 use super::super::perf;
 use super::Sink;
+use super::fd::seed_descriptors;
 use super::pairs::{Pairs, Taken};
-use super::ptrace::{Finished, TraceOptions, monotonic, seed_descriptors};
+use super::ptrace::{Finished, TraceOptions, monotonic};
 use super::rings::Merge;
 use crate::process_atlas::sampler_wire::go_stacks;
 use crate::syscalls::{CallStack, Loss, Pid, ProcessEnd, SyscallEvent, Tid, TraceEvent};
@@ -81,12 +82,7 @@ fn exits(process: u32) -> Option<OwnedFd> {
 }
 
 fn ended(process: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{process}/stat")).map_or(true, |stat| {
-        stat.rsplit_once(") ").is_some_and(|(_, rest)| {
-            (rest.starts_with('Z') || rest.starts_with('X'))
-                && rest.split_whitespace().nth(17) == Some("1")
-        })
-    })
+    super::super::proc_status::process_ended_single_thread(process)
 }
 
 pub struct Engine {

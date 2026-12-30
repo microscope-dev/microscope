@@ -6,10 +6,15 @@ use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolKind};
 use super::{Granularity, KeyKind, Profile, Query};
 use crate::capture::records::{FrameKind, NONE};
 use crate::disassembly::{
-    AssemblySyntax, ControlFlow, InstructionReferenceKind, InstructionToken, RawDecode, decoder_for,
+    AssemblySyntax, BlockCompletion, BoundaryEvidence, CodeRead, CodeSource, ControlFlow, Engine,
+    InstructionContent, InstructionDecoder, InstructionReferenceKind, InstructionToken,
+    decoder_for,
 };
 use crate::target::perf_types::SamplingPrecision;
-use crate::{ImageAddress, MAX_FUNCTION_INSTRUCTIONS, TargetDescription};
+use crate::{
+    AddressDescription, AddressRange, ImageAddress, MAX_FUNCTION_INSTRUCTIONS,
+    MemoryReadUnavailableReason, SourceLocation, TargetDescription, VirtualAddress,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineCost {
@@ -188,10 +193,6 @@ impl Profile {
 
     /// `stalls` divides the function's weight by the stalls IBS measured, if it did,
     /// rather than by the samples that tagged each instruction.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "resolves functions, aggregates primary and tagged instruction weights, decodes instructions, and places source lines"
-    )]
     pub fn disassemble_weighted(
         &self,
         query: &Query,
@@ -201,66 +202,17 @@ impl Profile {
     ) -> Result<Disassembly, String> {
         let keys = self.keys(Granularity::Address);
         let capture = &self.capture;
-
-        let costs = keys.functions(&selection(query));
+        let base_query = selection(query);
+        let costs = keys.functions(&base_query);
         let function_name = |function: u32| super::function_name(capture, function);
-        let frames: Vec<(u32, u64, u64)> = costs
-            .rows
-            .iter()
-            .filter_map(|cost| match keys.kind(cost.key) {
-                KeyKind::Address { frame } => Some((frame, cost.own, cost.total)),
-                _ => None,
-            })
-            .collect();
 
         // Resolve exact, qualified (`name [mod, file:line]`), `file:line`, and
         // `::`-suffix names against sampled functions only, ranked by descending cost.
         let resolved_functions = self.resolve_disassembly_functions(query, name)?;
+        let (shown, inlined_into) =
+            self.select_shown_functions(&keys, &costs.rows, &resolved_functions);
 
-        let mut shown: Vec<u32> = Vec::new();
-        let physical_fn = |frame: u32| capture.frame_lines(frame).last().map(|line| line.function);
-        if !frames.iter().any(|&(frame, ..)| {
-            physical_fn(frame).is_some_and(|id| resolved_functions.contains(&id))
-        }) {
-            for &(frame, ..) in &frames {
-                let lines = capture.frame_lines(frame);
-                let inlined = lines.function.split_last().is_some_and(|(_, inner)| {
-                    inner.iter().any(|id| resolved_functions.contains(id))
-                });
-                if let Some(outer) =
-                    physical_fn(frame).filter(|outer| inlined && !shown.contains(outer))
-                {
-                    shown.push(outer);
-                }
-            }
-            shown.sort_unstable();
-        }
-        let mut shown_names: Vec<&str> = shown.iter().map(|&id| function_name(id)).collect();
-        shown_names.sort_unstable();
-        shown_names.dedup();
-        let inlined_into = (!shown_names.is_empty()).then(|| shown_names.join(", "));
-        if shown.is_empty() {
-            shown.extend(resolved_functions.iter().copied());
-        }
-
-        let mut sampled: BTreeMap<u32, BTreeMap<u64, (u64, u64)>> = BTreeMap::new();
-        for (frame, own, total) in frames {
-            if !physical_fn(frame).is_some_and(|outer| shown.contains(&outer)) {
-                continue;
-            }
-
-            let Some(frame) = capture.frames.get(frame as usize) else {
-                continue;
-            };
-            let weights = sampled
-                .entry(frame.module)
-                .or_default()
-                .entry(frame.address)
-                .or_default();
-            weights.0 += own;
-            weights.1 += total;
-        }
-
+        let sampled = self.collect_module_weights(&keys, &costs.rows, &shown);
         let (module, mut addresses) = sampled
             .into_iter()
             .max_by_key(|(_, addresses)| addresses.values().map(|(_, total)| total).sum::<u64>())
@@ -269,33 +221,130 @@ impl Profile {
             return Err(format!("{name}'s samples ran code outside every module"));
         }
 
+        let weights =
+            self.apply_instruction_weights(query, &keys, &shown, module, &mut addresses, stalls);
+
+        let (mut code, unlined) =
+            self.decode_module_object(name, module, addresses, syntax, weights)?;
+        code.weight = costs.weight;
+        code.inlined_into = inlined_into;
+        code.unlined = unlined;
+        if code.inlined_into.is_some() {
+            let target_names: BTreeSet<&str> = resolved_functions
+                .iter()
+                .map(|&id| function_name(id))
+                .collect();
+            filter_and_sort_inlined_blocks(&mut code.blocks, &target_names);
+        }
+        Ok(code)
+    }
+
+    fn physical_function(&self, frame: u32) -> Option<u32> {
+        self.capture
+            .frame_lines(frame)
+            .last()
+            .map(|line| line.function)
+    }
+
+    fn select_shown_functions(
+        &self,
+        keys: &super::Keys<'_>,
+        rows: &[crate::analysis::Cost],
+        resolved_functions: &BTreeSet<u32>,
+    ) -> (Vec<u32>, Option<String>) {
+        let capture = &self.capture;
+        let frames = rows.iter().filter_map(|cost| match keys.kind(cost.key) {
+            KeyKind::Address { frame } => Some(frame),
+            _ => None,
+        });
+        let mut shown: Vec<u32> = Vec::new();
+        if !frames.clone().any(|frame| {
+            self.physical_function(frame)
+                .is_some_and(|id| resolved_functions.contains(&id))
+        }) {
+            for frame in frames {
+                let lines = capture.frame_lines(frame);
+                let inlined = lines.function.split_last().is_some_and(|(_, inner)| {
+                    inner.iter().any(|id| resolved_functions.contains(id))
+                });
+                if let Some(outer) = self
+                    .physical_function(frame)
+                    .filter(|outer| inlined && !shown.contains(outer))
+                {
+                    shown.push(outer);
+                }
+            }
+            shown.sort_unstable();
+        }
+        let mut shown_names: Vec<&str> = shown
+            .iter()
+            .map(|&id| super::function_name(capture, id))
+            .collect();
+        shown_names.sort_unstable();
+        shown_names.dedup();
+        let inlined_into = (!shown_names.is_empty()).then(|| shown_names.join(", "));
+        if shown.is_empty() {
+            shown.extend(resolved_functions.iter().copied());
+        }
+        (shown, inlined_into)
+    }
+
+    fn collect_module_weights(
+        &self,
+        keys: &super::Keys<'_>,
+        rows: &[crate::analysis::Cost],
+        shown: &[u32],
+    ) -> BTreeMap<u32, BTreeMap<u64, (u64, u64)>> {
+        let mut sampled: BTreeMap<u32, BTreeMap<u64, (u64, u64)>> = BTreeMap::new();
+        for cost in rows {
+            let KeyKind::Address { frame } = keys.kind(cost.key) else {
+                continue;
+            };
+            if !self
+                .physical_function(frame)
+                .is_some_and(|outer| shown.contains(&outer))
+            {
+                continue;
+            }
+            let Some(frame) = self.capture.frames.get(frame as usize) else {
+                continue;
+            };
+            let weights = sampled
+                .entry(frame.module)
+                .or_default()
+                .entry(frame.address)
+                .or_default();
+            weights.0 += cost.own;
+            weights.1 += cost.total;
+        }
+        sampled
+    }
+
+    fn apply_instruction_weights(
+        &self,
+        query: &Query,
+        keys: &super::Keys<'_>,
+        shown: &[u32],
+        module: u32,
+        addresses: &mut BTreeMap<u64, (u64, u64)>,
+        stalls: bool,
+    ) -> InstructionWeights {
         let mut apply = |event: u32| {
             let costs = keys.functions(&Query {
                 event: Some(event),
                 ..selection(query)
             });
-            let mut by_address: BTreeMap<u64, u64> = BTreeMap::new();
-            for cost in costs.rows {
-                let KeyKind::Address { frame } = keys.kind(cost.key) else {
-                    continue;
-                };
-                if !physical_fn(frame).is_some_and(|outer| shown.contains(&outer)) {
-                    continue;
-                }
-                let Some(frame) = capture.frames.get(frame as usize) else {
-                    continue;
-                };
-                if frame.module != module {
-                    continue;
-                }
-                if cost.own > 0 {
-                    *by_address.entry(frame.address).or_default() += cost.own;
-                }
-            }
-            divide_own_weights(&mut addresses, &by_address)
+            let by_address: BTreeMap<u64, u64> = self
+                .collect_module_weights(keys, &costs.rows, shown)
+                .remove(&module)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(addr, (own, _))| (own > 0).then_some((addr, own)))
+                .collect();
+            divide_own_weights(addresses, &by_address)
         };
         let events = self.instruction_events(query);
-        let weights = if self.by_timer(query) {
+        if self.by_timer(query) {
             InstructionWeights::Previous
         } else if (stalls || events.stalls == query.event) && events.stalls.is_some_and(&mut apply)
         {
@@ -304,56 +353,53 @@ impl Profile {
             InstructionWeights::Sampled
         } else {
             InstructionWeights::Interrupted
-        };
+        }
+    }
 
-        let record = capture.modules.get(module as usize).ok_or_else(|| {
+    fn decode_module_object(
+        &self,
+        name: &str,
+        module: u32,
+        addresses: BTreeMap<u64, (u64, u64)>,
+        syntax: AssemblySyntax,
+        weights: InstructionWeights,
+    ) -> Result<(Disassembly, Option<String>), String> {
+        let record = self.capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
         })?;
-        let path = capture.string(record.path).to_owned();
-        let (mut code, unlined) = if record.digest == [0; 16] {
+        let path = self.capture.string(record.path).to_owned();
+        if record.digest == [0; 16] {
             if let Some(decoded) = crate::backend::with_system_cached_object(&path, |file| {
                 decode(file, path.clone(), addresses.clone(), syntax, weights)
             }) {
-                (
+                return Ok((
                     decoded?,
                     Some(format!(
                         "{path} is in the system shared library cache without DWARF line info"
                     )),
-                )
-            } else {
-                return Err(format!(
-                    "the recording could not read {path}, so its code is unknown"
                 ));
             }
-        } else {
-            let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
-                .map_err(|error| format!("{path} cannot be read: {error}"))?;
-            let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
-                .map_err(|error| format!("{path} cannot be read: {error}"))?;
-            if digest != record.digest {
-                return Err(format!("{path} has changed since it was recorded"));
-            }
-
-            let mut decoded = {
-                let cache = crate::debug_info::elf_file::read_cache(&opened, len);
-                let file = crate::debug_info::macho::parse_native_read_ref(&cache)
-                    .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-                decode(&file, path.clone(), addresses, syntax, weights)?
-            };
-            let unlined = place_lines_file(&path, &opened, len, digest, &mut decoded).err();
-            (decoded, unlined)
-        };
-        code.weight = costs.weight;
-        code.inlined_into = inlined_into;
-        code.unlined = unlined;
-        if code.inlined_into.is_some() {
-            let target_names: std::collections::BTreeSet<&str> = resolved_functions
-                .iter()
-                .map(|&id| function_name(id))
-                .collect();
-            filter_and_sort_inlined_blocks(&mut code.blocks, &target_names);
+            return Err(format!(
+                "the recording could not read {path}, so its code is unknown"
+            ));
         }
-        Ok(code)
+
+        let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
+            .map_err(|error| format!("{path} cannot be read: {error}"))?;
+        let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
+            .map_err(|error| format!("{path} cannot be read: {error}"))?;
+        if digest != record.digest {
+            return Err(format!("{path} has changed since it was recorded"));
+        }
+
+        let mut decoded = {
+            let cache = crate::debug_info::elf_file::read_cache(&opened, len);
+            let file = crate::debug_info::macho::parse_native_read_ref(&cache)
+                .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
+            decode(&file, path.clone(), addresses, syntax, weights)?
+        };
+        let unlined = place_lines_file(&path, &opened, len, digest, &mut decoded).err();
+        Ok((decoded, unlined))
     }
 
     /// Whether a software timer took the samples.
@@ -624,10 +670,193 @@ fn move_weight_back(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "performs targeted symbol matching, instruction decoding, weight aggregation, and branch-target symbol resolution"
-)]
+struct SliceCodeSource<'a> {
+    start: u64,
+    code: &'a [u8],
+}
+
+impl CodeSource for SliceCodeSource<'_> {
+    fn read(&mut self, address: VirtualAddress, size: usize) -> crate::Result<CodeRead> {
+        let Some(offset) = address
+            .get()
+            .checked_sub(self.start)
+            .and_then(|off| usize::try_from(off).ok())
+        else {
+            return Ok(CodeRead {
+                bytes: Vec::new(),
+                unreadable: Some(MemoryReadUnavailableReason::Inaccessible),
+            });
+        };
+        let available = self.code.get(offset..).unwrap_or_default();
+        let take = available.len().min(size);
+        let bytes = available.get(..take).unwrap_or_default().to_vec();
+        let unreadable = (bytes.len() < size).then_some(MemoryReadUnavailableReason::Inaccessible);
+        Ok(CodeRead { bytes, unreadable })
+    }
+
+    fn instruction_starts(
+        &self,
+        _range: AddressRange<VirtualAddress>,
+    ) -> BTreeMap<VirtualAddress, BoundaryEvidence> {
+        BTreeMap::new()
+    }
+
+    fn describe(&self, address: VirtualAddress) -> AddressDescription {
+        AddressDescription {
+            address,
+            module: None,
+        }
+    }
+
+    fn source_location(&self, _address: VirtualAddress) -> Option<SourceLocation> {
+        None
+    }
+
+    fn registers(&self, _address: VirtualAddress) -> Option<&crate::unwind::RegisterFile> {
+        None
+    }
+}
+
+fn decode_symbol_block(
+    span: &TextSymbolSpan<'_>,
+    code: &[u8],
+    decoder: &mut dyn InstructionDecoder,
+    block_idx: usize,
+    addresses: &mut BTreeMap<u64, (u64, u64)>,
+    pending_targets: &mut Vec<(usize, usize, u64)>,
+) -> Result<(CodeBlock, Vec<ControlFlow>), String> {
+    let start = span.start;
+    let end = start + code.len() as u64;
+    let mut source = SliceCodeSource { start, code };
+    let range = AddressRange {
+        start: VirtualAddress::new(start),
+        end: VirtualAddress::new(end),
+    };
+    let disasm_blocks = Engine::new(&mut source, decoder)
+        .function(&[range])
+        .map_err(|error| error.to_string())?;
+
+    let mut block = CodeBlock {
+        symbol: crate::demangle::qualified_name(span.name).unwrap_or_else(|| span.name.to_owned()),
+        start_address: start,
+        code_hash: twox_hash::XxHash3_128::oneshot(code).to_le_bytes(),
+        instructions: Vec::new(),
+        stopped: None,
+    };
+    let mut block_flows = Vec::new();
+
+    if let Some(disasm_block) = disasm_blocks.into_iter().next() {
+        for instr in disasm_block.instructions.iter() {
+            let address = instr.address.get();
+            let InstructionContent::Decoded(op) = &instr.content else {
+                block.stopped = Some(format!("the bytes at {address:#x} are no instruction"));
+                break;
+            };
+            let length = instr.bytes.len() as u64;
+            let held: Vec<u64> = addresses
+                .range(address..address + length)
+                .map(|(at, _)| *at)
+                .collect();
+            let (own, total) = held.iter().fold((0, 0), |(own, total), at| {
+                let (more_own, more_total) = addresses.remove(at).unwrap_or_default();
+                (own + more_own, total + more_total)
+            });
+
+            if let Some(reference) = op
+                .references
+                .iter()
+                .find(|reference| reference.kind == InstructionReferenceKind::BranchTarget)
+            {
+                pending_targets.push((
+                    block_idx,
+                    block.instructions.len(),
+                    reference.address.get(),
+                ));
+            }
+
+            block.instructions.push(InstructionCost {
+                lines: Vec::new(),
+                address,
+                tokens: op.tokens.to_vec(),
+                target: None,
+                own,
+                total,
+            });
+            block_flows.push(op.flow);
+        }
+
+        if block.stopped.is_none()
+            && matches!(disasm_block.completion, BlockCompletion::Limited { .. })
+        {
+            block.stopped = Some(format!(
+                "{MAX_FUNCTION_INSTRUCTIONS} instructions are shown"
+            ));
+        }
+    }
+
+    Ok((block, block_flows))
+}
+
+fn resolve_branch_targets(
+    all_spans: &[TextSymbolSpan<'_>],
+    blocks: &mut [CodeBlock],
+    pending_targets: Vec<(usize, usize, u64)>,
+) {
+    if pending_targets.is_empty() {
+        return;
+    }
+    let mut target_addrs: Vec<u64> = pending_targets.iter().map(|&(_, _, addr)| addr).collect();
+    target_addrs.sort_unstable();
+    target_addrs.dedup();
+    // Best covering symbol per target address: highest start, largest size.
+    let mut best: Vec<Option<(u64, u64, &str)>> = vec![None; target_addrs.len()];
+    for span in all_spans {
+        let start = span.start;
+        let Some(end) = start.checked_add(span.size) else {
+            continue;
+        };
+        let lo = target_addrs.partition_point(|&addr| addr < start);
+        let hi = target_addrs.partition_point(|&addr| addr < end);
+        if lo >= hi {
+            continue;
+        }
+        for slot in best.get_mut(lo..hi).into_iter().flatten() {
+            let replace = match slot {
+                None => true,
+                Some((prev_start, prev_size, _)) => {
+                    start > *prev_start || (start == *prev_start && span.size > *prev_size)
+                }
+            };
+            if replace {
+                *slot = Some((start, span.size, span.name));
+            }
+        }
+    }
+    let resolved: Vec<Option<String>> = target_addrs
+        .iter()
+        .zip(best)
+        .map(|(&addr, found)| {
+            let (sym_start, _, raw_name) = found?;
+            let offset = addr - sym_start;
+            let name =
+                crate::demangle::qualified_name(raw_name).unwrap_or_else(|| raw_name.to_owned());
+            Some(if offset == 0 {
+                name
+            } else {
+                format!("{name}+{offset:#x}")
+            })
+        })
+        .collect();
+    for (block_idx, instr_idx, target_addr) in pending_targets {
+        if let Ok(pos) = target_addrs.binary_search(&target_addr)
+            && let Some(block) = blocks.get_mut(block_idx)
+            && let Some(instr) = block.instructions.get_mut(instr_idx)
+        {
+            instr.target = resolved.get(pos).cloned().flatten();
+        }
+    }
+}
+
 fn decode<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
     module: String,
@@ -665,72 +894,17 @@ fn decode<'data, R: object::ReadRef<'data>>(
         if addresses.range(start..end).next().is_none() {
             continue;
         }
-
         let code = read_symbol_code(file, span)
             .ok_or_else(|| format!("{module} has no code for {}", span.name))?;
-        let name = span.name;
         let block_idx = blocks.len();
-        let mut block = CodeBlock {
-            symbol: crate::demangle::qualified_name(name).unwrap_or_else(|| name.to_owned()),
-            start_address: start,
-            code_hash: twox_hash::XxHash3_128::oneshot(&code).to_le_bytes(),
-            instructions: Vec::new(),
-            stopped: None,
-        };
-
-        let mut offset = 0;
-        let mut block_flows = Vec::new();
-
-        while offset < code.len() {
-            if block.instructions.len() == MAX_FUNCTION_INSTRUCTIONS {
-                block.stopped = Some(format!(
-                    "{MAX_FUNCTION_INSTRUCTIONS} instructions are shown"
-                ));
-                break;
-            }
-
-            let address = start + offset as u64;
-            let RawDecode::Instruction {
-                length,
-                tokens,
-                references,
-                flow,
-                ..
-            } = decoder.decode(address, code.get(offset..).unwrap_or_default(), None)
-            else {
-                block.stopped = Some(format!("the bytes at {address:#x} are no instruction"));
-                break;
-            };
-
-            let held: Vec<u64> = addresses
-                .range(address..address + length as u64)
-                .map(|(at, _)| *at)
-                .collect();
-
-            let (own, total) = held.iter().fold((0, 0), |(own, total), at| {
-                let (more_own, more_total) = addresses.remove(at).unwrap_or_default();
-                (own + more_own, total + more_total)
-            });
-
-            if let Some(&(_, target)) = references
-                .iter()
-                .find(|(kind, _)| *kind == InstructionReferenceKind::BranchTarget)
-            {
-                pending_targets.push((block_idx, block.instructions.len(), target));
-            }
-
-            block.instructions.push(InstructionCost {
-                lines: Vec::new(),
-                address,
-                tokens,
-                target: None,
-                own,
-                total,
-            });
-            block_flows.push(flow);
-            offset += length;
-        }
-
+        let (block, block_flows) = decode_symbol_block(
+            span,
+            &code,
+            decoder.as_mut(),
+            block_idx,
+            &mut addresses,
+            &mut pending_targets,
+        )?;
         blocks.push(block);
         flows.push(block_flows);
     }
@@ -742,58 +916,7 @@ fn decode<'data, R: object::ReadRef<'data>>(
         }
     }
 
-    if !pending_targets.is_empty() {
-        let mut target_addrs: Vec<u64> = pending_targets.iter().map(|&(_, _, addr)| addr).collect();
-        target_addrs.sort_unstable();
-        target_addrs.dedup();
-        // Best covering symbol per target address: highest start, largest size.
-        let mut best: Vec<Option<(u64, u64, String)>> = vec![None; target_addrs.len()];
-        for span in &all_spans {
-            let start = span.start;
-            let Some(end) = start.checked_add(span.size) else {
-                continue;
-            };
-            let lo = target_addrs.partition_point(|&addr| addr < start);
-            let hi = target_addrs.partition_point(|&addr| addr < end);
-            if lo >= hi {
-                continue;
-            }
-            for slot in best.get_mut(lo..hi).into_iter().flatten() {
-                let replace = match slot {
-                    None => true,
-                    Some((prev_start, prev_size, _)) => {
-                        start > *prev_start || (start == *prev_start && span.size > *prev_size)
-                    }
-                };
-                if replace {
-                    *slot = Some((start, span.size, span.name.to_owned()));
-                }
-            }
-        }
-        let resolved: Vec<Option<String>> = target_addrs
-            .iter()
-            .zip(best)
-            .map(|(&addr, found)| {
-                let (sym_start, _, raw_name) = found?;
-                let offset = addr - sym_start;
-                let name = crate::demangle::qualified_name(&raw_name).unwrap_or(raw_name);
-                Some(if offset == 0 {
-                    name
-                } else {
-                    format!("{name}+{offset:#x}")
-                })
-            })
-            .collect();
-        for (block_idx, instr_idx, target_addr) in pending_targets {
-            if let Ok(pos) = target_addrs.binary_search(&target_addr)
-                && let Some(block) = blocks.get_mut(block_idx)
-                && let Some(instr) = block.instructions.get_mut(instr_idx)
-            {
-                instr.target = resolved.get(pos).cloned().flatten();
-            }
-        }
-    }
-
+    resolve_branch_targets(&all_spans, &mut blocks, pending_targets);
     blocks.sort_by_key(block_sort_key);
 
     Ok(Disassembly {
@@ -810,15 +933,20 @@ fn decode<'data, R: object::ReadRef<'data>>(
     })
 }
 
+fn block_weights(block: &CodeBlock) -> (u64, u64) {
+    block
+        .instructions
+        .iter()
+        .fold((0u64, 0u64), |(own, total), instr| {
+            (
+                own.saturating_add(instr.own),
+                total.saturating_add(instr.total),
+            )
+        })
+}
+
 fn block_sort_key(block: &CodeBlock) -> (std::cmp::Reverse<u64>, std::cmp::Reverse<u64>, u64) {
-    let total = block
-        .instructions
-        .iter()
-        .fold(0u64, |acc, instr| acc.saturating_add(instr.total));
-    let own = block
-        .instructions
-        .iter()
-        .fold(0u64, |acc, instr| acc.saturating_add(instr.own));
+    let (own, total) = block_weights(block);
     (
         std::cmp::Reverse(total),
         std::cmp::Reverse(own),

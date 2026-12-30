@@ -7,6 +7,7 @@ use aya::{
     maps::RingBuf,
     programs::{BtfTracePoint, KProbe},
 };
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub use crate::backend::bpf::lifecycle::{LifecycleEvent, LifecycleKind};
 
@@ -15,35 +16,41 @@ pub const LIFECYCLE_BPF_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "
 
 pub const LIFECYCLE_RECORD_SIZE: usize = 176;
 
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct RawLifecycleEvent {
+    ts_ns: u64,
+    kind: u32,
+    pid: u32,
+    tgid: u32,
+    ppid: u32,
+    exit_code: i32,
+    reserved: u32,
+    comm: [u8; 16],
+    filename: [u8; 128],
+}
+
+const _: () = assert!(size_of::<RawLifecycleEvent>() == LIFECYCLE_RECORD_SIZE);
+
 /// Decodes a raw ringbuf record from `lifecycle.bpf.c` safely (zero `unsafe`).
 #[must_use]
 pub fn decode_lifecycle_record(bytes: &[u8]) -> Option<LifecycleEvent> {
-    if bytes.len() < LIFECYCLE_RECORD_SIZE {
-        return None;
-    }
-    let ts_ns = u64::from_le_bytes(bytes.get(0..8)?.try_into().ok()?);
-    let kind_raw = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?);
-    let kind = match kind_raw {
+    let (raw, _) = RawLifecycleEvent::read_from_prefix(bytes).ok()?;
+    let kind = match raw.kind {
         1 => LifecycleKind::Exec,
         2 => LifecycleKind::Exit,
         3 => LifecycleKind::OomKill,
         _ => return None,
     };
-    let pid = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
-    let tgid = u32::from_le_bytes(bytes.get(16..20)?.try_into().ok()?);
-    let parent_pid = u32::from_le_bytes(bytes.get(20..24)?.try_into().ok()?);
-    let exit_code = i32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?);
-    let comm = cstr_lossy(bytes.get(32..48)?);
-    let filename = cstr_lossy(bytes.get(48..176)?);
     Some(LifecycleEvent {
-        ts_ns,
+        ts_ns: raw.ts_ns,
         kind,
-        pid,
-        tgid,
-        ppid: parent_pid,
-        exit_code,
-        comm,
-        filename,
+        pid: raw.pid,
+        tgid: raw.tgid,
+        ppid: raw.ppid,
+        exit_code: raw.exit_code,
+        comm: cstr_lossy(&raw.comm),
+        filename: cstr_lossy(&raw.filename),
     })
 }
 

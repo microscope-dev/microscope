@@ -260,25 +260,12 @@ async fn releasing_a_launched_child_closes_only_its_preloads_inspector(entry: &s
 
 const _: () = assert!(MATRIX.len() == 4, "a release test for each build");
 
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_0() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[0]).await;
-}
-
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_1() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[1]).await;
-}
-
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_2() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[2]).await;
-}
-
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_3() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[3]).await;
-}
+crate::support::matrix_test!(async releasing_a_launched_child_closes_only_its_preloads_inspector => [
+    releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_0 => MATRIX[0],
+    releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_1 => MATRIX[1],
+    releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_2 => MATRIX[2],
+    releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_3 => MATRIX[3],
+]);
 
 async fn release_child_group(script: std::path::PathBuf) -> microscope::ProcessGroup {
     use microscope::{
@@ -487,15 +474,11 @@ async fn a_refused_inspector_names_the_flag_that_allows_it() {
 
 #[tokio::test]
 async fn a_closed_inspector_leaves_its_breakpoints_waiting_with_why() {
-    use microscope::{BreakpointOptions, BreakpointSpec, LineNumber};
+    use microscope::{BreakpointOptions, BreakpointSpec};
 
     const FIXTURE: &str = "inspector-close.js";
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    let later = text
-        .lines()
-        .position(|line| line.contains("// LATER"))
-        .expect("a marked line")
-        + 1;
+    let fixture = node::fixture(FIXTURE);
+    let later = crate::support::line_number(&fixture, "// LATER");
 
     for entry in LINES {
         let mut session = crate::session::NodeSession::launch(entry, FIXTURE, &[], &[]).await;
@@ -506,8 +489,8 @@ async fn a_closed_inspector_leaves_its_breakpoints_waiting_with_why() {
             .handle()
             .add_breakpoint_with(
                 BreakpointSpec::Source {
-                    path: node::fixture(FIXTURE),
-                    line: LineNumber::new(u64::try_from(later).expect("a line")).expect("a line"),
+                    path: fixture.clone(),
+                    line: later,
                 },
                 BreakpointOptions {
                     pending: true,

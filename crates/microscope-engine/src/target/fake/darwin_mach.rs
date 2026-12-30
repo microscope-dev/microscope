@@ -134,15 +134,15 @@ fn darwin_four_byte_brk_hits_at_pc_and_repairs_declined_hits() {
         .expect("declined brk #0 hit");
     let actions = harness.trace().take_actions();
     assert!(
-        actions.contains(&format!("request_stop {second}")),
+        actions.contains(&Action::RequestStop(second)),
         "{actions:?}"
     );
+    assert!(actions.contains(&Action::RequestStop(third)), "{actions:?}");
     assert!(
-        actions.contains(&format!("request_stop {third}")),
-        "{actions:?}"
-    );
-    assert!(
-        actions.contains(&format!("set_registers {first} rip={HIT_SITE:#x}")),
+        actions.contains(&Action::SetPc {
+            pid: first,
+            pc: HIT_SITE,
+        }),
         "pc stays at HIT_SITE on arm64: {actions:?}"
     );
 
@@ -150,8 +150,8 @@ fn darwin_four_byte_brk_hits_at_pc_and_repairs_declined_hits() {
     let actions = harness.trace().take_actions();
     assert!(
         actions.ends_with(&[
-            format!("remove_site {HIT_SITE:#x}"),
-            format!("step {first}")
+            Action::RemoveSite(VirtualAddress::new(HIT_SITE)),
+            Action::Step(first),
         ]),
         "{actions:?}"
     );
@@ -234,7 +234,7 @@ fn darwin_program_debugtrap_and_removed_trap_use_four_byte_arm64_instructions() 
     assert!(
         actions
             .iter()
-            .any(|a| a.starts_with(&format!("continue {pid}"))),
+            .any(|a| matches!(a, Action::Continue { pid: p, .. } if *p == pid)),
         "thread resumed past removed trap: {actions:?}"
     );
 }
@@ -256,7 +256,10 @@ fn darwin_slotless_watchpoint_resolves_owners_by_fault_address_without_dr6() {
 
     let actions = harness.trace().take_actions();
     assert!(
-        !actions.iter().any(|a| a.contains("dr6")),
+        !actions.iter().any(|a| matches!(
+            a,
+            Action::ReadDebugReg { index: 6, .. } | Action::WriteDebugReg { index: 6, .. }
+        )),
         "arm64 slotless watchpoints must never read or clear x86 DR6: {actions:?}"
     );
     let Some(StopReason::Watchpoint { hits }) = harness.public_reason() else {
@@ -341,13 +344,18 @@ fn darwin_exec_task_port_swap_consumes_darwin_sigstop_and_fork_scrubs_four_byte_
     let actions = fork_harness.trace().take_actions();
     let expected_nop = u64::from(u32::from_le_bytes(ARM64_NOP_BYTES));
     assert!(
-        actions
-            .iter()
-            .any(|a| a == &format!("write_word {child} 0x300 {expected_nop:#x}")),
+        actions.contains(&Action::WriteWord {
+            pid: child,
+            address: 0x300,
+            value: expected_nop,
+        }),
         "unfollowed forked child had all 4 bytes of arm64 brk #0 scrubbed: {actions:?}"
     );
     assert!(
-        actions.iter().any(|a| a == &format!("detach {child} None")),
+        actions.contains(&Action::Detach {
+            pid: child,
+            signal: None,
+        }),
         "unfollowed forked child was cleanly detached: {actions:?}"
     );
 }
@@ -374,21 +382,23 @@ fn darwin_panic_release_restores_four_byte_brk_and_detaches() {
     let actions = harness.trace().take_actions();
     let expected_nop = u64::from(u32::from_le_bytes(ARM64_NOP_BYTES));
     assert!(
-        actions
-            .iter()
-            .any(|a| a == &format!("write_word {first} 0x400 {expected_nop:#x}")),
+        actions.contains(&Action::WriteWord {
+            pid: first,
+            address: 0x400,
+            value: expected_nop,
+        }),
         "panic_release restored all 4 bytes of arm64 trap: {actions:?}"
     );
     assert!(
         actions
             .iter()
-            .any(|a| a.starts_with(&format!("detach {first}"))),
+            .any(|a| matches!(a, Action::Detach { pid, .. } if *pid == first)),
         "{actions:?}"
     );
     assert!(
         actions
             .iter()
-            .any(|a| a.starts_with(&format!("detach {second}"))),
+            .any(|a| matches!(a, Action::Detach { pid, .. } if *pid == second)),
         "{actions:?}"
     );
 }
@@ -421,7 +431,7 @@ fn darwin_discovery_during_a_stop_does_not_acknowledge_the_leaders_stop() {
         assert_eq!(
             actions
                 .iter()
-                .filter(|action| **action == format!("continue {tid} None"))
+                .filter(|action| **action == Action::cont(tid))
                 .count(),
             1,
             "{actions:?}"
@@ -474,9 +484,10 @@ fn darwin_spurious_step_trap_and_signal_only_detach() {
     assert!(matches!(rx.try_recv(), Ok(Ok(()))));
     let actions = harness.trace().take_actions();
     assert!(
-        actions
-            .iter()
-            .any(|a| a == &format!("detach {pid} Some(SIGUSR1)")),
+        actions.contains(&Action::Detach {
+            pid,
+            signal: Some(Signal::MACOS_SIGUSR1),
+        }),
         "signal-only detach preserves Darwin SIGUSR1: {actions:?}"
     );
 }

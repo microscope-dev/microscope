@@ -1,7 +1,7 @@
 use crate::debug_info::dwarf::DwarfSet;
 use crate::image::lines::Files;
 use std::borrow::Cow;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use foldhash::HashMap;
 use rayon::prelude::*;
@@ -243,7 +243,7 @@ pub(super) fn load_globals<'data>(
             let type_info = types.variable_type(type_unit, type_value);
             let value = copy_data_object_value_with_origins(
                 dwarf,
-                &mut pool.lock().unwrap_or_else(PoisonError::into_inner),
+                &mut super::lock_unpoisoned(pool),
                 units,
                 unit_index,
                 unit,

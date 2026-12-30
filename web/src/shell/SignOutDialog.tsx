@@ -1,9 +1,7 @@
 import { useNavigate } from "@solidjs/router";
 
-import { FormError, useAction } from "../auth/forms";
-import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
-import { aria } from "../ui/focus";
+import { useAction } from "../auth/forms";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { signOut } from "./account";
 
 import styles from "../account/account.module.css";
@@ -25,16 +23,16 @@ export function SignOutDialog(props: SignOutDialogProps) {
   });
 
   return (
-    <Dialog open={props.open} onClose={props.onClose} title="Sign out?">
-      <FormError error={out.error()} />
-      <div class={styles.actions}>
-        <Button variant="danger" aria-disabled={aria(out.busy())} onClick={() => void out.start()}>
-          Sign out
-        </Button>
-        <Button onClick={() => props.onClose()} data-autofocus>
-          Cancel
-        </Button>
-      </div>
-    </Dialog>
+    <ConfirmDialog
+      open={props.open}
+      onClose={props.onClose}
+      title="Sign out?"
+      confirmLabel="Sign out"
+      busy={out.busy()}
+      error={out.error()}
+      focusCancel
+      actionsClass={styles.actions}
+      onConfirm={() => void out.start()}
+    />
   );
 }

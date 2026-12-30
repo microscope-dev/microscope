@@ -10,7 +10,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::profiler::{
@@ -22,16 +21,8 @@ use crate::{
     VariableState,
 };
 
-static SEQ: AtomicU64 = AtomicU64::new(1);
-
 fn temp_dir(tag: &str) -> PathBuf {
-    let id = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "microscope-runtime-test-{}-{tag}-{id}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    fs::canonicalize(&dir).unwrap_or(dir)
+    super::test_util::temp_dir("runtime", tag)
 }
 
 fn workspace_root() -> PathBuf {

@@ -12,6 +12,10 @@ use crate::eval::types::UNIDENTIFIED;
 use crate::inspection::InspectionBudget;
 use crate::model::FrameMetadata;
 use crate::model::{ValueStorage, ViewChildren};
+use crate::process_atlas::interpreted_walk::{
+    ThreadStackLookup, lookup_thread_stack, recorded_frame_from_interpreted,
+    split_interpreted_segments,
+};
 use crate::protocol::PresentedFrame;
 use crate::runtime_model::{
     ArrayElement, Driven, InterpretedArray, InterpretedChild, InterpretedFrame, InterpretedHandle,
@@ -21,12 +25,12 @@ use crate::runtime_model::{
 use crate::{
     AddressValue, Backtrace, BaseType, BaseTypeEncoding, CallFrameUnavailableReason,
     DereferenceState, Error, ExecutionContext, FloatValue, FrameKind, LoadedModule, MapKey,
-    NumberKind, Presentation, PresentedCount, PresentedShape, RecordedFrame, Result, RuntimeId,
-    ScalarValue, SourceLanguage, StackFrame, StackFrameId, StackSegment, StopId, TypeInfo,
-    TypeKind, UnwindTermination, ValueChild, ValueChildPage, ValueChildQuery,
-    ValueChildRelationship, ValueChildren, ValueChildrenReference, Variable, VariableQuery,
-    VariableState, VariableUnavailableReason, VariableValue, VariableValueSource, ViewName,
-    ViewProblem, VirtualAddress,
+    NumberKind, Presentation, PresentedCount, PresentedShape, Result, RuntimeId, ScalarValue,
+    SourceLanguage, StackFrame, StackFrameId, StackSegment, StopId, TypeInfo, TypeKind,
+    UnwindTermination, ValueChild, ValueChildPage, ValueChildQuery, ValueChildRelationship,
+    ValueChildren, ValueChildrenReference, Variable, VariableQuery, VariableState,
+    VariableUnavailableReason, VariableValue, VariableValueSource, ViewName, ViewProblem,
+    VirtualAddress,
 };
 
 #[derive(Debug, Clone)]
@@ -166,12 +170,6 @@ fn place_interpreted<'a, P: TargetRead>(
             .collect()
     };
 
-    let threads: Vec<_> = stacks
-        .value
-        .threads
-        .iter()
-        .filter(|interpreted| interpreted.thread == thread)
-        .collect();
     let gaps = || {
         stacks
             .gaps
@@ -181,12 +179,14 @@ fn place_interpreted<'a, P: TargetRead>(
             .join("; ")
     };
 
-    let [interpreted] = threads.as_slice() else {
-        if threads.is_empty() {
+    let (interpreted, frames) = match lookup_thread_stack(&stacks.value, thread) {
+        ThreadStackLookup::None => {
             if let (Some(&innermost), false) = (activations.first(), stacks.gaps.is_empty()) {
                 placement.notes.insert(innermost, gaps().into());
             }
-        } else {
+            return placement;
+        }
+        ThreadStackLookup::Multiple(threads) => {
             placement.unplaced = threads
                 .iter()
                 .flat_map(|interpreted| placed(stacks.value.frames_of(interpreted)))
@@ -198,14 +198,12 @@ fn place_interpreted<'a, P: TargetRead>(
                 )
                 .into(),
             );
+            return placement;
         }
-
-        return placement;
+        ThreadStackLookup::Single(interpreted, frames) => (interpreted, frames),
     };
 
-    let frames = stacks.value.frames_of(interpreted);
-    let segments: Vec<&[InterpretedFrame]> =
-        frames.split_inclusive(|frame| frame.outermost).collect();
+    let segments = split_interpreted_segments(frames);
 
     if segments.len() != activations.len() {
         placement.unplaced = placed(frames);
@@ -253,15 +251,7 @@ pub fn interpreted_frame(frame: &InterpretedFrame, segment: StackSegment) -> Sta
         },
     );
     built.segment = segment;
-    built.recorded = frame.function.clone().map(|function| RecordedFrame {
-        function,
-        language: frame.language,
-        place: frame.place.clone(),
-        first_line: frame.first_line,
-        declared_in: None,
-        generated: None,
-        problem: None,
-    });
+    built.recorded = recorded_frame_from_interpreted(frame);
 
     built
 }
@@ -620,43 +610,40 @@ pub fn interpreted_array_info(
     Some((Arc::clone(&array.shape), Arc::clone(&array.element_name)))
 }
 
+impl Origin {
+    fn new(
+        (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
+        runtime: &BoundRuntime,
+    ) -> Self {
+        Self {
+            stop,
+            context,
+            frame,
+            runtime: runtime.id,
+            module: runtime.module,
+            language: runtime.model.interpreted_runtime().map_or(
+                SourceLanguage::Python,
+                crate::runtime_model::InterpretedRuntime::interpreted_language,
+            ),
+        }
+    }
+}
+
 pub fn present_slot(
-    (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
+    origin: (StopId, ExecutionContext, StackFrameId),
     runtime: &BoundRuntime,
     slot: InterpretedSlot,
 ) -> (Option<TypeInfo>, VariableState) {
-    Origin {
-        stop,
-        context,
-        frame,
-        runtime: runtime.id,
-        module: runtime.module,
-        language: runtime.model.interpreted_runtime().map_or(
-            SourceLanguage::Python,
-            crate::runtime_model::InterpretedRuntime::interpreted_language,
-        ),
-    }
-    .slot(slot)
+    Origin::new(origin, runtime).slot(slot)
 }
 
 pub fn children_reference(
-    (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
+    origin: (StopId, ExecutionContext, StackFrameId),
     runtime: &BoundRuntime,
     object: (InterpretedHandle, Option<VirtualAddress>),
     (elements, fields): (u64, u64),
 ) -> ValueChildrenReference {
-    Origin {
-        stop,
-        context,
-        frame,
-        runtime: runtime.id,
-        module: runtime.module,
-        language: runtime.model.interpreted_runtime().map_or(
-            SourceLanguage::Python,
-            crate::runtime_model::InterpretedRuntime::interpreted_language,
-        ),
-    }
-    .children(object, (Arc::from([]), None), (elements, fields))
+    Origin::new(origin, runtime).children(object, (Arc::from([]), None), (elements, fields))
 }
 
 fn interpreted_storage(address: Option<VirtualAddress>) -> ValueStorage {

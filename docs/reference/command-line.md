@@ -1185,13 +1185,13 @@ Scaffold, build, and watch WebAssembly visualizers.
 microscope visualizer [OPTIONS] <COMMAND>
 ```
 
-- [`new`](#microscope-visualizer-new): Scaffold a new WebAssembly visualizer in Rust, C, or Zig.
+- [`new`](#microscope-visualizer-new): Scaffold a new Rust WebAssembly visualizer.
 - [`build`](#microscope-visualizer-build): Compile a visualizer to `.wasm` and verify it has zero imports.
 - [`watch`](#microscope-visualizer-watch): Rebuild on save, print a `wasmi` draw summary, and live-reload a browser preview.
 
 ### microscope visualizer new
 
-Scaffold a new WebAssembly visualizer in Rust, C, or Zig.
+Scaffold a new Rust WebAssembly visualizer.
 
 ```text
 microscope visualizer new [OPTIONS] <NAME>
@@ -1203,7 +1203,6 @@ microscope visualizer new [OPTIONS] <NAME>
 
 **Options**
 
-- `--lang <LANG>`: Source language for the starter template. One of `rust`, `c`, `zig`. Default: `rust`.
 - `--dir <DIR>`: Directory to write the visualizer into (defaults to `.microscope/views`). Default: `.microscope/views`.
 - `--sdk <SDK>`: Path to `sdk/rust-visualizer` for offline/in-repo Rust builds.
 
@@ -1217,7 +1216,7 @@ microscope visualizer build [OPTIONS] [PATH]
 
 **Arguments**
 
-- `PATH`: Visualizer directory (with `Cargo.toml`) or `.c`/`.zig` source file. Default: `.`.
+- `PATH`: Visualizer crate directory (with `Cargo.toml`) or a Rust source file inside it. Default: `.`.
 
 **Options**
 
@@ -1234,7 +1233,7 @@ microscope visualizer watch [OPTIONS] [PATH]
 
 **Arguments**
 
-- `PATH`: Visualizer directory (with `Cargo.toml`) or `.c`/`.zig` source file. Default: `.`.
+- `PATH`: Visualizer crate directory (with `Cargo.toml`) or a Rust source file inside it. Default: `.`.
 
 **Options**
 

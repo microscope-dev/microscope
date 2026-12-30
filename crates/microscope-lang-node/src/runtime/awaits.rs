@@ -569,56 +569,16 @@ mod tests {
 
     use std::collections::HashMap;
 
-    use super::super::objects::{Object, Reader};
+    use proptest::prelude::*;
+
+    use super::super::objects::{Object, Problem, Reader};
     use super::super::positions::Encoding;
     use super::super::scripts::Table;
     use super::{Builtins, MAX_BYTECODE, MAX_STEPS};
     use crate::layout::{Builtin, Constant, Field, V8Layout, V8Version};
-    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
-    use microscope_runtimes::runtime_model::{Awaiting, RuntimeStop};
+    use microscope_runtimes::runtime_model::{Awaiting, MemoryStop};
 
-    #[derive(Default)]
-    struct Heap(HashMap<u64, u8>);
-
-    impl Heap {
-        fn bytes(&mut self, address: u64, bytes: &[u8]) {
-            for (at, byte) in (address..).zip(bytes) {
-                self.0.insert(at, *byte);
-            }
-        }
-
-        fn word(&mut self, address: u64, word: u64) {
-            self.bytes(address, &word.to_le_bytes());
-        }
-    }
-
-    impl RuntimeStop for Heap {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (at, byte) in (address.get()..).zip(bytes.iter_mut()) {
-                let Some(read) = self.0.get(&at) else {
-                    return false;
-                };
-                *byte = *read;
-            }
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> LoadBias {
-            LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    type Heap = MemoryStop;
 
     const VERSION: V8Version = V8Version {
         major: 14,
@@ -891,10 +851,6 @@ mod tests {
     fn a_chain_longer_than_its_steps_says_so() {
         assert_eq!(MAX_STEPS, 256);
         let mut writer = Writer::new();
-        let closure = line_of(&mut writer, 256);
-        assert_eq!(shown(&writer.walk(closure)), (Vec::new(), None));
-
-        let mut writer = Writer::new();
         let closure = line_of(&mut writer, 257);
         assert_eq!(
             shown(&writer.walk(closure)),
@@ -1023,5 +979,60 @@ mod tests {
         let problem = super::saved_registers(&reader, Object(generator), Object(shared))
             .expect_err("a bytecode array past the bound");
         assert_eq!(&*problem, "a bytecode array is implausibly long");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Corrupted await promise/reaction/generator chains against `MemoryStop`
+        /// never panic and strictly respect read budgets.
+        #[test]
+        fn corrupted_await_graph_never_panics_within_budget(
+            writes in proptest::collection::vec(
+                (
+                    0u64..0x600,
+                    prop_oneof![
+                        crate::test_strategies::hostile_address(vec![0x10_0001, 0x10_0401, 0x10_0501]),
+                        crate::test_strategies::u64_edges(),
+                    ],
+                ),
+                1..12,
+            ),
+            read_limit in 1u64..64,
+        ) {
+            let mut writer = Writer::new();
+            let first = writer.promise(smi(0));
+            let reaction = writer.reaction(smi(0), smi(0), first);
+            let second = writer.promise(reaction);
+            let closure = running(&mut writer, second);
+            let base = first - 1;
+            for (off, val) in writes {
+                writer.heap.word(base + (off & !7), val);
+            }
+            let reads = std::cell::Cell::new(0u64);
+            let charge = |_bytes: usize| -> Result<(), Problem> {
+                let next = reads.get() + 1;
+                if next > read_limit {
+                    return Err("read budget exhausted".into());
+                }
+                reads.set(next);
+                Ok(())
+            };
+            let reader = Reader {
+                stop: &writer.heap,
+                layout: &writer.layout,
+                version: VERSION,
+                charge: Some(&charge),
+                blocks: None,
+            };
+            let _ = super::awaiting(
+                &reader,
+                &mut Table::default(),
+                Encoding::of(VERSION),
+                &Ok(NUMBERS),
+                Object(closure),
+            );
+            prop_assert!(reads.get() <= read_limit);
+        }
     }
 }

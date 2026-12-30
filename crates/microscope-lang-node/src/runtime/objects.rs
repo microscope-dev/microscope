@@ -383,55 +383,9 @@ pub(super) mod tests {
 
     use super::{Object, Reader};
     use crate::layout::{Constant, Field, V8Layout, V8Version};
-    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
-    use microscope_runtimes::runtime_model::RuntimeStop;
+    use microscope_runtimes::runtime_model::MemoryStop;
 
-    #[derive(Default)]
-    pub(in super::super) struct Heap(HashMap<u64, u8>);
-
-    impl Heap {
-        pub(in super::super) fn word(&mut self, address: u64, word: u64) {
-            self.bytes(address, &word.to_le_bytes());
-        }
-
-        pub(in super::super) fn bytes(&mut self, address: u64, bytes: &[u8]) {
-            for (index, &byte) in (0..).zip(bytes) {
-                self.0.insert(address + index, byte);
-            }
-        }
-    }
-
-    impl RuntimeStop for Heap {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (index, byte) in (0..).zip(bytes.iter_mut()) {
-                let Some(read) = address
-                    .get()
-                    .checked_add(index)
-                    .and_then(|at| self.0.get(&at))
-                else {
-                    return false;
-                };
-                *byte = *read;
-            }
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> LoadBias {
-            LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    pub(in super::super) type Heap = MemoryStop;
 
     pub(in super::super) fn layout() -> V8Layout {
         let mut layout = crate::extract::generated_layout(14, 6).expect("a layout");
@@ -554,9 +508,7 @@ pub(super) mod tests {
         }
 
         fn write(&mut self, at: u64, width: usize, value: u64) {
-            for (address, byte) in (at..).zip(value.to_le_bytes().into_iter().take(width)) {
-                self.heap.0.insert(address, byte);
-            }
+            self.heap.write(at, value, width);
             self.words.push((at, width, value));
         }
 
@@ -568,9 +520,7 @@ pub(super) mod tests {
             self.next += 0x100;
             self.heap.word(map, map + 1);
             let at = map + self.offset(Field::MapInstanceType);
-            for (address, byte) in (at..).zip(ty.to_le_bytes().into_iter().take(2)) {
-                self.heap.0.insert(address, byte);
-            }
+            self.heap.write(at, ty.cast_unsigned(), 2);
             self.maps.insert(ty, map + 1);
             map + 1
         }
@@ -678,9 +628,7 @@ pub(super) mod tests {
             let root = strings.string(&text);
             let damaged = damage.is_some_and(|(index, value)| {
                 let (at, width, before) = strings.words[index.index(strings.words.len())];
-                for (address, byte) in (at..).zip(value.to_le_bytes().into_iter().take(width)) {
-                    strings.heap.0.insert(address, byte);
-                }
+                strings.heap.write(at, value, width);
                 value & (u64::MAX >> (64 - 8 * width)) != before
             });
 
@@ -690,6 +638,73 @@ pub(super) mod tests {
             if !damaged {
                 prop_assert_eq!(read, Ok(String::from_utf16_lossy(&text.units())));
             }
+        }
+
+        /// Corrupted Maps, Smi/HeapObject tags, invalid UTF-16 surrogates, and
+        /// truncated reads against `MemoryStop` never panic and strictly obey
+        /// the caller's read budget.
+        #[test]
+        fn corrupted_utf16_and_map_tags_stay_within_budget(
+            map_type in any::<u16>(),
+            tag_bits in 0u64..4,
+            length in any::<i32>(),
+            units in proptest::collection::vec(
+                prop_oneof![0xd800u16..=0xdfff, any::<u16>()],
+                0..32,
+            ),
+            truncate_at in proptest::option::of(0usize..128),
+            read_limit in 1u64..32,
+        ) {
+            let mut layout = layout();
+            for (constant, value) in [
+                (Constant::StringRepresentationMask, 7),
+                (Constant::SeqStringTag, 0),
+                (Constant::ConsStringTag, 1),
+                (Constant::ExternalStringTag, 2),
+                (Constant::SlicedStringTag, 3),
+                (Constant::ThinStringTag, 5),
+                (Constant::StringEncodingMask, 8),
+                (Constant::TwoByteStringTag, 0),
+                (Constant::OneByteStringTag, 8),
+                (Constant::FirstNonstringType, 128),
+            ] {
+                layout.set_constant(constant, value);
+            }
+            let mut stop = Heap::default();
+            let map = 0x1_0000u64;
+            let obj = 0x2_0000u64;
+            stop.bytes(map, &[0u8; 64]);
+            stop.word(map, map + 1);
+            stop.write(map + layout.field(Field::MapInstanceType).unwrap(), u64::from(map_type), 2);
+            stop.bytes(obj, &[0u8; 128]);
+            stop.word(obj, map | tag_bits);
+            stop.write(obj + layout.field(Field::StringLength).unwrap(), u64::from(length.cast_unsigned()), 4);
+            let chars = obj + layout.field(Field::SeqTwoByteStringChars).unwrap();
+            for (i, u) in units.iter().enumerate() {
+                stop.write(chars + i as u64 * 2, u64::from(*u), 2);
+            }
+            if let Some(cut) = truncate_at {
+                stop.bytes.retain(|&addr, _| addr < obj + cut as u64);
+            }
+
+            let reads = std::cell::Cell::new(0u64);
+            let charge = |_bytes: usize| -> Result<(), super::Problem> {
+                let next = reads.get() + 1;
+                if next > read_limit {
+                    return Err("read budget exhausted".into());
+                }
+                reads.set(next);
+                Ok(())
+            };
+            let mut r = reader(&stop, &layout);
+            r.charge = Some(&charge);
+            let tagged = obj | tag_bits;
+            let _ = r.smi(tagged);
+            if let Ok(Some(object)) = r.object(tagged) {
+                let _ = r.string(object);
+                let _ = r.element(object, 0);
+            }
+            prop_assert!(reads.get() <= read_limit);
         }
     }
 

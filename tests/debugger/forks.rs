@@ -2,8 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn a_vfork_child_runs_breakpointed_code_untraced_and_the_parent_still_stops() {
-    let mut scenario = Scenario::launch("vfork");
-    scenario.add_breakpoint("child_work").await;
+    let mut scenario = Scenario::launch_mode("c-lifecycle", "vfork");
+    scenario.add_breakpoint("vfork_child_work").await;
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
@@ -25,7 +25,7 @@ async fn a_vfork_child_runs_breakpointed_code_untraced_and_the_parent_still_stop
 
 #[tokio::test]
 async fn a_system_child_that_execs_under_a_breakpoint_is_not_killed() {
-    let mut scenario = Scenario::launch("vfork");
+    let mut scenario = Scenario::launch_mode("c-lifecycle", "vfork");
 
     scenario.add_breakpoint("main").await;
     assert!(matches!(
@@ -44,7 +44,7 @@ async fn a_system_child_that_execs_under_a_breakpoint_is_not_killed() {
 
 #[tokio::test]
 async fn a_sibling_blocked_during_a_vfork_is_resumed_under_its_traps() {
-    let mut scenario = Scenario::launch("vfork-threads");
+    let mut scenario = Scenario::launch_mode("c-threads", "vfork-threads");
     scenario.add_breakpoint("child_work").await;
     scenario.add_breakpoint("thread_work").await;
     assert!(matches!(
@@ -69,7 +69,7 @@ async fn a_sibling_blocked_during_a_vfork_is_resumed_under_its_traps() {
 #[tokio::test]
 async fn children_a_program_leaves_behind_run_their_inherited_traps_cleanly() {
     let done = support::ScratchDir::new("fork-orphans");
-    let mut scenario = Scenario::launch("fork-orphans");
+    let mut scenario = Scenario::launch_mode("c-lifecycle", "fork-orphans");
     scenario.add_breakpoint("shared_work").await;
     assert_eq!(
         scenario

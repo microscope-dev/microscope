@@ -6,6 +6,7 @@ use std::{
 };
 
 use microscope_data::object::MAX_LOG_BODY_BYTES;
+pub use microscope_primitives::time::parse_rfc3339_ns;
 use regex::Regex;
 
 pub use crate::logs_parse::is_stack_continuation;
@@ -128,84 +129,6 @@ pub fn parse_docker_json_line(line: &str) -> Option<ParsedRawLine> {
         is_partial,
         message,
     })
-}
-
-/// Parses an RFC 3339 timestamp with optional fractional nanoseconds into Unix ns.
-#[must_use]
-pub fn parse_rfc3339_ns(s: &str) -> Option<i64> {
-    // Minimal zero-dep RFC 3339 parser: YYYY-MM-DD[T| ]HH:MM:SS[.frac](Z|+HH:MM|-HH:MM)
-    let b = s.as_bytes();
-    if b.len() < 20 {
-        return None;
-    }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    if b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') {
-        return None;
-    }
-    let month: u32 = s.get(5..7)?.parse().ok()?;
-    let day: u32 = s.get(8..10)?.parse().ok()?;
-    if !matches!(b.get(10), Some(b'T' | b't' | b' ')) {
-        return None;
-    }
-    let hour: i64 = s.get(11..13)?.parse().ok()?;
-    if b.get(13) != Some(&b':') || b.get(16) != Some(&b':') {
-        return None;
-    }
-    let min: i64 = s.get(14..16)?.parse().ok()?;
-    let sec: i64 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return None;
-    }
-    let mut pos = 19;
-    let mut nanos: i64 = 0;
-    if b.get(pos) == Some(&b'.') {
-        pos += 1;
-        let start = pos;
-        while pos < b.len() && b[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        let frac = s.get(start..pos)?;
-        let mut mul = 100_000_000_i64;
-        for ch in frac.bytes().take(9) {
-            nanos += i64::from(ch - b'0') * mul;
-            mul /= 10;
-        }
-    }
-    let tz_offset_secs: i64 = match b.get(pos) {
-        Some(b'Z' | b'z') => 0,
-        Some(&sign @ (b'+' | b'-')) => {
-            let tz_h: i64 = s.get(pos + 1..pos + 3)?.parse().ok()?;
-            let colon_off = usize::from(b.get(pos + 3) == Some(&b':'));
-            let tz_m: i64 = s
-                .get(pos + 3 + colon_off..pos + 5 + colon_off)?
-                .parse()
-                .ok()?;
-            let off = tz_h * 3600 + tz_m * 60;
-            if sign == b'+' { off } else { -off }
-        }
-        _ => return None,
-    };
-
-    let days = days_from_civil(year, month, day);
-    let total_secs = days
-        .saturating_mul(86_400)
-        .saturating_add(hour * 3600 + min * 60 + sec)
-        .saturating_sub(tz_offset_secs);
-    Some(
-        total_secs
-            .saturating_mul(1_000_000_000)
-            .saturating_add(nanos),
-    )
-}
-
-const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = month as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as i64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// Stateful multi-line stack-trace joiner (Java/Python/Go/Rust + optional regex).

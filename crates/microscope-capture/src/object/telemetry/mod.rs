@@ -797,29 +797,23 @@ fn decode_i64_deltas(encoded: &[u64]) -> Vec<i64> {
     out
 }
 
-fn write_varint(mut v: u64, out: &mut Vec<u8>) {
-    while v >= 0x80 {
-        out.push(((v & 0x7f) as u8) | 0x80);
-        v >>= 7;
-    }
-    out.push((v & 0x7f) as u8);
+fn write_varint(v: u64, out: &mut Vec<u8>) {
+    microscope_primitives::encoding::write_uleb128(v, out);
 }
 
 fn read_varint(cur: &mut &[u8]) -> Result<u64, ObjectError> {
-    let mut shift = 0_u32;
-    let mut acc = 0_u64;
-    while let Some((&b, rest)) = cur.split_first() {
-        *cur = rest;
-        if shift >= 64 {
-            return Err(ObjectError::Layout("varint overflow".into()));
-        }
-        acc |= u64::from(b & 0x7f) << shift;
-        if (b & 0x80) == 0 {
-            return Ok(acc);
-        }
-        shift += 7;
+    if let Some(value) = microscope_primitives::encoding::read_uleb128_slice(cur) {
+        return Ok(value);
     }
-    Err(ObjectError::Truncated)
+    if cur.len() >= 10
+        && cur
+            .get(..9)
+            .is_some_and(|head| head.iter().all(|&b| b >= 0x80))
+    {
+        Err(ObjectError::Layout("varint overflow".into()))
+    } else {
+        Err(ObjectError::Truncated)
+    }
 }
 
 fn write_f64_slice(vals: &[f64], out: &mut Vec<u8>) {

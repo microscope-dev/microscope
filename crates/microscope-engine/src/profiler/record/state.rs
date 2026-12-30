@@ -15,7 +15,6 @@ use super::cuts::Cut;
 use super::held::{Batches, RecordAt};
 use super::modules::{Mappings, ModuleIndex};
 use super::moment::Stack;
-use crate::capture::records::Truncation;
 use crate::profiler::perf_types as perf;
 
 use crate::capture::CaptureBuilder;
@@ -150,6 +149,12 @@ impl crate::process_atlas::IntervalMapped for Mapped {
     }
 }
 
+impl crate::process_atlas::MappedEntry for Mapped {
+    fn loaded(&self) -> LoadedModule {
+        self.loaded
+    }
+}
+
 pub(super) fn is_dynamic_linker(name: &str) -> bool {
     name.starts_with("ld-linux")
         || name.starts_with("ld-musl")
@@ -222,23 +227,12 @@ pub(super) const fn classify_stack_end(
     stack: Stack<'_>,
     stack_bytes: u64,
 ) -> StackEnd {
-    match end {
-        StackEnd::Truncated(Truncation::StackCopyExhausted, module) => {
-            // The kernel copies nothing where the registers are not the thread's own: a
-            // precise sample tags a user instruction, but can interrupt the kernel after it.
-            let reason = if stack.asked == 0 && stack_bytes > 0 {
-                Truncation::NoStack
-            } else if stack.asked == perf::SHORT_STACK_BYTES as u64 && stack.asked < stack_bytes {
-                Truncation::StackShortened
-            } else if (stack.bytes.len() as u64) < stack.asked {
-                Truncation::Unreadable
-            } else {
-                Truncation::StackCopyExhausted
-            };
-            StackEnd::Truncated(reason, module)
-        }
-        end => end,
-    }
+    crate::process_atlas::SampleUnwinder::classify_stack_copy_end(
+        end,
+        stack.bytes.len(),
+        stack.asked,
+        stack_bytes,
+    )
 }
 
 /// Controls whether probe control blocks are discovered ahead of record ingestion.
@@ -336,8 +330,7 @@ pub(super) struct ProfilerModules {
     pub(super) search: DebugFileSearch,
     pub(super) images: Vec<Image>,
     pub(super) image_index: HashMap<(PathBuf, u64), usize>,
-    pub(super) vdso_read: bool,
-    pub(super) vdso: Option<(usize, u64)>,
+    pub(super) vdso: crate::process_atlas::VdsoCache<usize>,
     pub(super) processes: BTreeMap<Pid, ProcessState>,
     pub(super) exited_jit: Vec<(Pid, Jit)>,
     pub(super) recorded_since: std::time::SystemTime,

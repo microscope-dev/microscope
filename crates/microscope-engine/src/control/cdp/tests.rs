@@ -1,6 +1,10 @@
-use std::net::TcpListener;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{self as std_mpsc, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use tungstenite::WebSocket;
 
 use super::*;
 
@@ -55,14 +59,15 @@ fn linger(mut server: Server) {
 
 struct Client {
     connection: Connection,
-    incoming: Receiver<Incoming>,
+    incoming: std_mpsc::Receiver<Incoming>,
 }
 
 impl Client {
     fn open(address: SocketAddr) -> Self {
-        let (sender, incoming) = mpsc::channel();
+        let (sender, incoming) = std_mpsc::channel();
         let connection = Connection::open(address, "/0f2b5c1e-uuid", move |message| {
-            sender.send(message).is_ok()
+            let ok = sender.send(message).is_ok();
+            std::future::ready(ok)
         })
         .expect("open");
         Self {
@@ -111,7 +116,7 @@ fn reply_to(client: &Client) -> (RequestId, Session, Result<Value, CdpError>) {
 
 #[test]
 fn requests_before_the_handshake_are_sent_after_it_in_order() {
-    let (sent, gate) = mpsc::channel::<()>();
+    let (sent, gate) = std_mpsc::channel::<()>();
     let (address, server) = serve(move |stream| {
         assert!(
             gate.recv_timeout(DEADLINE).is_ok(),
@@ -361,7 +366,7 @@ fn malformed_input_leaves_the_connection_working() {
 }
 
 #[test]
-fn close_ends_the_thread_and_answers_outstanding_requests() {
+fn close_ends_the_task_and_answers_outstanding_requests() {
     let (address, server) = serve(|stream| linger(accept(stream)));
 
     let mut client = Client::open(address);
@@ -379,16 +384,6 @@ fn close_ends_the_thread_and_answers_outstanding_requests() {
         client.incoming.recv_timeout(DEADLINE),
         Err(RecvTimeoutError::Disconnected)
     );
-
-    let running = || crate::backend::has_thread_named("cdp");
-    let started = Instant::now();
-    while running() {
-        assert!(
-            started.elapsed() < DEADLINE,
-            "a transport thread is still running"
-        );
-        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
-    }
 
     client.finish();
     server.join().expect("server");
@@ -426,7 +421,7 @@ fn a_close_answered_before_a_late_frame_counts_as_answered() {
 
 #[test]
 fn a_full_queue_fails_without_blocking() {
-    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (accepted_tx, accepted_rx) = std_mpsc::channel();
     let (address, server) = serve(move |mut stream| {
         let _ = accepted_tx.send(());
         let mut buffer = [0; 4096];
@@ -463,95 +458,135 @@ fn a_full_queue_fails_without_blocking() {
     server.join().expect("server");
 }
 
-#[test]
-fn queued_requests_progress_after_write_backpressure() {
-    #[derive(Default)]
-    struct Stream {
-        blocked: bool,
-        bytes: Vec<u8>,
+struct BackpressureStream {
+    blocked: Arc<std::sync::atomic::AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for BackpressureStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Pending
     }
-    impl Read for Stream {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::WouldBlock.into())
+}
+
+impl AsyncWrite for BackpressureStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.blocked.load(Ordering::Acquire) {
+            let waker = cx.waker().clone();
+            let wake = Arc::clone(&self.wake);
+            tokio::spawn(async move {
+                wake.notified().await;
+                waker.wake();
+            });
+            return Poll::Pending;
         }
+        lock(&self.bytes).extend_from_slice(bytes);
+        Poll::Ready(Ok(bytes.len()))
     }
-    impl Write for Stream {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if self.blocked {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            self.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
-    let stream = Stream {
-        blocked: true,
-        ..Stream::default()
-    };
-    let mut socket = WebSocket::from_raw_socket(
-        stream,
-        tungstenite::protocol::Role::Client,
-        Some(WebSocketConfig::default().write_buffer_size(0)),
-    );
-    let (sender, outgoing) = mpsc::sync_channel(2);
-    for id in 1..=2 {
-        sender
-            .send(Outgoing {
-                id,
-                session: Session::main(),
-                hops: Vec::new(),
-                text: json!({"id":id,"method":"A.queued"}).to_string(),
-            })
-            .expect("queue");
-    }
-    let mut transport = Transport {
-        sink: Box::new(|_| true),
-        pending: BTreeMap::new(),
-        stopped: false,
-        answered: false,
-    };
-    assert!(
-        transport
-            .write_requests(&mut socket, &outgoing)
-            .expect("blocked write")
-    );
-    assert_eq!(transport.pending.len(), 1);
-    socket.get_mut().blocked = false;
-    assert!(
-        !transport
-            .write_requests(&mut socket, &outgoing)
-            .expect("writable again")
-    );
-    assert_eq!(
-        transport.pending.len(),
-        2,
-        "the second request must be written before polling"
-    );
-    let mut server = WebSocket::from_raw_socket(
-        io::Cursor::new(socket.into_inner().bytes),
-        tungstenite::protocol::Role::Server,
-        None,
-    );
-    for id in 1..=2 {
-        let message = server
-            .read()
-            .expect("written request")
-            .into_text()
-            .expect("text");
-        assert_eq!(
-            serde_json::from_str::<Value>(&message).expect("JSON")["id"],
-            id
-        );
+
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
 #[test]
+fn queued_requests_progress_after_write_backpressure() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let blocked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let stream = BackpressureStream {
+            blocked: Arc::clone(&blocked),
+            wake: Arc::clone(&wake),
+            bytes: Arc::clone(&bytes),
+        };
+        let socket = WebSocketStream::from_raw_socket(
+            stream,
+            tungstenite::protocol::Role::Client,
+            Some(WebSocketConfig::default().write_buffer_size(0)),
+        )
+        .await;
+        let (sender, mut outgoing) = mpsc::channel(2);
+        for id in 1..=2 {
+            sender
+                .try_send(Outgoing {
+                    id,
+                    session: Session::main(),
+                    hops: Vec::new(),
+                    text: json!({"id": id, "method": "A.queued"}).to_string(),
+                })
+                .expect("queue");
+        }
+        let shared = Arc::new(Shared {
+            ended: Mutex::new(None),
+            next_id: AtomicU64::new(3),
+            outstanding: AtomicUsize::new(2),
+        });
+        let (close_tx, close_rx) = watch::channel(false);
+        let task_shared = Arc::clone(&shared);
+        let task = tokio::spawn(async move {
+            let mut transport = Transport {
+                sink: |_| std::future::ready(true),
+                pending: BTreeMap::new(),
+                stopped: false,
+                answered: false,
+            };
+            let _ = transport
+                .serve_socket(socket, &task_shared, &mut outgoing, close_rx)
+                .await;
+        });
+
+        tokio::task::yield_now().await;
+        assert!(lock(&bytes).is_empty(), "blocked stream must hold writes");
+        blocked.store(false, Ordering::Release);
+        wake.notify_waiters();
+
+        let started = std::time::Instant::now();
+        while started.elapsed() < DEADLINE {
+            let snapshot = lock(&bytes).clone();
+            let mut server = WebSocket::from_raw_socket(
+                io::Cursor::new(snapshot),
+                tungstenite::protocol::Role::Server,
+                None,
+            );
+            let mut seen = Vec::new();
+            while let Ok(Message::Text(text)) = server.read() {
+                if let Ok(value) = serde_json::from_str::<Value>(text.as_str()) {
+                    seen.push(value["id"].as_u64().unwrap_or(0));
+                }
+            }
+            if seen == [1, 2] {
+                let _ = close_tx.send(true);
+                let _ = task.await;
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("both queued requests must be written once backpressure clears");
+    });
+}
+
+#[test]
 fn outstanding_requests_are_bounded_after_the_queue_drains() {
-    let (received, requests) = mpsc::channel();
-    let (answer, answers) = mpsc::channel();
+    let (received, requests) = std_mpsc::channel();
+    let (answer, answers) = std_mpsc::channel();
     let (address, server) = serve(move |stream| {
         let mut server = accept(stream);
         let mut ids = Vec::new();
@@ -591,8 +626,8 @@ fn outstanding_requests_are_bounded_after_the_queue_drains() {
 
 #[test]
 fn outstanding_worker_envelopes_are_bounded_until_they_reply() {
-    let (received, requests) = mpsc::channel();
-    let (answer, answers) = mpsc::channel();
+    let (received, requests) = std_mpsc::channel();
+    let (answer, answers) = std_mpsc::channel();
     let (address, server) = serve(move |stream| {
         let mut server = accept(stream);
         let mut wrappers = Vec::new();

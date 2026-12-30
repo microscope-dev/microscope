@@ -1,10 +1,7 @@
 mod snapshot;
 mod tables;
 
-use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
-use super::declarations::{NamedConstantRecord, VtableRecord};
-use super::extensions::ExtensionEntryRecord;
-use super::facts::{FactsRecord, FactsView, ThreadLocalRecord};
+use super::facts::FactsView;
 use super::format::Header;
 use super::functions::{
     EntryRecord, FunctionRecord, FunctionView, GenericRecord, InstanceRecord, Member, RangeRecord,
@@ -15,12 +12,7 @@ use super::lines::{
     self, ControlBoundary, FileRecord, LineExtra, LineRange, LineRow, LineSequence, LineTables,
     RowAddress, StatementKey,
 };
-use super::locations::{
-    BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
-    LocationEntryRecord, LocationListRecord, ProcedureRecord,
-};
-use super::packages::{PackageRecord, PackageView, PackagedRecord};
-use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
+use super::packages::PackageView;
 use super::sample::{
     ENCODING, SAMPLE_PACKAGES, TARGET, read_everything, read_locations, reseal, sample,
     sample_address_range, sample_functions, sample_got, sample_instances, sample_locations,
@@ -29,18 +21,9 @@ use super::sample::{
 };
 
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord, SymbolView};
-use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
-use super::types::{
-    ArgumentRecord, BaseRecord, DimensionRecord, EnumeratorRecord, IdentityRecord, Item,
-    MemberRecord, RuntimeDimensionRecord, RuntimeTypeRecord, SelectorRecord, TypeRecord, TypeTable,
-    TypeView, VariantRecord,
-};
+use super::types::{TypeTable, TypeView};
 
 use super::unwind::{FdeMiss, FrameSaveRecord, UnwindRecord, UnwindView};
-use super::variables::{
-    CaptureRecord, CodeRange, ConstantRecord, DwarfProcedureRecord, FunctionStartRecord,
-    GlobalRecord, Keyed, ObjectRecord, ScopeRecord, VariableFunctionRecord,
-};
 
 use super::*;
 use microscope_core::{
@@ -50,6 +33,11 @@ use microscope_core::{
 
 fn reopen(bytes: &[u8]) -> Result<Image, ImageError> {
     Image::from_bytes(AlignedBytes::copy_of(bytes).unwrap(), Limits::default())
+}
+
+fn sample_image() -> Image {
+    let (tables, files) = sample();
+    reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap()
 }
 
 #[test]
@@ -201,365 +189,8 @@ fn the_schema_is_the_records_layout() {
         FrameSaveRecord,
         [start, end, saved]
     );
-    check!(
-        TableKind::Facts,
-        FactsRecord,
-        [
-            embedded_reason,
-            runtime_reason,
-            embedded_table,
-            runtime_table,
-            flags,
-            debug_reason,
-            debug_file,
-            address_start,
-            address_end,
-            dwarf_reason,
-            dwarf,
-            locals_reason
-        ]
-    );
-    check!(
-        TableKind::ThreadLocals,
-        ThreadLocalRecord,
-        [name, value, reason, place]
-    );
-    check!(TableKind::Packages, PackageRecord, [path, name]);
-    check!(
-        TableKind::Types,
-        TypeRecord,
-        [
-            name,
-            text,
-            base_name,
-            identity,
-            target,
-            parts.first,
-            parts.count,
-            bases.first,
-            bases.count,
-            variants.first,
-            variants.count,
-            discriminant,
-            byte_size,
-            value,
-            bit_size,
-            flags,
-            kind,
-            detail
-        ]
-    );
-    check!(
-        TableKind::TypeMembers,
-        MemberRecord,
-        [
-            name,
-            ty,
-            offset,
-            bit_size,
-            declaration.file,
-            declaration.line,
-            declaration.column,
-            layout,
-            accessibility,
-            flags
-        ]
-    );
-    check!(
-        TableKind::TypeBases,
-        BaseRecord,
-        [ty, offset, bit_size, layout, accessibility, virtual_base]
-    );
-    check!(
-        TableKind::TypeVariants,
-        VariantRecord,
-        [
-            name,
-            selectors.first,
-            selectors.count,
-            members.first,
-            members.count,
-            default
-        ]
-    );
-    check!(
-        TableKind::TypeSelectors,
-        SelectorRecord,
-        [low.bits, low.signed, high.bits, high.signed, range]
-    );
-    check!(
-        TableKind::TypeEnumerators,
-        EnumeratorRecord,
-        [name, value.bits, value.signed]
-    );
-    check!(
-        TableKind::TypeDimensions,
-        DimensionRecord,
-        [lower_bound, count]
-    );
-    check!(
-        TableKind::RuntimeDimensions,
-        RuntimeDimensionRecord,
-        [
-            lower.value,
-            lower.kind,
-            lower.byte_size,
-            lower.signed,
-            extent.value,
-            extent.kind,
-            extent.byte_size,
-            extent.signed,
-            stride.value,
-            stride.kind,
-            stride.byte_size,
-            stride.signed,
-            ends
-        ]
-    );
-    check!(
-        TableKind::TypeIdentities,
-        IdentityRecord,
-        [
-            path.first,
-            path.count,
-            inline.first,
-            inline.count,
-            base,
-            arguments.first,
-            arguments.count,
-            pack,
-            runtime_type,
-            other_language,
-            language,
-            origin,
-            go_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::TypeArguments,
-        ArgumentRecord,
-        [value.bits, value.signed, reference, kind]
-    );
-    check!(TableKind::GoRuntimeTypes, RuntimeTypeRecord, [offset, ty]);
-    check!(
-        TableKind::Expressions,
-        ExpressionRecord,
-        [
-            bytes,
-            length,
-            unit,
-            addresses.first,
-            addresses.count,
-            procedures.first,
-            procedures.count,
-            version,
-            address_size,
-            dwarf64
-        ]
-    );
-    check!(
-        TableKind::IndexedAddresses,
-        IndexedAddressRecord,
-        [index, address]
-    );
-    check!(TableKind::Procedures, ProcedureRecord, [offset, list]);
-    check!(
-        TableKind::LocationLists,
-        LocationListRecord,
-        [entries.first, entries.count]
-    );
-    check!(
-        TableKind::LocationEntries,
-        LocationEntryRecord,
-        [start, end, expression, flags]
-    );
-    check!(
-        TableKind::EvaluationUnits,
-        EvaluationUnitRecord,
-        [offset, base_types.first, base_types.count, language, flags]
-    );
-    check!(TableKind::BaseTypes, BaseTypeRecord, [offset, value_type]);
-    check!(TableKind::ScopeRanges, CodeRange, [start, end]);
-    check!(
-        TableKind::Scopes,
-        ScopeRecord,
-        [
-            ranges.first,
-            ranges.count,
-            instance,
-            go_instance,
-            lexical_depth,
-            frame_base,
-            frame_base_kind
-        ]
-    );
-    check!(
-        TableKind::DataObjects,
-        ObjectRecord,
-        [
-            name,
-            declaration.file,
-            declaration.line,
-            declaration.column,
-            scope,
-            ty,
-            escaped,
-            coroutine,
-            value,
-            malformed,
-            debug_info_offset,
-            kind,
-            value_kind,
-            flags
-        ]
-    );
-    check!(TableKind::Constants, ConstantRecord, [low, high, kind]);
-    check!(
-        TableKind::VariableFunctions,
-        VariableFunctionRecord,
-        [
-            ranges.first,
-            ranges.count,
-            objects.first,
-            objects.count,
-            name,
-            captures.first,
-            captures.count,
-            returned_name,
-            returned_type,
-            other_language,
-            language,
-            returns,
-            flags
-        ]
-    );
-    check!(
-        TableKind::Captures,
-        CaptureRecord,
-        [name, offset, ty, malformed]
-    );
-    check!(
-        TableKind::FunctionStarts,
-        FunctionStartRecord,
-        [start, end, prefix_max_end, function]
-    );
-    check!(
-        TableKind::DwarfProcedures,
-        DwarfProcedureRecord,
-        [offset, location, location_kind]
-    );
-    check!(
-        TableKind::CallingFunctions,
-        CallingFunctionRecord,
-        [
-            name,
-            frame_base,
-            tail_calls.first,
-            tail_calls.count,
-            frame_base_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::CallSites,
-        CallSiteRecord,
-        [
-            function,
-            return_address,
-            target,
-            enters,
-            jump_instruction,
-            jump_lookup,
-            parameters.first,
-            parameters.count,
-            malformed,
-            target_kind,
-            flags
-        ]
-    );
-    check!(
-        TableKind::SiteParameters,
-        SiteParameterRecord,
-        [register, parameter, value, data_value, flags]
-    );
-    for kind in [TableKind::DictionaryIndices, TableKind::PassedByValue] {
-        assert_eq!(schema::record(kind), "TypeFactRecord");
-        check!(kind, TypeFactRecord, [ty, value]);
-    }
 
-    check!(TableKind::ComplexParts, ComplexPartRecord, [name, size, ty]);
-    check!(
-        TableKind::DynamicLayouts,
-        DynamicLayoutRecord,
-        [aggregate, first, second, expression, kind]
-    );
-    check!(TableKind::ResumeRanges, CodeRange, [start, end]);
-    check!(
-        TableKind::NamedConstants,
-        NamedConstantRecord,
-        [name, value, signed]
-    );
-    check!(TableKind::Vtables, VtableRecord, [address, ty]);
-    check!(
-        TableKind::Globals,
-        GlobalRecord,
-        [object, qualified_name, linkage_name, external]
-    );
-    check!(
-        TableKind::Resumes,
-        ResumeRecord,
-        [
-            instance,
-            dispatch.first,
-            dispatch.count,
-            points.first,
-            points.count,
-            malformed
-        ]
-    );
-    check!(
-        TableKind::ResumePoints,
-        ResumePointRecord,
-        [state, address, resumption.first, resumption.count]
-    );
-    check!(
-        TableKind::Held,
-        HeldRecord,
-        [offset, state, ranges.first, ranges.count]
-    );
-    for kind in [
-        TableKind::GoEntries,
-        TableKind::ObjectOffsets,
-        TableKind::CallReturns,
-    ] {
-        assert_eq!(schema::record(kind), "Keyed");
-        check!(kind, Keyed, [key, value]);
-    }
-
-    for kind in [
-        TableKind::TypeParameters,
-        TableKind::IdentityStrings,
-        TableKind::TypeClasses,
-        TableKind::FunctionObjects,
-        TableKind::TailCalls,
-        TableKind::Producers,
-    ] {
-        assert_eq!(schema::record(kind), "Item");
-        check!(kind, Item, [value]);
-    }
-
-    for kind in [
-        TableKind::TypeNames,
-        TableKind::TypeBaseNames,
-        TableKind::EnumeratorNames,
-    ] {
-        assert_eq!(schema::record(kind), "NameEntry");
-    }
-
-    check!(TableKind::PackagedNames, PackagedRecord, [package, local]);
     assert_eq!(schema::record(TableKind::FunctionNames), "NameEntry");
-    assert_eq!(schema::record(TableKind::LocalNames), "NameEntry");
     assert_eq!(schema::record(TableKind::CodeRanges), "Interval");
     for kind in [
         TableKind::SymbolStorage,
@@ -576,11 +207,20 @@ fn the_schema_is_the_records_layout() {
         assert_eq!(schema::record(kind), "Interval");
     }
 
-    check!(
-        TableKind::ExtensionEntries,
-        ExtensionEntryRecord,
-        [tag, offset, length]
-    );
+    for kind in [
+        TableKind::Facts,
+        TableKind::Packages,
+        TableKind::Types,
+        TableKind::Locations,
+        TableKind::Variables,
+        TableKind::Calls,
+        TableKind::TypeFacts,
+        TableKind::Resumes,
+        TableKind::Declarations,
+        TableKind::Extensions,
+    ] {
+        assert_eq!(schema::record(kind), "u8");
+    }
 
     let kinds = schema::SCHEMA
         .iter()
@@ -590,7 +230,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x48fa_5425_247a_9ea2,
+        0xde63_64b9_bcba_0fff,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -638,8 +278,7 @@ fn an_image_reads_back_what_was_built() {
 
 #[test]
 fn symbols_read_back_with_their_preferences() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = SymbolView::new(&image);
     let infos = view.all().map(symbols::Symbol::info).collect::<Vec<_>>();
     assert_eq!(infos, sample_symbols());
@@ -672,8 +311,7 @@ fn symbols_read_back_with_their_preferences() {
 
 #[test]
 fn functions_read_back_with_their_indexes() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = FunctionView::new(&image);
     let functions = view
         .functions()
@@ -1001,6 +639,38 @@ where
     reopen(&bytes).map(drop)
 }
 
+fn tampered_rkyv<T>(kind: TableKind, change: impl FnOnce(&mut T)) -> Result<(), ImageError>
+where
+    T: rkyv::Archive
+        + for<'b> rkyv::Serialize<
+            rkyv::api::high::HighSerializer<
+                rkyv::util::AlignedVec,
+                rkyv::ser::allocator::ArenaHandle<'b>,
+                rkyv::rancor::Error,
+            >,
+        >,
+    T::Archived: for<'b> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'b, rkyv::rancor::Error>>
+        + rkyv::Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+{
+    let (tables, files) = sample();
+    let image = seal(&tables, &files).unwrap();
+    let mut blob = image.decode_rkyv::<T>(kind).unwrap();
+    change(&mut blob);
+
+    let mut builder = Builder::new(TARGET);
+    for other in TableKind::ALL {
+        if other == kind {
+            builder.rkyv(kind, &blob).unwrap();
+        } else if let Some(placed) = image.tables[other.index()] {
+            let stride = schema::stride(other);
+            let raw = image.as_bytes()[placed.offset..placed.offset + placed.length].to_vec();
+            let count = raw.len() / stride;
+            builder.add(other, stride, count, TableBytes::Owned(Box::new(raw)));
+        }
+    }
+    builder.seal(Limits::default()).map(drop)
+}
+
 fn assert_malformed(cases: &[(&str, Result<(), ImageError>, &str)]) {
     for (name, error, expected) in cases {
         assert!(
@@ -1075,8 +745,7 @@ fn validation_rejects_functions_that_disagree() {
 
 #[test]
 fn proved_functions_read_back_by_where_they_begin() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = UnwindView::new(&image);
     for (address, start) in [
         (0x35ff, None),
@@ -1096,8 +765,7 @@ fn proved_functions_read_back_by_where_they_begin() {
 
 #[test]
 fn unwinding_tables_read_back_as_their_lookups() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = UnwindView::new(&image);
     let sample = sample_unwind();
     assert_eq!(view.eh_frame(), &*sample.eh_frame);
@@ -1275,8 +943,7 @@ fn a_name_index_keeps_every_name_whose_hash_collides() {
 
 #[test]
 fn types_read_back_with_their_indexes() {
-    let (tables, files) = sample();
-    let image = std::sync::Arc::new(reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap());
+    let image = std::sync::Arc::new(sample_image());
     let (nodes, classes) = sample_types();
     let table = TypeTable::new(std::sync::Arc::clone(&image), ModuleImageId::new(0));
     assert_eq!(table.nodes().cloned().collect::<Vec<_>>(), nodes);
@@ -1309,30 +976,28 @@ fn types_read_back_with_their_indexes() {
 
 #[test]
 fn validation_rejects_types_that_disagree() {
-    let ty = |change: fn(&mut [TypeRecord])| tampered(TableKind::Types, change);
+    use super::types::TypesBlob;
+
+    let ty = |change: fn(&mut TypesBlob)| tampered_rkyv(TableKind::Types, change);
     assert_malformed(&[
         (
             "an unknown kind",
-            ty(|t| t[0].kind = 16),
+            ty(|t| t.types[0].kind = 17),
             "a type is malformed",
         ),
         (
             "a target past the types",
-            ty(|t| t[1].target = 21.into()),
+            ty(|t| t.types[1].target = 21),
             "a type is malformed",
         ),
         (
             "an unknown layout",
-            tampered(TableKind::TypeMembers, |m: &mut [MemberRecord]| {
-                m[0].layout = 3;
-            }),
+            ty(|t| t.members[0].layout = 3),
             "member, base",
         ),
         (
             "a name for another type",
-            tampered(TableKind::TypeNames, |n: &mut [NameEntry]| {
-                n[0].value = 14.into();
-            }),
+            ty(|t| t.names[0].value = 14),
             "type name index",
         ),
     ]);
@@ -1340,8 +1005,7 @@ fn validation_rejects_types_that_disagree() {
 
 #[test]
 fn packages_read_back_with_functions_by_local_name() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = PackageView::new(&image);
     assert_eq!(view.package_name("main"), Some("main"));
     assert_eq!(view.package_name("example.com/m/stack"), Some("stack"));
@@ -1368,32 +1032,72 @@ fn packages_read_back_with_functions_by_local_name() {
 
 #[test]
 fn validation_rejects_packages_that_disagree() {
-    let package = |change: fn(&mut [PackageRecord])| tampered(TableKind::Packages, change);
+    use super::packages::PackagesBlob;
+
+    let package = |change: fn(&mut PackagesBlob)| tampered_rkyv(TableKind::Packages, change);
     assert_malformed(&[
         (
             "unordered packages",
-            package(|p| p.swap(0, 1)),
+            package(|p| p.packages.swap(0, 1)),
             "package is malformed",
         ),
         (
             "a path past the pool",
-            package(|p| p[0].path = 9999.into()),
+            package(|p| p.packages[0].path = 9999),
             "package is malformed",
         ),
         (
-            "a local without a package",
-            tampered(TableKind::PackagedNames, |p: &mut [PackagedRecord]| {
-                p[1].package = NONE.into();
-            }),
+            "a packaged name past the pool",
+            package(|p| p.packaged[1] = Some((9999, 0))),
             "packaged name",
+        ),
+        (
+            "locals out of order",
+            package(|p| p.locals.swap(0, 1)),
+            "local name index",
         ),
     ]);
 }
 
 #[test]
+fn bytecheck_rejects_corrupted_rkyv_tables() {
+    let mut builder = Builder::new(TARGET);
+    builder
+        .bytes(TableKind::Extensions, vec![0xff; 16])
+        .bytes(TableKind::Packages, vec![0xff; 16])
+        .bytes(TableKind::Declarations, vec![0xff; 16]);
+    assert!(matches!(
+        builder.seal(Limits::default()),
+        Err(ImageError::Malformed(_))
+    ));
+
+    for kind in [
+        TableKind::Extensions,
+        TableKind::Packages,
+        TableKind::Declarations,
+        TableKind::Resumes,
+        TableKind::TypeFacts,
+        TableKind::Calls,
+        TableKind::Facts,
+        TableKind::Locations,
+        TableKind::Variables,
+        TableKind::Types,
+    ] {
+        let mut builder = Builder::new(TARGET);
+        builder.bytes(kind, vec![0xff; 16]);
+        assert!(
+            matches!(
+                builder.seal(Limits::default()),
+                Err(ImageError::Malformed(_))
+            ),
+            "{kind:?} corrupted bytes should be rejected by bytecheck"
+        );
+    }
+}
+
+#[test]
 fn facts_read_back_with_thread_locals_by_name() {
-    let (tables, files) = sample();
-    let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
+    let image = sample_image();
     let view = FactsView::new(&image);
     assert_eq!(view.symbol_sources(), sample_sources());
     assert!(view.thread_local_storage());
@@ -1436,27 +1140,28 @@ fn facts_read_back_with_thread_locals_by_name() {
 
 #[test]
 fn validation_rejects_facts_that_disagree() {
-    let facts = |change: fn(&mut [FactsRecord])| tampered(TableKind::Facts, change);
-    let local = |change: fn(&mut [ThreadLocalRecord])| tampered(TableKind::ThreadLocals, change);
+    use super::facts::{FactsBlob, ThreadLocalPlace};
+
+    let facts = |change: fn(&mut FactsBlob)| tampered_rkyv(TableKind::Facts, change);
     assert_malformed(&[
         (
-            "an unknown flag",
-            facts(|f| f[0].flags |= 0x80),
+            "a locals reason past the pool",
+            facts(|f| f.locals_left_out = Some(9999)),
             "facts are malformed",
         ),
         (
             "an address range that ends before it starts",
-            facts(|f| f[0].address_start = (f[0].address_end.get() + 1).into()),
+            facts(|f| f.address_start = f.address_end + 1),
             "facts are malformed",
         ),
         (
-            "an unknown place",
-            local(|l| l[0].place = 5),
+            "a thread-local reason past the pool",
+            facts(|f| f.thread_locals[0].place = ThreadLocalPlace::Unknown(9999)),
             "thread-local variable",
         ),
         (
             "unordered names",
-            local(|l| l.swap(0, 1)),
+            facts(|f| f.thread_locals.swap(0, 1)),
             "thread-local variable",
         ),
     ]);

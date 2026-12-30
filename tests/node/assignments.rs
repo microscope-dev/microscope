@@ -1,28 +1,19 @@
 use microscope::{
     BreakpointOptions, BreakpointSpec, Error, Evaluation, EvaluationMode, Expression,
-    ExpressionErrorKind, InferiorState, InspectionLimits, LineNumber, SourceLanguage, StopContext,
-    StopReason, VariableState,
+    ExpressionErrorKind, InferiorState, InspectionLimits, SourceLanguage, StopContext, StopReason,
+    VariableState,
 };
 
 use crate::session::{LINES, NodeSession};
-use crate::support::node;
+use crate::support::{line_number, node};
 
 const FIXTURE: &str = "assignments.js";
-
-fn line_of(marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.contains(&format!("// {marker}")))
-        .unwrap_or_else(|| panic!("no line marked {marker}"));
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
-}
 
 fn breakpoint(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
     (
         BreakpointSpec::Source {
             path: node::fixture(FIXTURE),
-            line: line_of(marker),
+            line: line_number(&node::fixture(FIXTURE), &format!("// {marker}")),
         },
         BreakpointOptions {
             pending: true,

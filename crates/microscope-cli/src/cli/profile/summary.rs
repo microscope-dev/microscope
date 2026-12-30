@@ -3,6 +3,7 @@ use microscope_engine::profiler::{MarkerKind, Profile, Source};
 
 use super::super::format::plural;
 use super::args::MetricArg;
+use super::json::{HardwareCounters, HardwareCountersDiff, OffCpuReport, RuntimeLabel};
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
 use super::render::{ThreadSelection, precision_for_event};
 use super::report;
@@ -520,30 +521,8 @@ pub(super) fn summary(
     let _span = microscope_engine::span!("report summary");
     let thread_rows = threads.map(|selection| selection.rows.as_slice());
     let (sample_count, total) = filtered_event_totals(profile, selected_event, thread_rows);
-    let unit_owned = selected_event.map_or_else(
-        || {
-            profile
-                .setting("weight")
-                .unwrap_or("nanoseconds")
-                .to_owned()
-        },
-        |ev| {
-            profile
-                .recorded_events()
-                .into_iter()
-                .find(|info| info.index == ev)
-                .map_or_else(
-                    || {
-                        profile
-                            .setting("weight")
-                            .unwrap_or("nanoseconds")
-                            .to_owned()
-                    },
-                    |info| info.unit,
-                )
-        },
-    );
-    let unit = unit_owned.as_str();
+    let unit_owned = report::event_unit(profile, Source::Samples, selected_event);
+    let unit = unit_owned.as_ref();
     let filtered = threads.is_some();
     write_summary_header(
         profile,
@@ -644,7 +623,7 @@ pub(super) fn resolve_report_event(
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "GHz, IPC, miss rates, and TopDown percentages need no more precision than f64's"
+    reason = "GHz display needs no more precision than f64's"
 )]
 pub(super) fn pmu_summary(
     profile: &Profile,
@@ -652,13 +631,10 @@ pub(super) fn pmu_summary(
     filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    use microscope_engine::profiler::pmu_keys;
-
+    let hw = HardwareCounters::from_profile(profile);
     let scope = if filtered { " (all processes)" } else { "" };
-    let count_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<u64>().ok());
-    let pct_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<f64>().ok());
-    if let Some(cycles) = count_of(pmu_keys::CYCLES).filter(|&c| c > 0) {
-        let instructions = count_of(pmu_keys::INSTRUCTIONS);
+
+    if let Some(cycles) = hw.cycles.filter(|&c| c > 0) {
         let mut parts = Vec::new();
         if unit == "nanoseconds" {
             let cpu_ns = profile.counted().max(profile.sampled_cpu());
@@ -667,8 +643,7 @@ pub(super) fn pmu_summary(
                 parts.push(format!("Effective clock: {ghz:.2} GHz"));
             }
         }
-        if let Some(insns) = instructions {
-            let ipc = insns as f64 / cycles as f64;
+        if let (Some(insns), Some(ipc)) = (hw.instructions, hw.ipc) {
             parts.push(format!("IPC: {ipc:.2}"));
             writeln!(
                 out,
@@ -688,10 +663,9 @@ pub(super) fn pmu_summary(
     }
 
     let mut detail = Vec::new();
-    if let Some(bm) = count_of(pmu_keys::BRANCH_MISSES) {
+    if let Some(bm) = hw.branch_misses {
         let bm_s = report::grouped(u128::from(bm));
-        if let Some(br) = count_of(pmu_keys::BRANCHES).filter(|&b| b > 0) {
-            let rate = bm as f64 * 100.0 / br as f64;
+        if let (Some(br), Some(rate)) = (hw.branches, hw.branch_miss_rate_pct) {
             detail.push(format!(
                 "branch-misses: {bm_s} ({rate:.2}% of {} branches)",
                 report::grouped(u128::from(br)),
@@ -700,10 +674,9 @@ pub(super) fn pmu_summary(
             detail.push(format!("branch-misses: {bm_s}"));
         }
     }
-    if let Some(cm) = count_of(pmu_keys::CACHE_MISSES) {
+    if let Some(cm) = hw.cache_misses {
         let cm_s = report::grouped(u128::from(cm));
-        if let Some(cr) = count_of(pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0) {
-            let rate = cm as f64 * 100.0 / cr as f64;
+        if let (Some(cr), Some(rate)) = (hw.cache_references, hw.cache_miss_rate_pct) {
             detail.push(format!(
                 "cache-misses: {cm_s} ({rate:.2}% of {} refs)",
                 report::grouped(u128::from(cr)),
@@ -716,44 +689,31 @@ pub(super) fn pmu_summary(
         writeln!(out, "Hardware events{scope}: {}", detail.join(", "))?;
     }
 
-    if let (Some(ret), Some(bad), Some(fe), Some(be)) = (
-        pct_of(pmu_keys::TOPDOWN_RETIRING),
-        pct_of(pmu_keys::TOPDOWN_BAD_SPECULATION),
-        pct_of(pmu_keys::TOPDOWN_FRONTEND_BOUND),
-        pct_of(pmu_keys::TOPDOWN_BACKEND_BOUND),
-    ) {
-        let l2 = match (
-            pct_of(pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
-            pct_of(pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
-        ) {
+    if let Some(td) = hw.topdown {
+        let l2 = match (td.backend_memory_bound, td.backend_cpu_bound) {
             (Some(mem), Some(core)) => format!(" (Memory {mem:.1}%, Core {core:.1}%)"),
             _ => String::new(),
         };
-        if let Some(smt) = pct_of(pmu_keys::TOPDOWN_SMT_CONTENTION).filter(|&s| s >= 0.05) {
-            writeln!(
-                out,
-                "TopDown L1{scope}: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}, SMT Contention {smt:.1}%"
-            )?;
-        } else {
-            writeln!(
-                out,
-                "TopDown L1{scope}: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}"
-            )?;
-        }
-    } else if let Some(note) = profile.setting(pmu_keys::TOPDOWN_NOTE) {
+        let smt = td
+            .smt_contention
+            .filter(|&s| s >= 0.05)
+            .map_or_else(String::new, |s| format!(", SMT Contention {s:.1}%"));
+        writeln!(
+            out,
+            "TopDown L1{scope}: Retiring {:.1}%, Bad Speculation {:.1}%, Frontend Bound {:.1}%, Backend Bound {:.1}%{l2}{smt}",
+            td.retiring, td.bad_speculation, td.frontend_bound, td.backend_bound,
+        )?;
+    } else if let Some(note) = profile.setting(microscope_engine::profiler::pmu_keys::TOPDOWN_NOTE)
+    {
         writeln!(out, "Note: {note}.")?;
     }
     Ok(())
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "percentage, IPC, miss-rate, and TopDown deltas need no more precision than f64's"
-)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "renders cycles/instructions, branch/cache misses, TopDown L1, and clock shift notice together"
-)]
+fn fmt_pct_delta(pct: Option<f64>) -> String {
+    pct.map_or_else(|| "n/a".to_owned(), |p| format!("{p:+.1}%"))
+}
+
 pub(super) fn pmu_diff_summary(
     base: &Profile,
     current: &Profile,
@@ -761,121 +721,87 @@ pub(super) fn pmu_diff_summary(
     filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    use microscope_engine::profiler::pmu_keys;
-
+    let before = HardwareCounters::from_profile(base);
+    let after = HardwareCounters::from_profile(current);
+    let diff = HardwareCountersDiff::between(&before, &after);
     let scope = if filtered { " (all processes)" } else { "" };
-    let parse = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<u64>().ok());
-    let parse_f64 = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<f64>().ok());
-    let pct_delta = |before: u64, after: u64| -> String {
-        if before > 0 {
-            format!(
-                "{:+.1}%",
-                (after as f64 - before as f64) * 100.0 / before as f64
-            )
-        } else {
-            "n/a".to_owned()
-        }
-    };
 
-    if let (Some(c0), Some(c1)) = (
-        parse(base, pmu_keys::CYCLES),
-        parse(current, pmu_keys::CYCLES),
-    ) && c0 > 0
-        && c1 > 0
+    if let Some(cycles) = &diff.cycles
+        && cycles.before > 0
+        && cycles.after > 0
     {
-        let c_pct = (c1 as f64 - c0 as f64) * 100.0 / c0 as f64;
-        let c0_s = report::grouped(u128::from(c0));
-        let c1_s = report::grouped(u128::from(c1));
-        if let (Some(i0), Some(i1)) = (
-            parse(base, pmu_keys::INSTRUCTIONS),
-            parse(current, pmu_keys::INSTRUCTIONS),
-        ) {
-            let i_delta = pct_delta(i0, i1);
-            let ipc0 = i0 as f64 / c0 as f64;
-            let ipc1 = i1 as f64 / c1 as f64;
+        let c_pct = fmt_pct_delta(cycles.pct_change);
+        let c0_s = report::grouped(u128::from(cycles.before));
+        let c1_s = report::grouped(u128::from(cycles.after));
+        if let (Some(insns), Some(ipc)) = (&diff.instructions, &diff.ipc) {
             writeln!(
                 out,
-                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%), {} \u{2192} {} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}",
-                report::grouped(u128::from(i0)),
-                report::grouped(u128::from(i1)),
+                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct}), {} \u{2192} {} instructions ({}), IPC {:.2} \u{2192} {:.2}",
+                report::grouped(u128::from(insns.before)),
+                report::grouped(u128::from(insns.after)),
+                fmt_pct_delta(insns.pct_change),
+                ipc.before,
+                ipc.after,
             )?;
         } else {
             writeln!(
                 out,
-                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%)"
+                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct})"
             )?;
         }
     }
 
     let mut detail = Vec::new();
-    if let (Some(bm0), Some(bm1)) = (
-        parse(base, pmu_keys::BRANCH_MISSES),
-        parse(current, pmu_keys::BRANCH_MISSES),
-    ) {
-        let delta = pct_delta(bm0, bm1);
-        let bm0_s = report::grouped(u128::from(bm0));
-        let bm1_s = report::grouped(u128::from(bm1));
-        if let (Some(br0), Some(br1)) = (
-            parse(base, pmu_keys::BRANCHES).filter(|&b| b > 0),
-            parse(current, pmu_keys::BRANCHES).filter(|&b| b > 0),
-        ) {
-            let r0 = bm0 as f64 * 100.0 / br0 as f64;
-            let r1 = bm1 as f64 * 100.0 / br1 as f64;
-            detail.push(format!(
-                "branch-misses: {r0:.2}% \u{2192} {r1:.2}% ({bm0_s} \u{2192} {bm1_s}, {delta})"
-            ));
-        } else {
-            detail.push(format!("branch-misses: {bm0_s} \u{2192} {bm1_s} ({delta})"));
-        }
-    }
-    if let (Some(cm0), Some(cm1)) = (
-        parse(base, pmu_keys::CACHE_MISSES),
-        parse(current, pmu_keys::CACHE_MISSES),
-    ) {
-        let delta = pct_delta(cm0, cm1);
-        let cm0_s = report::grouped(u128::from(cm0));
-        let cm1_s = report::grouped(u128::from(cm1));
-        if let (Some(cr0), Some(cr1)) = (
-            parse(base, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
-            parse(current, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
-        ) {
-            let r0 = cm0 as f64 * 100.0 / cr0 as f64;
-            let r1 = cm1 as f64 * 100.0 / cr1 as f64;
-            detail.push(format!(
-                "cache-misses: {r0:.2}% \u{2192} {r1:.2}% ({cm0_s} \u{2192} {cm1_s}, {delta})"
-            ));
-        } else {
-            detail.push(format!("cache-misses: {cm0_s} \u{2192} {cm1_s} ({delta})"));
+    for (label, delta, r0, r1) in [
+        (
+            "branch-misses",
+            &diff.branch_misses,
+            before.branch_miss_rate_pct,
+            after.branch_miss_rate_pct,
+        ),
+        (
+            "cache-misses",
+            &diff.cache_misses,
+            before.cache_miss_rate_pct,
+            after.cache_miss_rate_pct,
+        ),
+    ] {
+        if let Some(d) = delta {
+            let pct = fmt_pct_delta(d.pct_change);
+            let b_s = report::grouped(u128::from(d.before));
+            let a_s = report::grouped(u128::from(d.after));
+            if let (Some(r0), Some(r1)) = (r0, r1) {
+                detail.push(format!(
+                    "{label}: {r0:.2}% \u{2192} {r1:.2}% ({b_s} \u{2192} {a_s}, {pct})"
+                ));
+            } else {
+                detail.push(format!("{label}: {b_s} \u{2192} {a_s} ({pct})"));
+            }
         }
     }
     if !detail.is_empty() {
         writeln!(out, "Hardware events{scope}: {}", detail.join(", "))?;
     }
 
-    if let (Some(r0), Some(r1), Some(b0), Some(b1), Some(f0), Some(f1), Some(e0), Some(e1)) = (
-        parse_f64(base, pmu_keys::TOPDOWN_RETIRING),
-        parse_f64(current, pmu_keys::TOPDOWN_RETIRING),
-        parse_f64(base, pmu_keys::TOPDOWN_BAD_SPECULATION),
-        parse_f64(current, pmu_keys::TOPDOWN_BAD_SPECULATION),
-        parse_f64(base, pmu_keys::TOPDOWN_FRONTEND_BOUND),
-        parse_f64(current, pmu_keys::TOPDOWN_FRONTEND_BOUND),
-        parse_f64(base, pmu_keys::TOPDOWN_BACKEND_BOUND),
-        parse_f64(current, pmu_keys::TOPDOWN_BACKEND_BOUND),
-    ) {
-        let l2 = match (
-            parse_f64(base, pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
-            parse_f64(current, pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
-            parse_f64(base, pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
-            parse_f64(current, pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
-        ) {
-            (Some(m0), Some(m1), Some(c0), Some(c1)) => {
-                format!(" (Memory {m0:.1}% \u{2192} {m1:.1}%, Core {c0:.1}% \u{2192} {c1:.1}%)")
-            }
+    if let Some(td) = &diff.topdown {
+        let l2 = match (&td.backend_memory_bound, &td.backend_cpu_bound) {
+            (Some(mem), Some(core)) => format!(
+                " (Memory {:.1}% \u{2192} {:.1}%, Core {:.1}% \u{2192} {:.1}%)",
+                mem.before, mem.after, core.before, core.after
+            ),
             _ => String::new(),
         };
         writeln!(
             out,
-            "TopDown L1{scope}: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%{l2}"
+            "TopDown L1{scope}: Retiring {:.1}% \u{2192} {:.1}%, Bad Spec {:.1}% \u{2192} {:.1}%, Frontend {:.1}% \u{2192} {:.1}%, Backend {:.1}% \u{2192} {:.1}%{l2}",
+            td.retiring.before,
+            td.retiring.after,
+            td.bad_speculation.before,
+            td.bad_speculation.after,
+            td.frontend_bound.before,
+            td.frontend_bound.after,
+            td.backend_bound.before,
+            td.backend_bound.after,
         )?;
     }
 
@@ -904,75 +830,65 @@ pub(super) fn off_cpu(
     threads: Option<&ThreadSelection>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    if profile.setting("off-CPU") != Some("on") {
+    let Some(report) = OffCpuReport::collect(profile, threads) else {
         return Ok(());
-    }
-
-    let (sdk, threads): (Vec<_>, Vec<_>) = profile
-        .threads()
-        .into_iter()
-        .filter(|thread| {
-            threads.is_none_or(|selection| selection.matches_pid_tid(thread.pid, thread.tid))
-        })
-        .partition(|thread| thread.name.as_deref() == Some(SDK_THREAD));
-    let off =
-        |thread: &microscope_engine::profiler::ProfileThread| thread.blocked + thread.preempted;
-    let blocked = threads.iter().map(|thread| thread.blocked).sum::<u64>();
-    let preempted = threads.iter().map(|thread| thread.preempted).sum::<u64>();
+    };
     let seconds = |value: u64| format!("{:.3} s", value as f64 / 1e9);
-    let counted = threads.iter().filter(|thread| off(thread) > 0).count() as u64;
-    let longest = threads
-        .iter()
-        .max_by_key(|thread| off(thread))
-        .filter(|thread| off(thread) > 0)
+    let longest = report
+        .threads
+        .first()
         .map(|thread| {
             format!(
                 "; longest: {} {}, {}",
                 thread.name.as_deref().unwrap_or("thread"),
                 thread.tid,
-                seconds(off(thread))
+                seconds(thread.total_ns)
             )
         })
         .unwrap_or_default();
 
-    if blocked + preempted >= 1_000_000 {
+    if report.total_ns >= 1_000_000 {
         writeln!(
             out,
             "{} {} for {}{}: {} blocked, {} preempted{longest}.",
-            plural(counted, "thread"),
-            if counted == 1 {
+            plural(report.threads_count, "thread"),
+            if report.threads_count == 1 {
                 "was off its CPU"
             } else {
                 "were off their CPUs"
             },
-            seconds(blocked + preempted),
-            if counted == 1 { "" } else { " between them" },
-            seconds(blocked),
-            seconds(preempted)
+            seconds(report.total_ns),
+            if report.threads_count == 1 {
+                ""
+            } else {
+                " between them"
+            },
+            seconds(report.blocked_ns),
+            seconds(report.preempted_ns)
         )?;
     }
-    let lost = profile.off_cpu_lost();
-    if lost > 0 {
+    if report.lost_intervals > 0 {
         writeln!(
             out,
             "{} off a CPU ended in records the kernel dropped, and {} not counted.",
-            plural(lost, "interval"),
-            if lost == 1 { "is" } else { "are" }
+            plural(report.lost_intervals, "interval"),
+            if report.lost_intervals == 1 {
+                "is"
+            } else {
+                "are"
+            }
         )?;
     }
-    let waited = sdk.iter().map(off).sum::<u64>();
-    if waited > 0 {
+    if report.sdk_wait_ns > 0 {
         writeln!(
             out,
             "microscope's SDK thread was off its CPU for {} more, waiting to restart traced calls.",
-            seconds(waited)
+            seconds(report.sdk_wait_ns)
         )?;
     }
 
     Ok(())
 }
-
-const SDK_THREAD: &str = "microscope-sdk";
 
 pub(super) fn instrumentation(
     profile: &Profile,
@@ -998,7 +914,7 @@ pub(super) fn instrumentation(
         program_instrumentation(profile, &names, &zones, counts, threads, limit, out)?;
     }
 
-    runtime_labels(&names, &labels, limit, out)
+    runtime_labels(&names, labels, limit, out)
 }
 
 #[expect(
@@ -1085,28 +1001,24 @@ fn program_instrumentation(
 )]
 fn runtime_labels(
     names: &ThreadNames,
-    labels: &[microscope_engine::profiler::ProfileZone],
+    labels: Vec<microscope_engine::profiler::ProfileZone>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let mut rows: std::collections::BTreeMap<(u32, u32, String), (u64, u64)> =
-        std::collections::BTreeMap::new();
-    for label in labels {
-        let text = format!("{}={}", label.name, label.value.as_deref().unwrap_or(""));
-        let row = rows.entry((label.pid, label.tid, text)).or_default();
-        row.0 += u64::try_from(label.end - label.start).unwrap_or(0);
-        row.1 += 1;
-    }
+    let empty_names = std::collections::BTreeMap::new();
+    let rows = RuntimeLabel::collect_from_zones(&empty_names, labels);
     if rows.is_empty() {
         return Ok(());
     }
 
-    let mut rows: Vec<_> = rows.into_iter().collect();
-    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
     let shown = rows.get(..limit).unwrap_or(&rows);
-    let width = shown
+    let formatted: Vec<String> = shown
         .iter()
-        .map(|((_, _, text), _)| text.len())
+        .map(|row| format!("{}={}", row.key, row.value))
+        .collect();
+    let width = formatted
+        .iter()
+        .map(String::len)
         .max()
         .unwrap_or(0)
         .max("label".len());
@@ -1116,12 +1028,13 @@ fn runtime_labels(
         "  {:>12} {:>8}  {:<width$}  thread",
         "total ms", "spans", "label"
     )?;
-    for ((pid, tid, text), (total, spans)) in shown {
+    for (row, text) in shown.iter().zip(&formatted) {
         writeln!(
             out,
-            "  {:>12.3} {spans:>8}  {text:<width$}  {}",
-            *total as f64 / 1e6,
-            names.thread(*pid, *tid),
+            "  {:>12.3} {:>8}  {text:<width$}  {}",
+            row.total_ns as f64 / 1e6,
+            row.spans,
+            names.thread(row.pid, row.tid),
         )?;
     }
     if rows.len() > limit {

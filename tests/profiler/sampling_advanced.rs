@@ -71,8 +71,9 @@ fn a_watched_recording_publishes_as_it_goes_and_stops_when_asked() {
 
 #[test]
 fn a_threads_time_off_its_cpu_is_each_sleep_and_each_preemption() {
-    let mut command = Command::new(Scenario::fixture("profile-offcpu"));
+    let mut command = Command::new(Scenario::fixture("c-profile-o0"));
     command
+        .arg("offcpu")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -175,8 +176,9 @@ fn assert_cpu_accounting(profile: &Profile) {
 #[test]
 fn a_rolling_window_saves_on_a_trigger_and_keeps_only_its_last_span() {
     let (reader, mut writer) = std::io::pipe().expect("pipe");
-    let mut command = Command::new(Scenario::fixture("profile-phases"));
+    let mut command = Command::new(Scenario::fixture("c-profile-o0"));
     command
+        .arg("phases")
         .stdin(reader)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -254,8 +256,9 @@ fn segments_tile_a_recording_and_read_back_as_one() {
             .num_nanoseconds()
     };
     let (reader, mut writer) = std::io::pipe().expect("pipe");
-    let mut command = Command::new(Scenario::fixture("profile-phases"));
+    let mut command = Command::new(Scenario::fixture("c-profile-o0"));
     command
+        .arg("phases")
         .stdin(reader)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -386,8 +389,9 @@ fn segments_take_a_save_asked_for_at_once_and_record_on() {
 
 fn save_asked_for_at_once(cuts: Cuts, window: &str, segments: &str) {
     let (reader, mut writer) = std::io::pipe().expect("pipe");
-    let mut command = Command::new(Scenario::fixture("profile-phases"));
+    let mut command = Command::new(Scenario::fixture("c-profile-o0"));
     command
+        .arg("phases")
         .stdin(reader)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -719,8 +723,10 @@ fn an_attach_reads_a_contained_programs_library_through_its_root() {
 
 #[test]
 fn an_attach_follows_child_processes_that_began_before_it() {
-    let mut process =
-        support::ExternalProcess::spawn(&Scenario::fixture("profile-attach-children-gcc-o0"));
+    let mut process = support::ExternalProcess::spawn_args(
+        &Scenario::fixture("c-profile-o0"),
+        &["attach-children"],
+    );
     let parent = u32::try_from(process.process_id().get()).expect("a pid");
 
     let attachment = attach_and_release(&mut process, &calls_of("leaf"), false).expect("attach");

@@ -60,9 +60,14 @@ with open(output, 'w') as file:
         "\n"
         "/// The code points every interpreter in the matrix escapes in a `str`'s\n"
         "/// `repr`, as ranges from a first to past a last, in order.\n"
+        "#[rustfmt::skip]\n"
         f"pub(super) const ESCAPED: [(u32, u32); {len(ranges)}] = [\n")
-    for first, past in ranges:
-        file.write(f"    (0x{first:06x}, 0x{past:06x}),\n")
+    per_line = 10
+    for i in range(0, len(ranges), per_line):
+        chunk = ", ".join(
+            f"(0x{first:06x}, 0x{past:06x})" for first, past in ranges[i:i + per_line]
+        )
+        file.write(f"    {chunk},\n")
     file.write("];\n")
 print(f"wrote {output} ({len(tables)} interpreters, {len(ranges)} ranges)")
 PY

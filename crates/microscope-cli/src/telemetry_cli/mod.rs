@@ -328,120 +328,7 @@ pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
     })
 }
 
-/// Parses compound durations like `15m`, `1h`, `1d12h`, `2w3d4h5m6s`, `500ms`.
-pub fn parse_compound_duration_ns(input: &str) -> Result<i64> {
-    let s = input.trim();
-    if s.is_empty() {
-        bail!("empty duration");
-    }
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    let mut total_ns: i64 = 0;
-    while i < bytes.len() {
-        let start_num = i;
-        while i < bytes.len() && bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-        }
-        if i == start_num {
-            bail!("invalid duration '{input}': expected digits before unit");
-        }
-        let num_str = s
-            .get(start_num..i)
-            .ok_or_else(|| anyhow::anyhow!("invalid duration '{input}'"))?;
-        let val: i64 = num_str
-            .parse()
-            .with_context(|| format!("invalid number in duration '{input}'"))?;
-        let start_unit = i;
-        while i < bytes.len() && bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
-        }
-        let unit = s
-            .get(start_unit..i)
-            .ok_or_else(|| anyhow::anyhow!("invalid unit in duration '{input}'"))?;
-        let mult: i64 = match unit {
-            "ns" => 1,
-            "us" | "µs" => 1_000,
-            "ms" => 1_000_000,
-            "s" => 1_000_000_000,
-            "m" => 60 * 1_000_000_000,
-            "h" => 3600 * 1_000_000_000,
-            "d" => 86_400 * 1_000_000_000,
-            "w" => 7 * 86_400 * 1_000_000_000,
-            "" => bail!("missing unit in duration '{input}' (use s, m, h, d, w)"),
-            other => bail!("unknown duration unit '{other}' in '{input}' (use ms, s, m, h, d, w)"),
-        };
-        let part = val
-            .checked_mul(mult)
-            .ok_or_else(|| anyhow::anyhow!("duration overflow in '{input}'"))?;
-        total_ns = total_ns
-            .checked_add(part)
-            .ok_or_else(|| anyhow::anyhow!("duration overflow in '{input}'"))?;
-    }
-    if total_ns <= 0 {
-        bail!("duration must be positive, got '{input}'");
-    }
-    Ok(total_ns)
-}
-
-/// Parses byte sizes like `2GB`, `512MB`, `100MiB`, `1024`.
-pub fn parse_byte_size(input: &str) -> Result<u64> {
-    let s = input.trim();
-    if s.is_empty() {
-        bail!("empty byte size");
-    }
-    let idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    let num_part = s
-        .get(..idx)
-        .ok_or_else(|| anyhow::anyhow!("invalid byte size '{input}'"))?;
-    let unit_part = s.get(idx..).unwrap_or("").trim().to_ascii_uppercase();
-    let val: u64 = num_part
-        .parse()
-        .with_context(|| format!("invalid byte size '{input}'"))?;
-    let mult: u64 = match unit_part.as_str() {
-        "" | "B" => 1,
-        "K" | "KB" => 1_000,
-        "KI" | "KIB" => 1_024,
-        "M" | "MB" => 1_000_000,
-        "MI" | "MIB" => 1_024 * 1_024,
-        "G" | "GB" => 1_000_000_000,
-        "GI" | "GIB" => 1_024 * 1_024 * 1_024,
-        "T" | "TB" => 1_000_000_000_000,
-        "TI" | "TIB" => 1_024 * 1_024 * 1_024 * 1_024,
-        other => bail!("unknown size unit '{other}' in '{input}'"),
-    };
-    val.checked_mul(mult)
-        .ok_or_else(|| anyhow::anyhow!("byte size overflow in '{input}'"))
-}
-
-/// Converts civil date (UTC) to days since 1970-01-01 (Howard Hinnant's algorithm).
-const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400).cast_unsigned();
-    let m = month as u64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + (day as u64) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe.cast_signed() - 719_468
-}
-
-/// Converts days since 1970-01-01 back to `(year, month, day)`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "calendar month (1..=12) and day (1..=31) fit in u32"
-)]
-const fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m as u32, d as u32)
-}
+pub use crate::present::units::{parse_byte_size, parse_compound_duration_ns};
 
 /// Formats Unix nanoseconds as RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS.mmmZ`).
 #[must_use]
@@ -450,7 +337,7 @@ pub fn format_rfc3339_ns(ns: i64) -> String {
     let sub_ns = ns.rem_euclid(1_000_000_000);
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = microscope_primitives::time::civil_from_days(days);
     let hour = sod / 3600;
     let min = (sod % 3600) / 60;
     let sec = sod % 60;
@@ -468,91 +355,8 @@ pub fn parse_rfc3339_ns(input: &str) -> Result<i64> {
     if let Ok(raw) = s.parse::<i64>() {
         return Ok(raw);
     }
-    // Format: YYYY-MM-DD[T| ]HH:MM:SS[.frac](Z|+HH:MM|-HH:MM)
-    let min_len = 20;
-    if s.len() < min_len {
-        bail!("invalid RFC 3339 timestamp '{input}'");
-    }
-    let year: i64 = s
-        .get(0..4)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid year in '{input}'"))?;
-    let month: u32 = s
-        .get(5..7)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid month in '{input}'"))?;
-    let day: u32 = s
-        .get(8..10)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid day in '{input}'"))?;
-    let hour: i64 = s
-        .get(11..13)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid hour in '{input}'"))?;
-    let min: i64 = s
-        .get(14..16)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid minute in '{input}'"))?;
-    let sec: i64 = s
-        .get(17..19)
-        .and_then(|p| p.parse().ok())
-        .ok_or_else(|| anyhow::anyhow!("invalid second in '{input}'"))?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&min)
-        || !(0..=60).contains(&sec)
-    {
-        bail!("out-of-range date/time component in '{input}'");
-    }
-
-    let mut rest = s.get(19..).unwrap_or("");
-    let mut sub_ns: i64 = 0;
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits_end = after_dot
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(after_dot.len());
-        let frac = after_dot.get(..digits_end).unwrap_or("");
-        if !frac.is_empty() {
-            let mut padded = String::with_capacity(9);
-            for ch in frac.chars().take(9) {
-                padded.push(ch);
-            }
-            while padded.len() < 9 {
-                padded.push('0');
-            }
-            sub_ns = padded.parse().unwrap_or(0);
-        }
-        rest = after_dot.get(digits_end..).unwrap_or("");
-    }
-
-    let tz_offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
-        0
-    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() == 6 {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let th: i64 = rest
-            .get(1..3)
-            .and_then(|p| p.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("invalid tz hour in '{input}'"))?;
-        let tm: i64 = rest
-            .get(4..6)
-            .and_then(|p| p.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("invalid tz minute in '{input}'"))?;
-        sign * (th * 3600 + tm * 60)
-    } else {
-        bail!("invalid timezone suffix '{rest}' in '{input}' (expected Z or +/-HH:MM)");
-    };
-
-    let days = days_from_civil(year, month, day);
-    let total_secs = days
-        .checked_mul(86_400)
-        .and_then(|d| d.checked_add(hour * 3600 + min * 60 + sec))
-        .and_then(|d| d.checked_sub(tz_offset_secs))
-        .ok_or_else(|| anyhow::anyhow!("timestamp overflow in '{input}'"))?;
-    total_secs
-        .checked_mul(1_000_000_000)
-        .and_then(|n| n.checked_add(sub_ns))
-        .ok_or_else(|| anyhow::anyhow!("timestamp overflow in '{input}'"))
+    microscope_primitives::time::parse_rfc3339_ns_opts(s, false, true)
+        .ok_or_else(|| anyhow::anyhow!("invalid RFC 3339 timestamp '{input}'"))
 }
 
 /// Resolves `--since` / `--from` / `--to` into `(from_ns, to_ns)`.
@@ -943,8 +747,6 @@ struct HttpChunkedReader<R: BufRead> {
     chunked: bool,
     chunk_remaining: usize,
     eof: bool,
-    buf: Vec<u8>,
-    pos: usize,
 }
 
 impl<R: BufRead> HttpChunkedReader<R> {
@@ -954,8 +756,6 @@ impl<R: BufRead> HttpChunkedReader<R> {
             chunked,
             chunk_remaining: 0,
             eof: false,
-            buf: Vec::new(),
-            pos: 0,
         }
     }
 }
@@ -968,20 +768,9 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
         if self.eof {
             return Ok(0);
         }
-        if self.pos < self.buf.len() {
-            let avail = self.buf.len() - self.pos;
-            let n = avail.min(out.len());
-            if let (Some(dst), Some(src)) = (out.get_mut(..n), self.buf.get(self.pos..self.pos + n))
-            {
-                dst.copy_from_slice(src);
-                self.pos += n;
-                return Ok(n);
-            }
-        }
         if self.chunk_remaining == 0 {
             let mut size_line = String::new();
-            let read = self.inner.read_line(&mut size_line)?;
-            if read == 0 {
+            if self.inner.read_line(&mut size_line)? == 0 {
                 self.eof = true;
                 return Ok(0);
             }
@@ -1005,7 +794,6 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
         let n = self.inner.read(dst)?;
         self.chunk_remaining = self.chunk_remaining.saturating_sub(n);
         if self.chunk_remaining == 0 {
-            // Consume trailing CRLF after chunk payload.
             let mut crlf = [0u8; 2];
             let _ = self.inner.read_exact(&mut crlf);
         }
@@ -1016,9 +804,14 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
 fn uds_send_request(
     sock_path: &Path,
     path: &str,
-    body: &[u8],
+    req: &SqlApiRequest,
     read_timeout: Option<Duration>,
-) -> Result<(u16, bool, BufReader<UnixStream>)> {
+    err_label: &str,
+) -> Result<(
+    BufReader<HttpChunkedReader<BufReader<UnixStream>>>,
+    UnixStream,
+)> {
+    let body = serde_json::to_vec(req)?;
     let mut stream = connect_socket(sock_path)
         .with_context(|| format!("failed to connect to {}", sock_path.display()))?;
     stream.set_read_timeout(read_timeout)?;
@@ -1028,7 +821,7 @@ fn uds_send_request(
         body.len()
     );
     stream.write_all(header.as_bytes())?;
-    stream.write_all(body)?;
+    stream.write_all(&body)?;
     stream.flush()?;
 
     let mut reader = BufReader::new(stream);
@@ -1054,7 +847,15 @@ fn uds_send_request(
             chunked = true;
         }
     }
-    Ok((status, chunked, reader))
+    let cancel = reader.get_ref().try_clone()?;
+    let mut body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
+    if status >= 400 {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut body_reader, &mut text);
+        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
+        bail!("{err_label} (HTTP {status}): {msg}");
+    }
+    Ok((body_reader, cancel))
 }
 
 fn uds_post_json<T: for<'de> Deserialize<'de>>(
@@ -1062,34 +863,16 @@ fn uds_post_json<T: for<'de> Deserialize<'de>>(
     path: &str,
     req: &SqlApiRequest,
 ) -> Result<T> {
-    let body = serde_json::to_vec(req)?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, path, &body, Some(CONTROL_TIMEOUT))?;
-    let mut body_reader = HttpChunkedReader::new(reader, chunked);
+    let (mut body_reader, _) =
+        uds_send_request(sock_path, path, req, Some(CONTROL_TIMEOUT), "query error")?;
     let mut resp_bytes = Vec::new();
     std::io::Read::read_to_end(&mut body_reader, &mut resp_bytes)?;
-    if status >= 400 {
-        let msg = serde_json::from_slice::<WireError>(&resp_bytes).map_or_else(
-            |_| String::from_utf8_lossy(&resp_bytes).into_owned(),
-            |e| e.error,
-        );
-        bail!("query error (HTTP {status}): {msg}");
-    }
     serde_json::from_slice(&resp_bytes).context("invalid JSON response from local query socket")
 }
 
 fn uds_post_ndjson(sock_path: &Path, path: &str, req: &SqlApiRequest) -> Result<ExecutedQuery> {
-    let body = serde_json::to_vec(req)?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, path, &body, Some(CONTROL_TIMEOUT))?;
-    let body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
-    if status >= 400 {
-        let mut text = String::new();
-        let mut r = body_reader;
-        let _ = std::io::Read::read_to_string(&mut r, &mut text);
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("query error (HTTP {status}): {msg}");
-    }
+    let (body_reader, _) =
+        uds_send_request(sock_path, path, req, Some(CONTROL_TIMEOUT), "query error")?;
     collect_ndjson(body_reader)
 }
 
@@ -1099,26 +882,21 @@ pub(crate) fn local_follow(
     sql: &str,
     from_ns: i64,
 ) -> Result<(impl BufRead + use<>, UnixStream)> {
-    let body = serde_json::to_vec(&SqlApiRequest {
+    let req = SqlApiRequest {
         sql: sql.to_owned(),
         org: None,
         project_id: None,
         from_ns: Some(from_ns),
         to_ns: None,
         explain: false,
-    })?;
-    let (status, chunked, reader) =
-        uds_send_request(sock_path, "/api/query/sql/follow", &body, None)?;
-    let cancel = reader.get_ref().try_clone()?;
-    let body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
-    if status >= 400 {
-        let mut text = String::new();
-        let mut r = body_reader;
-        let _ = std::io::Read::read_to_string(&mut r, &mut text);
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("query follow error (HTTP {status}): {msg}");
-    }
-    Ok((body_reader, cancel))
+    };
+    uds_send_request(
+        sock_path,
+        "/api/query/sql/follow",
+        &req,
+        None,
+        "query follow error",
+    )
 }
 
 /// What a server's refusal means, with the request it refused and what to

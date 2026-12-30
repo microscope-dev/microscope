@@ -1,12 +1,14 @@
 //! Line, bars, histogram and heatmap panels.
 
 use microscope_visualizer::{
-    Anchor, Circle, Color, Context, Drawing, Input, Line, Marks, Rect, Result, Stroke, Text,
+    Anchor, Circle, Color, Context, Drawing, Input, Line, Rect, Result, Stroke,
     text::{amount_at_resolution, len, num, round},
     ticks::ten,
-    time::{edges, iso, nanos},
-    value::{Column, Value},
+    time::{iso, nanos},
+    value::Value,
 };
+
+use crate::chart::{Panel, col_num, or_one, unit};
 
 struct Row {
     x: f64,
@@ -22,13 +24,11 @@ fn extract_rows<'a>(raw: &Value<'a>, value_field: &str) -> (Vec<Row>, Option<Val
                 table.column("bucket"),
                 table.column(value_field),
             );
-            let num_at =
-                |col: Option<&Column<'a>>, i: usize| col.and_then(|c| c.data.cell(i).number());
             let rows = (0..table.row_count)
                 .map(|i| Row {
-                    x: num_at(c_x, i).unwrap_or(0.0),
-                    bucket: num_at(c_bucket, i).unwrap_or(0.0),
-                    value: num_at(c_val, i),
+                    x: col_num(c_x, i).unwrap_or(0.0),
+                    bucket: col_num(c_bucket, i).unwrap_or(0.0),
+                    value: col_num(c_val, i),
                 })
                 .collect();
             let first_time = if table.row_count > 0 {
@@ -58,11 +58,8 @@ fn extract_rows<'a>(raw: &Value<'a>, value_field: &str) -> (Vec<Row>, Option<Val
 
 pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let raw = input.raw();
-    let size = (
-        ctx.width,
-        raw.num("height").ok_or("no height")?.round() as u32,
-    );
-    let (width, height) = (f64::from(size.0), f64::from(size.1));
+    let base = Panel::new(ctx, &raw)?;
+    let (width, height) = (base.width, base.height);
     let theme = &ctx.theme;
     let projection = raw.str("projection").unwrap_or("");
     let (heat, histogram, line_chart) = (
@@ -70,17 +67,11 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         projection == "histogram",
         projection == "line",
     );
-    let units = |name: &str| {
-        raw.get("units")
-            .and_then(|units| units.str(name))
-            .unwrap_or("")
-    };
+    let units = |name: &str| unit(&raw, name);
     let (rows, first_time) = extract_rows(&raw, if heat || histogram { "count" } else { "value" });
     let axes = height >= 120.0 && width >= 180.0;
-    let mut p = Panel {
-        width,
-        height,
-        marks: Marks::new(),
+    let mut p = SeriesPanel {
+        panel: base,
         ink: theme.ink2,
         last_band: None,
     };
@@ -110,12 +101,10 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let scale = if nanos(units("time")) { 1.0 } else { 1e6 };
     let mut origin = 0;
     if let (false, Some(first_time)) = (histogram, first_time.as_ref()) {
-        let (from, to) = edges(first_time, rows[0].x, duration, units("time"));
-        origin = from;
-        if to > from {
-            p.marks
-                .add(Rect::new(0.0..width, 0.0..height).shows_time(from..to));
-        }
+        origin = p
+            .panel
+            .shows_time(first_time, rows[0].x, duration, units("time"))
+            .0;
     }
     if min == f64::INFINITY {
         let caption = if rows.is_empty() {
@@ -124,12 +113,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             "No values"
         };
         p.text(width / 2.0, height / 2.0, caption, Anchor::Center);
-        return Ok(Drawing {
-            width: size.0,
-            height: size.1,
-            caption: Some(caption.to_owned()),
-            marks: p.marks,
-        });
+        return Ok(p.panel.finish(caption));
     }
 
     let mut bins: Vec<f64> = if heat || histogram {
@@ -316,8 +300,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             let row = &rows[i];
             let (left, start, end) = (x(row), bin_y(row.bucket + bin_size), bin_y(row.bucket));
             let h = end - start;
-            let idx = (round(top_step * (value / if max == 0.0 { 1.0 } else { max }).sqrt())
-                as usize)
+            let idx = (round(top_step * (value / or_one(max)).sqrt()) as usize)
                 .min(ramp.len().saturating_sub(1));
             let shade = ramp.get(idx).copied().unwrap_or(theme.accent);
             p.rect(
@@ -345,7 +328,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 next.value.is_none() || (next.x - row.x > 1.5 * stride && x(next) - left > 3.0)
             });
             if w >= 16.0 || (points.len() == 1 && last) || i == rows.len() - 1 {
-                p.marks.add(
+                p.panel.marks.add(
                     Circle::new([center, at], if axes { 3.0 } else { 2.0 })
                         .fill(theme.accent)
                         .shows_path(Some(format!("rows[{i}]"))),
@@ -366,7 +349,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     } else {
         let base = y(0.0);
         let gutter = f64::min(6.0, w * if histogram { 0.08 } else { 0.18 });
-        let paint = |p: &mut Panel, left: f64, size: f64, value: f64| {
+        let paint = |p: &mut SeriesPanel, left: f64, size: f64, value: f64| {
             if value == 0.0 {
                 return;
             }
@@ -386,7 +369,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         };
         // Keep both extrema in a dense column without painting thousands of translucent slivers.
         let mut column: Option<(f64, f64, f64)> = None;
-        let flush = |p: &mut Panel, column: Option<(f64, f64, f64)>| {
+        let flush = |p: &mut SeriesPanel, column: Option<(f64, f64, f64)>| {
             if let Some((at, positive, negative)) = column {
                 paint(p, at, 1.0, positive);
                 paint(p, at, 1.0, negative);
@@ -425,43 +408,31 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         p.rect(left, mid - 6.0, size, 12.0, theme.surface, 0.88);
         p.text(left + 3.0, mid, &label, Anchor::Left);
     }
-    Ok(Drawing {
-        width: size.0,
-        height: size.1,
-        caption: Some(caption),
-        marks: p.marks,
-    })
+    Ok(p.panel.finish(caption))
 }
 
-struct Panel {
-    width: f64,
-    height: f64,
-    marks: Marks,
+struct SeriesPanel {
+    panel: Panel,
     ink: Color,
     last_band: Option<(f64, f64, f64)>,
 }
 
-impl Panel {
+impl SeriesPanel {
     fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, fill: Color, opacity: f64) {
         if w >= 0.0 && h >= 0.0 {
-            self.marks
+            self.panel
+                .marks
                 .add(Rect::new(x..x + w, y..y + h).fill(fill).opacity(opacity));
         }
     }
 
     fn text(&mut self, x: f64, y: f64, text: &str, anchor: Anchor) {
-        self.marks.add(
-            Text::new([x, y], text)
-                .anchor(anchor)
-                .size(10.0)
-                .mono()
-                .fill(self.ink),
-        );
+        self.panel.mono([x, y], text, 10.0, anchor, self.ink);
     }
 
     /// An x-axis label, unless it would touch the one before.
     fn tick(&mut self, at: f64, label: &str, bottom: f64, next: &mut f64) {
-        let width = self.width;
+        let width = self.panel.width;
         let half = 3.2 * len(label) as f64 + 2.0;
         let center = at.min(width - half).max(half);
         if half * 2.0 > width || center - half < *next {
@@ -475,14 +446,14 @@ impl Panel {
             self.ink,
             0.55,
         );
-        self.text(center, self.height - 10.0, label, Anchor::Center);
+        self.text(center, self.panel.height - 10.0, label, Anchor::Center);
         *next = center + half + 10.0;
     }
 
     fn stroke(&mut self, points: &mut Vec<[f64; 2]>, color: Color, axes: bool) {
         let points = std::mem::take(points);
         if points.len() >= 2 {
-            self.marks.add(
+            self.panel.marks.add(
                 Line::through(points).stroke(Stroke::new(color).width(if axes {
                     2.0
                 } else {
@@ -509,7 +480,7 @@ impl Panel {
             let start = left.max(*last_right);
             if start < right {
                 *last_right = right;
-                self.marks.add(
+                self.panel.marks.add(
                     Rect::new(start..right, band_top..band_end)
                         .shows_path(Some(format!("rows[{row}]"))),
                 );

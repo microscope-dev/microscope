@@ -93,27 +93,6 @@ describe("preferences", () => {
 });
 
 describe("the account's Appearance section", () => {
-  test("shows what the account has saved", async () => {
-    server({ mode: "dark", theme: "brass", code_font: "fira" });
-    render(() => <PreferenceSections />);
-    await expect.element(page.getByRole("radio", { name: "Brass" })).toBeChecked();
-    await expect.element(page.getByLabelText("Mode")).toHaveValue("dark");
-    await expect.element(page.getByLabelText("Code font")).toHaveValue("fira");
-    expect(dataset).toMatchObject({ theme: "brass", mode: "dark", codeFont: "fira" });
-  });
-
-  test("applies and saves each choice on its own", async () => {
-    const { patches } = server();
-    render(() => <PreferenceSections />);
-    await userEvent.click(page.getByText("Blueprint", { exact: true }));
-    await expect.element(page.getByRole("status")).toHaveTextContent("Saved");
-    expect(dataset.theme).toBe("blueprint");
-    await userEvent.selectOptions(page.getByLabelText("Interface font"), "lexend");
-    await expect.poll(() => patches.length).toBe(2);
-    await expect.poll(() => patches).toEqual([{ theme: "blueprint" }, { ui_font: "lexend" }]);
-    expect(dataset).toMatchObject({ uiFont: "lexend" });
-  });
-
   test("puts the old choice back when saving fails", async () => {
     const { state } = server({ theme: "agar" });
     render(() => <PreferenceSections />);

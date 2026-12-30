@@ -5,8 +5,8 @@ use super::{
     IntoParallelRefMutIterator, LineNumber, LineProgram, LineTables, Object, ObjectSection,
     ParallelIterator, PathBuf, PointerWidth, RawFunction, RawFunctionKind, RawFunctions, Reader,
     Row, SourceLanguage, SourceLocation, StatementsByAddress, TargetDescription, TypeSignatures,
-    UnitCatalog, UnitFiles, UnitFunctions, Units, any_pc_in_range_slice, die_code_ranges,
-    is_type_unit, unit_dwarf, variables,
+    UnitCatalog, UnitFiles, UnitFunctions, Units, any_pc_in_range, die_code_ranges, is_type_unit,
+    unit_dwarf, variables,
 };
 use crate::debug_info::dispatch;
 
@@ -502,18 +502,6 @@ pub(super) fn load_lines<'data>(
     load_lines_remapped(dwarf, unit, program, code, None, None, files, tables)
 }
 
-pub(super) fn load_lines_filtered<'data>(
-    dwarf: &DwarfSet<'data>,
-    unit: &gimli::Unit<Reader<'data>>,
-    program: Option<&LineProgram<'data>>,
-    code: &CodeRanges,
-    pcs: Option<&[ImageAddress]>,
-    files: &mut Files,
-    tables: &mut LineTables,
-) -> std::result::Result<(), DwarfError> {
-    load_lines_remapped(dwarf, unit, program, code, pcs, None, files, tables)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "DWARF line program decoding passes distinct immutable context and mutable output tables"
@@ -570,7 +558,7 @@ pub(super) fn load_lines_remapped<'data>(
                     seq_start = seq_start.min(addr);
                     seq_end = seq_end.max(addr);
                 }
-                any_pc_in_range_slice(pcs, seq_start, seq_end)
+                any_pc_in_range(pcs, seq_start, seq_end)
             });
             if matches_pcs {
                 add_sequence(
@@ -627,7 +615,7 @@ fn load_lines_with_remap<'data>(
                 seq_start = seq_start.min(addr);
                 seq_end = seq_end.max(addr);
             }
-            any_pc_in_range_slice(pcs, seq_start, seq_end)
+            any_pc_in_range(pcs, seq_start, seq_end)
         });
         if matches_pcs {
             add_sequence_mapped(dwarf, unit, header, chunk, files, tables, file_ids)?;

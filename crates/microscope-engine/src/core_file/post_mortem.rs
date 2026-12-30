@@ -26,12 +26,11 @@ use crate::inspect::presentation::Views;
 use crate::inspect::runtimes::RuntimeCache;
 use crate::inspect::{
     NEVER_INTERRUPTED, ProcessView, PublicStop, TargetView, ThreadSet, allocate_stop_id,
-    selected_frame,
 };
 use crate::protocol::{
     ConfigRequest, CoreDumpInfo, CoreDumpOptions, CoreModule, CoreModuleState, DebuggerEvent,
-    ExceptionInfo, InferiorState, ModuleIdentity, ProcessId, Request, StateSnapshot, StopReason,
-    ThreadSnapshot, ThreadState as ObservableThreadState,
+    ExceptionInfo, ExceptionStops, InferiorState, ModuleIdentity, ProcessId, Request,
+    SessionConfigSink, StateSnapshot, StopId, StopReason, ThreadSnapshot,
 };
 use crate::target::signals::{self, Signal, SignalPolicies};
 use crate::target::tls::{self, CLibrary, ProcessServices, TlsModule};
@@ -351,22 +350,19 @@ pub(super) fn choose_unproven<T>(
     }
 }
 
-enum Examined {
+pub(super) enum Examined {
     Proven(ImageFile),
     Rejected(Rejected<PlacedFile>),
 }
 
-fn examine(
-    core: &CoreDump,
-    image: &ImageMappings,
-    file: ModuleFile,
+pub(super) fn classify_verification(
+    path: PathBuf,
+    data: Arc<[u8]>,
+    inode: u64,
+    verification: ImageVerification,
     entry: Option<u64>,
-) -> Result<Examined> {
-    let ModuleFile {
-        path, data, inode, ..
-    } = file;
-    let data: Arc<[u8]> = data.into();
-    let (image, load_bias, mut evidence, read_only) = match verify_image(core, image, &data)? {
+) -> Examined {
+    let (image, load_bias, mut evidence, read_only) = match verification {
         ImageVerification::Placed {
             image,
             load_bias,
@@ -374,10 +370,10 @@ fn examine(
             read_only,
         } => (image, load_bias, evidence, read_only),
         ImageVerification::Unplaced(detail) => {
-            return Ok(Examined::Rejected(Rejected {
+            return Examined::Rejected(Rejected {
                 path,
                 rejection: Rejection::Unplaced(detail),
-            }));
+            });
         }
     };
 
@@ -405,20 +401,65 @@ fn examine(
         read_only,
     };
 
-    let rejected = |rejection| Ok(Examined::Rejected(Rejected { path, rejection }));
+    let rejected = |rejection| Examined::Rejected(Rejected { path, rejection });
 
     match evidence {
-        ImageEvidence::BuildId => Ok(Examined::Proven(
-            placed.with_identity(ModuleIdentity::BuildId),
-        )),
-        ImageEvidence::SavedContent { compared } => Ok(Examined::Proven(placed.with_identity(
-            ModuleIdentity::SavedContent {
+        ImageEvidence::BuildId => Examined::Proven(placed.with_identity(ModuleIdentity::BuildId)),
+        ImageEvidence::SavedContent { compared } => {
+            Examined::Proven(placed.with_identity(ModuleIdentity::SavedContent {
                 compared_bytes: compared,
-            },
-        ))),
+            }))
+        }
         ImageEvidence::Mismatch(detail) => rejected(Rejection::Mismatch(placed, detail)),
         ImageEvidence::Unverifiable => rejected(Rejection::Unverifiable(placed)),
     }
+}
+
+pub(super) fn resolve_candidates(
+    candidates: impl Iterator<Item = Result<ModuleFile>>,
+    allow: bool,
+    mut filter: impl FnMut(&ModuleFile) -> bool,
+    mut examine_one: impl FnMut(ModuleFile) -> Result<Examined>,
+) -> Result<Option<ImageFile>> {
+    let mut examined = BTreeSet::new();
+    let mut rejected = Vec::new();
+
+    for candidate in candidates {
+        let candidate = candidate?;
+
+        if !filter(&candidate) || !examined.insert(candidate.path.clone()) {
+            continue;
+        }
+
+        let searched = candidate.searched;
+        match examine_one(candidate)? {
+            Examined::Proven(file) => return Ok(Some(file)),
+            Examined::Rejected(candidate) if allow || !searched => rejected.push(candidate),
+            Examined::Rejected(_) => {}
+        }
+    }
+
+    Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
+}
+
+fn examine(
+    core: &CoreDump,
+    image: &ImageMappings,
+    file: ModuleFile,
+    entry: Option<u64>,
+) -> Result<Examined> {
+    let ModuleFile {
+        path, data, inode, ..
+    } = file;
+    let data: Arc<[u8]> = data.into();
+    let verification = verify_image(core, image, &data)?;
+    Ok(classify_verification(
+        path,
+        data,
+        inode,
+        verification,
+        entry,
+    ))
 }
 
 fn resolve_image(
@@ -429,25 +470,12 @@ fn resolve_image(
     entry: Option<u64>,
     allow: bool,
 ) -> Result<Option<ImageFile>> {
-    let mut examined = BTreeSet::new();
-    let mut rejected = Vec::new();
-
-    for candidate in candidates {
-        let candidate = candidate?;
-
-        if (elf_only && !is_elf(&candidate.data)) || !examined.insert(candidate.path.clone()) {
-            continue;
-        }
-
-        let searched = candidate.searched;
-        match examine(core, image, candidate, entry)? {
-            Examined::Proven(file) => return Ok(Some(file)),
-            Examined::Rejected(candidate) if allow || !searched => rejected.push(candidate),
-            Examined::Rejected(_) => {}
-        }
-    }
-
-    Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
+    resolve_candidates(
+        candidates,
+        allow,
+        |candidate| !elf_only || is_elf(&candidate.data),
+        |candidate| examine(core, image, candidate, entry),
+    )
 }
 
 pub(super) fn candidates<'a>(
@@ -1194,113 +1222,36 @@ impl PostMortemDriver {
         let threads = self
             .threads
             .iter()
-            .map(|(&pid, thread)| ThreadSnapshot {
-                id: pid,
-                name: self.target.thread(pid).ok().and_then(|t| t.name.clone()),
-                activity: crate::inspect::runtimes::thread_activity(&view, &process, pid),
-                labels: crate::inspect::runtimes::thread_labels(&view, &process, pid),
-                state: ObservableThreadState::Stopped {
-                    reason: thread.reason.clone(),
-                },
+            .map(|(&pid, thread)| {
+                ThreadSnapshot::stopped(
+                    &view,
+                    Some(&process),
+                    pid,
+                    self.target.thread(pid).ok().and_then(|t| t.name.clone()),
+                    thread.reason.clone(),
+                )
             })
             .collect::<Vec<_>>()
             .into();
 
-        StateSnapshot {
-            revision: self.revision,
-            inferior: InferiorState::Stopped {
+        StateSnapshot::from_stop(
+            self.revision,
+            InferiorState::Stopped {
                 process_id: self.tgid,
                 stop_id: self.stop.id,
                 thread_id: self.stop.triggering_thread,
                 reason: self.stop.reason.clone(),
             },
-            stop_id: Some(self.stop.id),
-            selected: Some(self.stop.selected),
-            selected_frame: Some(selected_frame(&self.stop)),
+            Some(&self.stop),
             threads,
-            presentation: self
-                .stop
-                .selected_thread
-                .and_then(|pid| self.stop.presentations.get(&pid))
-                .cloned(),
-            breakpoints: Arc::from([]),
-            watchpoints: Arc::from([]),
-            catchpoints: Arc::from([]),
-        }
+            Arc::from([]),
+            Arc::from([]),
+            Arc::from([]),
+        )
     }
 
     fn handle_config(&mut self, config: ConfigRequest) {
-        match config {
-            ConfigRequest::SetViews { views, reply } => {
-                self.views.replace(views);
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::EnableViews { enabled, reply } => {
-                self.views.enabled = enabled;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SetStepRuntime { runtime, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.step_runtime, runtime)));
-            }
-            ConfigRequest::SetStepSkips { skips, reply } => {
-                self.step_skips = skips;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SelectContext {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let result = crate::inspect::frames::resolve_select_context(
-                    &self.target_view(),
-                    stop_id,
-                    context,
-                );
-                let result = result.map(|(thread, presentation)| {
-                    if let (Some(pid), Some(presentation)) = (thread, presentation) {
-                        self.stop.presentations.insert(pid, presentation);
-                    }
-                    self.stop.selected = context;
-                    self.stop.selected_thread = thread;
-                    self.bump_revision();
-                });
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SelectFrame {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = crate::inspect::frames::resolve_select_frame(
-                    &self.target_view(),
-                    stop_id,
-                    context,
-                    frame,
-                );
-                let result = result.inspect(|_| {
-                    self.stop.selected_frames.insert(context, frame);
-                    self.bump_revision();
-                });
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SetSignalPolicy {
-                signal,
-                policy,
-                reply,
-            } => {
-                let _ = reply.send(match Signal::from_code_for(self.signals.os(), signal) {
-                    Some(signal) => Ok(self.signals.set(signal, policy)),
-                    None => Err(Error::UnknownSignal(signal)),
-                });
-            }
-            ConfigRequest::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
-            }
-            ConfigRequest::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-            }
-        }
+        config.apply(self);
     }
 
     fn handle_request(&mut self, request: Request) -> bool {
@@ -1332,6 +1283,65 @@ impl PostMortemDriver {
                 return;
             }
         }
+    }
+}
+
+impl SessionConfigSink for PostMortemDriver {
+    fn target_os(&self) -> crate::TargetOs {
+        self.signals.os()
+    }
+
+    fn views_mut(&mut self) -> &mut Views {
+        &mut self.views
+    }
+
+    fn step_runtime_mut(&mut self) -> &mut crate::StepRuntime {
+        &mut self.step_runtime
+    }
+
+    fn step_skips_mut(&mut self) -> &mut crate::StepSkips {
+        &mut self.step_skips
+    }
+
+    fn signals_mut(&mut self) -> &mut SignalPolicies {
+        &mut self.signals
+    }
+
+    fn exception_stops_mut(&mut self) -> &mut ExceptionStops {
+        &mut self.exception_stops
+    }
+
+    fn exec_stops_mut(&mut self) -> &mut bool {
+        &mut self.exec_stops
+    }
+
+    fn select_context(&mut self, stop_id: StopId, context: crate::ExecutionContext) -> Result<()> {
+        let (thread, presentation) =
+            crate::inspect::frames::resolve_select_context(&self.target_view(), stop_id, context)?;
+        if let (Some(pid), Some(presentation)) = (thread, presentation) {
+            self.stop.presentations.insert(pid, presentation);
+        }
+        self.stop.selected = context;
+        self.stop.selected_thread = thread;
+        self.bump_revision();
+        Ok(())
+    }
+
+    fn select_frame(
+        &mut self,
+        stop_id: StopId,
+        context: crate::ExecutionContext,
+        frame: crate::StackFrameId,
+    ) -> Result<crate::StackFrame> {
+        let selected = crate::inspect::frames::resolve_select_frame(
+            &self.target_view(),
+            stop_id,
+            context,
+            frame,
+        )?;
+        self.stop.selected_frames.insert(context, frame);
+        self.bump_revision();
+        Ok(selected)
     }
 }
 

@@ -22,27 +22,13 @@ pub fn identify(pid: u32) -> Option<ProcessIdentity> {
 }
 
 fn own_pid(pid: u32) -> Option<u32> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("NSpid:"))?
-        .split_whitespace()
-        .last()?
-        .parse()
-        .ok()
+    super::super::proc_status::own_namespace_pid(pid)
 }
 
 fn began(pid: u32) -> Option<std::time::SystemTime> {
     use nix::time::{ClockId, clock_gettime};
 
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-
-    let ticks: u64 = stat
-        .get(stat.rfind(')')? + 1..)?
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()?;
+    let ticks = super::super::proc_status::process_start_time(i32::try_from(pid).ok()?)?;
     let per_second = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
         .ok()
         .flatten()

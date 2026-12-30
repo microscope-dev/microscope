@@ -704,48 +704,42 @@ pub fn diff_costs(current: (&Keys<'_>, &Costs), base: (&Keys<'_>, &Costs)) -> Ve
 mod tests {
     use super::*;
     use crate::analysis::{Granularity, Query};
-    use crate::capture::builder::LineInput;
-    use crate::capture::records::{FrameKind, NONE};
-    use crate::capture::{Capture, CaptureBuilder};
-    use microscope_primitives::model::{Pid, Tid};
+    use crate::capture::Capture;
+    use crate::capture::fixture::CaptureFixture;
+
+    fn build_located(
+        binary: &str,
+        cwd: Option<&str>,
+        entries: &[(&str, &str, u32, u64)],
+    ) -> Capture {
+        let mut f = CaptureFixture::empty();
+        if let Some(dir) = cwd {
+            f.setting("cwd", dir);
+        }
+        let module = f.module(binary, None, [0; 16], 0);
+        let thread = f.thread(1, 1, None, 0);
+        for (i, &(name, file, line_no, weight)) in (0_i64..).zip(entries) {
+            let frame = f.frame_in(module, name, Some(file), line_no, Some((file, line_no)));
+            let stack = f.stack(&[frame]);
+            f.sample(thread, i, weight, stack);
+        }
+        f.finish()
+    }
 
     #[test]
     fn diff_pairs_by_file_across_renamed_binaries_and_never_cross_pairs_different_files() {
-        let build = |binary: &str, entries: &[(&str, &str, u32, u64)]| -> Capture {
-            let mut builder = CaptureBuilder::new();
-            let module = builder.module(binary, None, [0; 16], 0);
-            let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
-            for (i, &(name, file, line_no, weight)) in (0_u32..).zip(entries) {
-                let frame =
-                    builder.frame(FrameKind::Native, module, 0x1000 + u64::from(i) * 0x100, 0);
-                builder.symbolize(
-                    frame,
-                    module,
-                    &[LineInput {
-                        function: name,
-                        file: Some(file),
-                        line: line_no,
-                        column: 0,
-                        declared: Some((file, line_no)),
-                        role: 0,
-                    }],
-                );
-                let stack = builder.stack(&[frame]);
-                builder.sample(thread, i64::from(i), weight, stack, NONE);
-            }
-            builder.finish()
-        };
-
-        let base = build(
+        let base = build_located(
             "/tmp/tb-main",
+            None,
             &[
                 ("put", "/repo/src/lsm/table_memory.zig", 576, 1350),
                 ("pop", "/repo/src/lsm/table_memory.zig", 297, 1250),
                 ("pop", "/repo/src/lsm/k_way_merge.zig", 300, 10),
             ],
         );
-        let current = build(
+        let current = build_located(
             "/tmp/tb-all",
+            None,
             &[
                 ("put", "/repo/src/lsm/table_memory.zig", 788, 900),
                 ("pop", "/repo/src/lsm/k_way_merge.zig", 303, 9),
@@ -808,31 +802,7 @@ mod tests {
     )]
     fn diff_pairs_across_two_checkout_roots_and_never_cross_pairs_subdirs_or_packages() {
         let build = |cwd: Option<&str>, entries: &[(&str, &str, u32, u64)]| -> Capture {
-            let mut builder = CaptureBuilder::new();
-            if let Some(dir) = cwd {
-                builder.setting("cwd", dir);
-            }
-            let module = builder.module("/usr/bin/node", None, [0; 16], 0);
-            let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
-            for (i, &(name, file, line_no, weight)) in (0_u32..).zip(entries) {
-                let frame =
-                    builder.frame(FrameKind::Native, module, 0x2000 + u64::from(i) * 0x100, 0);
-                builder.symbolize(
-                    frame,
-                    module,
-                    &[LineInput {
-                        function: name,
-                        file: Some(file),
-                        line: line_no,
-                        column: 0,
-                        declared: Some((file, line_no)),
-                        role: 0,
-                    }],
-                );
-                let stack = builder.stack(&[frame]);
-                builder.sample(thread, i64::from(i), weight, stack, NONE);
-            }
-            builder.finish()
+            build_located("/usr/bin/node", cwd, entries)
         };
 
         // 1. Two checkouts with `cwd` recorded: root-stripped relative paths match

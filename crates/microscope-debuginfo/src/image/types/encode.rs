@@ -1,13 +1,15 @@
+use rayon::slice::ParallelSliceMut as _;
+
 use super::{
-    ACCESSIBILITY, Arc, ArgumentRecord, BIT_RANGE, BYTE_OFFSET, BaseClass, BaseClassVirtuality,
-    BaseRecord, BaseType, Builder, DimensionRecord, ENCODINGS, EnumerationOrigin, EnumeratorRecord,
-    GoKind, IdentityRecord, IntegerRecord, Item, LocationRecord, MODIFIERS, MemberRecord, NONE,
+    ACCESSIBILITY, Arc, ArgumentEntry, BIT_RANGE, BYTE_OFFSET, BaseClass, BaseClassVirtuality,
+    BaseEntry, BaseType, Builder, ColumnNumber, DimensionEntry, ENCODINGS, EnumerationOrigin,
+    EnumeratorEntry, GoKind, IdentityEntry, MODIFIERS, MemberEntry, NONE, NameIndexEntry,
     ORDERINGS, ORIGINS, RECORDS, REFERENCES, RELATIONSHIPS, RUNTIME, RecordMember,
-    RecordMemberLayout, RuntimeDimensionRecord, RuntimeTypeRecord, STORAGE, SelectorRecord,
-    SliceWords, Span, StrId, StringsBuilder, TYPE_ARGUMENT, TableKind, TypeArgument, TypeIdentity,
-    TypeKind, TypeNode, TypeRecord, TypeReference, Types, U32, UNKNOWN_ARGUMENT, VALUE_ARGUMENT,
-    VariantDiscriminant, VariantRecord, VariantSelection, VariantSelector, code, identity_flags,
-    index, kinds, language_code, member_flags, type_flags,
+    RecordMemberLayout, RuntimeDimensionEntry, STORAGE, SelectorEntry, SliceWords, StringsBuilder,
+    TYPE_ARGUMENT, TableKind, TypeArgument, TypeEntry, TypeIdentity, TypeKind, TypeNode,
+    TypeReference, Types, TypesBlob, UNKNOWN_ARGUMENT, VALUE_ARGUMENT, VariantDiscriminant,
+    VariantEntry, VariantSelection, VariantSelector, code, encode_integer, identity_flags, index,
+    kinds, language_code, member_flags, split_u128, type_flags,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -21,31 +23,41 @@ fn number(count: usize) -> Result<u32, TooMany> {
         .ok_or(TooMany)
 }
 
-#[derive(Default)]
 struct Encoder {
-    types: Vec<TypeRecord>,
-    members: Vec<MemberRecord>,
-    bases: Vec<BaseRecord>,
-    variants: Vec<VariantRecord>,
-    selectors: Vec<SelectorRecord>,
-    enumerators: Vec<EnumeratorRecord>,
-    dimensions: Vec<DimensionRecord>,
-    runtime_dimensions: Vec<RuntimeDimensionRecord>,
-    parameters: Vec<Item>,
-    identities: Vec<IdentityRecord>,
-    identity_strings: Vec<Item>,
-    arguments: Vec<ArgumentRecord>,
-}
-
-fn reference(reference: Option<TypeReference>) -> U32 {
-    reference
-        .map_or(NONE, |reference| reference.id.get())
-        .into()
+    types: Vec<TypeEntry>,
+    members: Vec<MemberEntry>,
+    bases: Vec<BaseEntry>,
+    variants: Vec<VariantEntry>,
+    selectors: Vec<SelectorEntry>,
+    enumerators: Vec<EnumeratorEntry>,
+    dimensions: Vec<DimensionEntry>,
+    runtime_dimensions: Vec<RuntimeDimensionEntry>,
+    parameters: Vec<u32>,
+    identities: Vec<IdentityEntry>,
+    identity_strings: Vec<u32>,
+    arguments: Vec<ArgumentEntry>,
 }
 
 impl Encoder {
-    fn text(strings: &mut StringsBuilder, text: &str) -> Result<U32, TooMany> {
-        Ok(strings.push(text).ok_or(TooMany)?.0.into())
+    fn with_capacity(nodes: usize) -> Self {
+        Self {
+            types: Vec::with_capacity(nodes),
+            members: Vec::new(),
+            bases: Vec::new(),
+            variants: Vec::new(),
+            selectors: Vec::new(),
+            enumerators: Vec::new(),
+            dimensions: Vec::new(),
+            runtime_dimensions: Vec::new(),
+            parameters: Vec::new(),
+            identities: Vec::new(),
+            identity_strings: Vec::new(),
+            arguments: Vec::new(),
+        }
+    }
+
+    fn text(strings: &mut StringsBuilder, text: &str) -> Result<u32, TooMany> {
+        Ok(strings.push(text).ok_or(TooMany)?.0)
     }
 
     fn member(
@@ -64,15 +76,29 @@ impl Encoder {
             flags |= member_flags::EMBEDDED;
         }
 
-        self.members.push(MemberRecord {
+        let (decl_file, decl_line, decl_column) =
+            member
+                .declaration
+                .as_ref()
+                .map_or((NONE, 0, 0), |location| {
+                    (
+                        location.file.get(),
+                        location.line.get(),
+                        location.column.map_or(0, ColumnNumber::get),
+                    )
+                });
+
+        self.members.push(MemberEntry {
+            offset,
+            bit_size,
+            decl_line,
+            decl_column,
             name: match &member.name {
                 Some(name) => Self::text(strings, name)?,
-                None => NONE.into(),
+                None => NONE,
             },
-            ty: member.type_ref.id.get().into(),
-            offset: offset.into(),
-            bit_size: bit_size.into(),
-            declaration: LocationRecord::of(member.declaration.as_ref()),
+            ty: member.type_ref.id.get(),
+            decl_file,
             layout,
             accessibility: code(&ACCESSIBILITY, &member.accessibility)?,
             flags,
@@ -84,43 +110,43 @@ impl Encoder {
         &mut self,
         strings: &mut StringsBuilder,
         members: &[RecordMember],
-    ) -> Result<Span<MemberRecord>, TooMany> {
+    ) -> Result<(u32, u32), TooMany> {
         let first = number(self.members.len())?;
         for member in members {
             self.member(strings, member)?;
         }
 
-        Ok(Span::new(first, number(members.len())?))
+        Ok((first, number(members.len())?))
     }
 
-    fn bases(&mut self, bases: &[BaseClass]) -> Result<Span<BaseRecord>, TooMany> {
+    fn bases(&mut self, bases: &[BaseClass]) -> Result<(u32, u32), TooMany> {
         let first = number(self.bases.len())?;
         for base in bases {
             let (layout, offset, bit_size) = layout(base.layout);
-            self.bases.push(BaseRecord {
-                ty: base.type_ref.id.get().into(),
-                offset: offset.into(),
-                bit_size: bit_size.into(),
+            self.bases.push(BaseEntry {
+                offset,
+                bit_size,
+                ty: base.type_ref.id.get(),
                 layout,
                 accessibility: code(&ACCESSIBILITY, &base.accessibility)?,
-                virtual_base: u8::from(base.virtuality == BaseClassVirtuality::Virtual),
+                virtual_base: base.virtuality == BaseClassVirtuality::Virtual,
             });
         }
 
-        Ok(Span::new(first, number(bases.len())?))
+        Ok((first, number(bases.len())?))
     }
 
     fn base_type(
-        record: &mut TypeRecord,
+        record: &mut TypeEntry,
         strings: &mut StringsBuilder,
         base: &BaseType,
     ) -> Result<(), TooMany> {
         record.text = Self::text(strings, &base.name)?;
         record.base_name = Self::text(strings, &base.base_name)?;
         record.detail = code(&ENCODINGS, &base.encoding)?;
-        record.value = base.byte_size.into();
+        record.value = base.byte_size;
         if let Some(bits) = base.bit_size {
-            record.bit_size = bits.into();
+            record.bit_size = bits;
             record.set(type_flags::BIT_SIZED);
         }
 
@@ -133,35 +159,42 @@ impl Encoder {
         identity: &TypeIdentity,
     ) -> Result<u32, TooMany> {
         let mut segments =
-            |segments: &[Arc<str>], this: &mut Self| -> Result<Span<Item>, TooMany> {
+            |segments: &[Arc<str>], this: &mut Self| -> Result<(u32, u32), TooMany> {
                 let first = number(this.identity_strings.len())?;
                 for segment in segments {
-                    this.identity_strings.push(Item {
-                        value: Self::text(strings, segment)?,
-                    });
+                    this.identity_strings.push(Self::text(strings, segment)?);
                 }
 
-                Ok(Span::new(first, number(segments.len())?))
+                Ok((first, number(segments.len())?))
             };
-        let path = segments(&identity.path, self)?;
-        let inline = segments(&identity.inline_namespaces, self)?;
-        let arguments = number(self.arguments.len())?;
+        let (path_first, path_count) = segments(&identity.path, self)?;
+        let (inline_first, inline_count) = segments(&identity.inline_namespaces, self)?;
+        let arguments_first = number(self.arguments.len())?;
 
         for argument in identity.arguments.iter() {
             self.arguments.push(match argument {
-                TypeArgument::Type(ty) => ArgumentRecord {
-                    value: IntegerRecord::ZERO,
-                    reference: ty.id.get().into(),
+                TypeArgument::Type(ty) => ArgumentEntry {
+                    value_lo: 0,
+                    value_hi: 0,
+                    reference: ty.id.get(),
+                    value_signed: false,
                     kind: TYPE_ARGUMENT,
                 },
-                TypeArgument::Value(value) => ArgumentRecord {
-                    value: IntegerRecord::of(*value),
-                    reference: NONE.into(),
-                    kind: VALUE_ARGUMENT,
-                },
-                TypeArgument::Unknown(text) => ArgumentRecord {
-                    value: IntegerRecord::ZERO,
+                TypeArgument::Value(value) => {
+                    let (value_lo, value_hi, value_signed) = encode_integer(*value);
+                    ArgumentEntry {
+                        value_lo,
+                        value_hi,
+                        reference: NONE,
+                        value_signed,
+                        kind: VALUE_ARGUMENT,
+                    }
+                }
+                TypeArgument::Unknown(text) => ArgumentEntry {
+                    value_lo: 0,
+                    value_hi: 0,
                     reference: Self::text(strings, text)?,
+                    value_signed: false,
                     kind: UNKNOWN_ARGUMENT,
                 },
             });
@@ -182,18 +215,20 @@ impl Encoder {
         };
 
         let index = number(self.identities.len())?;
-        self.identities.push(IdentityRecord {
-            path,
-            inline,
+        self.identities.push(IdentityEntry {
+            runtime_type,
+            path_first,
+            path_count,
+            inline_first,
+            inline_count,
             base: Self::text(strings, &identity.base)?,
-            arguments: Span::new(arguments, number(identity.arguments.len())?),
+            arguments_first,
+            arguments_count: number(identity.arguments.len())?,
             pack: match identity.pack {
                 Some(pack) => number(pack)?,
                 None => NONE,
-            }
-            .into(),
-            runtime_type: runtime_type.into(),
-            other_language: other_language.into(),
+            },
+            other_language,
             language,
             origin: code(&ORIGINS, &identity.origin)?,
             go_kind,
@@ -204,20 +239,23 @@ impl Encoder {
 
     #[expect(clippy::too_many_lines, reason = "one arm for each kind of type")]
     fn add(&mut self, strings: &mut StringsBuilder, node: &TypeNode) -> Result<(), TooMany> {
-        let mut record = TypeRecord {
-            name: NONE.into(),
-            text: NONE.into(),
-            base_name: NONE.into(),
-            identity: NONE.into(),
-            target: NONE.into(),
-            parts: Span::new(0, 0),
-            bases: Span::new(0, 0),
-            variants: Span::new(0, 0),
-            discriminant: NONE.into(),
-            byte_size: 0.into(),
-            value: 0.into(),
-            bit_size: 0.into(),
-            flags: 0.into(),
+        let mut record = TypeEntry {
+            byte_size: 0,
+            value: 0,
+            bit_size: 0,
+            name: NONE,
+            text: NONE,
+            base_name: NONE,
+            identity: NONE,
+            target: NONE,
+            parts_first: 0,
+            parts_count: 0,
+            bases_first: 0,
+            bases_count: 0,
+            variants_first: 0,
+            variants_count: 0,
+            discriminant: NONE,
+            flags: 0,
             kind: kinds::MALFORMED,
             detail: 0,
         };
@@ -233,11 +271,11 @@ impl Encoder {
 
         record.name = Self::text(strings, &info.name)?;
         if let Some(size) = info.byte_size {
-            record.byte_size = size.into();
+            record.byte_size = size;
             record.set(type_flags::SIZED);
         }
 
-        let flag = |record: &mut TypeRecord, set: bool, flag: u16| {
+        let flag = |record: &mut TypeEntry, set: bool, flag: u16| {
             if set {
                 record.set(flag);
             }
@@ -259,12 +297,15 @@ impl Encoder {
                 record.kind = kinds::ENUMERATION;
                 Self::base_type(&mut record, strings, representation)?;
                 record.target = reference(*underlying);
-                record.parts =
-                    Span::new(number(self.enumerators.len())?, number(enumerators.len())?);
+                record.parts_first = number(self.enumerators.len())?;
+                record.parts_count = number(enumerators.len())?;
                 for enumerator in enumerators.iter() {
-                    self.enumerators.push(EnumeratorRecord {
+                    let (value_lo, value_hi, signed) = encode_integer(enumerator.value);
+                    self.enumerators.push(EnumeratorEntry {
+                        value_lo,
+                        value_hi,
                         name: Self::text(strings, &enumerator.name)?,
-                        value: IntegerRecord::of(enumerator.value),
+                        signed,
                     });
                 }
 
@@ -282,7 +323,7 @@ impl Encoder {
             } => {
                 record.kind = kinds::POINTER;
                 record.target = reference(*target);
-                record.value = (*address_class).into();
+                record.value = *address_class;
             }
 
             TypeKind::Reference {
@@ -293,7 +334,7 @@ impl Encoder {
                 record.kind = kinds::REFERENCE;
                 record.detail = code(&REFERENCES, kind)?;
                 record.target = reference(Some(*target));
-                record.value = (*address_class).into();
+                record.value = *address_class;
             }
 
             TypeKind::Array {
@@ -304,12 +345,16 @@ impl Encoder {
                 record.kind = kinds::ARRAY;
                 record.detail = code(&ORDERINGS, ordering)?;
                 record.target = reference(Some(*element));
-                record.parts = Span::new(number(self.dimensions.len())?, number(dimensions.len())?);
-                self.dimensions
-                    .extend(dimensions.iter().map(|dimension| DimensionRecord {
-                        lower_bound: dimension.lower_bound.into(),
-                        count: dimension.count.into(),
-                    }));
+                record.parts_first = number(self.dimensions.len())?;
+                record.parts_count = number(dimensions.len())?;
+                self.dimensions.extend(dimensions.iter().map(|dimension| {
+                    let (lower_lo, lower_hi) = split_u128(dimension.lower_bound.cast_unsigned());
+                    DimensionEntry {
+                        lower_lo,
+                        lower_hi,
+                        count: dimension.count,
+                    }
+                }));
             }
 
             TypeKind::RuntimeArray {
@@ -320,12 +365,10 @@ impl Encoder {
                 record.kind = kinds::RUNTIME_ARRAY;
                 record.detail = code(&ORDERINGS, ordering)?;
                 record.target = reference(Some(*element));
-                record.parts = Span::new(
-                    number(self.runtime_dimensions.len())?,
-                    number(dimensions.len())?,
-                );
+                record.parts_first = number(self.runtime_dimensions.len())?;
+                record.parts_count = number(dimensions.len())?;
                 self.runtime_dimensions
-                    .extend(dimensions.iter().map(RuntimeDimensionRecord::of));
+                    .extend(dimensions.iter().map(RuntimeDimensionEntry::of));
             }
 
             TypeKind::Slice {
@@ -335,7 +378,7 @@ impl Encoder {
             } => {
                 record.kind = kinds::SLICE;
                 record.target = reference(Some(*element));
-                record.value = slice_words(*words).into();
+                record.value = slice_words(*words);
                 flag(&mut record, *text, type_flags::TEXT);
             }
 
@@ -347,8 +390,8 @@ impl Encoder {
             } => {
                 record.kind = kinds::RECORD;
                 record.detail = code(&RECORDS, kind)?;
-                record.parts = self.members(strings, members)?.cast();
-                record.bases = self.bases(bases)?;
+                (record.parts_first, record.parts_count) = self.members(strings, members)?;
+                (record.bases_first, record.bases_count) = self.bases(bases)?;
                 flag(&mut record, *incomplete, type_flags::INCOMPLETE);
             }
 
@@ -357,7 +400,7 @@ impl Encoder {
                 incomplete,
             } => {
                 record.kind = kinds::UNION;
-                record.parts = self.members(strings, members)?.cast();
+                (record.parts_first, record.parts_count) = self.members(strings, members)?;
                 flag(&mut record, *incomplete, type_flags::INCOMPLETE);
             }
 
@@ -371,48 +414,66 @@ impl Encoder {
             } => {
                 record.kind = kinds::VARIANT;
                 record.detail = code(&STORAGE, storage)?;
-                record.parts = self.members(strings, common_members)?.cast();
-                record.bases = self.bases(bases)?;
-                record.variants = Span::new(number(self.variants.len())?, number(variants.len())?);
+                (record.parts_first, record.parts_count) = self.members(strings, common_members)?;
+                (record.bases_first, record.bases_count) = self.bases(bases)?;
+                record.variants_first = number(self.variants.len())?;
+                record.variants_count = number(variants.len())?;
                 for variant in variants.iter() {
-                    let selectors = number(self.selectors.len())?;
-                    let (default, selector_count) = match &variant.selection {
-                        VariantSelection::Default => (1, 0),
+                    let selectors_first = number(self.selectors.len())?;
+                    let (default, selectors_count) = match &variant.selection {
+                        VariantSelection::Default => (true, 0),
                         VariantSelection::Selectors(selectors) => {
                             for selector in selectors.iter() {
                                 self.selectors.push(match selector {
-                                    VariantSelector::Value(value) => SelectorRecord {
-                                        low: IntegerRecord::of(*value),
-                                        high: IntegerRecord::ZERO,
-                                        range: 0,
-                                    },
-                                    VariantSelector::Range { low, high } => SelectorRecord {
-                                        low: IntegerRecord::of(*low),
-                                        high: IntegerRecord::of(*high),
-                                        range: 1,
-                                    },
+                                    VariantSelector::Value(value) => {
+                                        let (low_lo, low_hi, low_signed) = encode_integer(*value);
+                                        SelectorEntry {
+                                            low_lo,
+                                            low_hi,
+                                            high_lo: 0,
+                                            high_hi: 0,
+                                            low_signed,
+                                            high_signed: false,
+                                            range: false,
+                                        }
+                                    }
+                                    VariantSelector::Range { low, high } => {
+                                        let (low_lo, low_hi, low_signed) = encode_integer(*low);
+                                        let (high_lo, high_hi, high_signed) = encode_integer(*high);
+                                        SelectorEntry {
+                                            low_lo,
+                                            low_hi,
+                                            high_lo,
+                                            high_hi,
+                                            low_signed,
+                                            high_signed,
+                                            range: true,
+                                        }
+                                    }
                                 });
                             }
 
-                            (0, number(selectors.len())?)
+                            (false, number(selectors.len())?)
                         }
                     };
 
-                    let members = self.members(strings, &variant.members)?;
-                    self.variants.push(VariantRecord {
+                    let (members_first, members_count) = self.members(strings, &variant.members)?;
+                    self.variants.push(VariantEntry {
                         name: match &variant.name {
                             Some(name) => Self::text(strings, name)?,
-                            None => NONE.into(),
+                            None => NONE,
                         },
-                        selectors: Span::new(selectors, selector_count),
-                        members,
+                        selectors_first,
+                        selectors_count,
+                        members_first,
+                        members_count,
                         default,
                     });
                 }
 
                 match discriminant.as_ref() {
                     VariantDiscriminant::Stored(member) => {
-                        record.discriminant = number(self.members.len())?.into();
+                        record.discriminant = number(self.members.len())?;
                         self.member(strings, member)?;
                         record.set(type_flags::STORED);
                     }
@@ -449,11 +510,10 @@ impl Encoder {
             } => {
                 record.kind = kinds::SIGNATURE;
                 record.target = reference(*returns);
-                record.parts = Span::new(number(self.parameters.len())?, number(parameters.len())?);
+                record.parts_first = number(self.parameters.len())?;
+                record.parts_count = number(parameters.len())?;
                 self.parameters
-                    .extend(parameters.iter().map(|parameter| Item {
-                        value: parameter.id.get().into(),
-                    }));
+                    .extend(parameters.iter().map(|parameter| parameter.id.get()));
                 flag(&mut record, *variadic, type_flags::VARIADIC);
                 flag(&mut record, *prototyped, type_flags::PROTOTYPED);
             }
@@ -464,11 +524,18 @@ impl Encoder {
         }
 
         if let Some(identity) = &info.identity {
-            record.identity = self.identity(strings, identity)?.into();
+            record.identity = self.identity(strings, identity)?;
         }
 
         self.types.push(record);
         Ok(())
+    }
+}
+
+const fn reference(reference: Option<TypeReference>) -> u32 {
+    match reference {
+        Some(reference) => reference.id.get(),
+        None => NONE,
     }
 }
 
@@ -517,6 +584,21 @@ fn go_kind_code(kind: GoKind) -> Result<u8, TooMany> {
         .ok_or(TooMany)
 }
 
+fn name_entry(text: &str, name: u32, value: u32) -> NameIndexEntry {
+    NameIndexEntry {
+        hash: index::hash(text.as_bytes()),
+        name,
+        value,
+    }
+}
+
+fn sort_names(mut entries: Vec<NameIndexEntry>) -> Vec<NameIndexEntry> {
+    let key = |entry: &NameIndexEntry| (entry.hash, entry.value, entry.name);
+    entries.par_sort_unstable_by_key(key);
+    entries.dedup_by_key(|entry| key(entry));
+    entries
+}
+
 pub fn add_to(
     builder: &mut Builder<'_>,
     strings: &mut StringsBuilder,
@@ -527,16 +609,20 @@ pub fn add_to(
         types.classes.len(),
         "one class for each type"
     );
-    let mut encoder = Encoder::default();
+    if types.nodes.is_empty() {
+        return Ok(());
+    }
+
+    let mut encoder = Encoder::with_capacity(types.nodes.len());
     for node in types.nodes {
         encoder.add(strings, node)?;
     }
 
-    let mut names = Vec::new();
-    let mut bases = Vec::new();
-    let mut enumerators = Vec::new();
-    let mut runtime_types = Vec::<RuntimeTypeRecord>::new();
-    let mut base_keys = Vec::new();
+    let mut names = Vec::with_capacity(types.nodes.len());
+    let mut bases = Vec::with_capacity(encoder.identities.len());
+    let mut enumerators = Vec::with_capacity(encoder.enumerators.len());
+    let mut runtime_types = Vec::<(u64, u32)>::new();
+    let mut seen_enumerators = foldhash::HashSet::default();
 
     for ((index, node), record) in types.nodes.iter().enumerate().zip(&encoder.types) {
         let TypeNode::Resolved(info) = node else {
@@ -544,22 +630,20 @@ pub fn add_to(
         };
 
         let id = number(index)?;
-        names.push((&*info.name, StrId(record.name.get()), id));
+        names.push(name_entry(&info.name, record.name, id));
         if let Some(identity) = &info.identity
-            && let Some(encoded) = encoder.identities.get(record.identity.get() as usize)
+            && let Some(encoded) = encoder.identities.get(record.identity as usize)
         {
-            bases.push((&*identity.base, StrId(encoded.base.get()), id));
+            bases.push(name_entry(&identity.base, encoded.base, id));
             if let Some(key) = microscope_core::c_type_key_of_name(&identity.base)
                 && key != identity.base.as_ref()
             {
-                base_keys.push((key, id));
+                let key_id = Encoder::text(strings, &key)?;
+                bases.push(name_entry(&key, key_id, id));
             }
 
             if let Some(offset) = identity.go.and_then(|go| go.runtime_type) {
-                runtime_types.push(RuntimeTypeRecord {
-                    offset: offset.into(),
-                    ty: id.into(),
-                });
+                runtime_types.push((offset, id));
             }
         }
 
@@ -568,51 +652,42 @@ pub fn add_to(
             ..
         } = &info.kind
         {
-            let first = record.parts.first() as usize;
-            let mut seen = foldhash::HashSet::default();
+            let first = record.parts_first as usize;
+            seen_enumerators.clear();
             let rows = encoder.enumerators.get(first..).unwrap_or_default();
             for (enumerator, encoded) in listed.iter().zip(rows) {
-                if seen.insert(&enumerator.name) {
-                    enumerators.push((&*enumerator.name, StrId(encoded.name.get()), id));
+                if seen_enumerators.insert(&enumerator.name) {
+                    enumerators.push(name_entry(&enumerator.name, encoded.name, id));
                 }
             }
         }
     }
 
-    let base_keys = base_keys
-        .iter()
-        .map(|(key, id)| Ok((key.as_str(), StrId(Encoder::text(strings, key)?.get()), *id)))
-        .collect::<Result<Vec<_>, TooMany>>()?;
-    bases.extend(base_keys);
+    runtime_types.sort_by_key(|&(offset, _)| offset);
+    runtime_types.dedup_by_key(|(offset, _)| *offset);
 
-    runtime_types.sort_by_key(|record| record.offset.get());
-    runtime_types.dedup_by_key(|record| record.offset.get());
-
-    let classes = types
-        .classes
-        .iter()
-        .map(|class| Item {
-            value: (*class).into(),
-        })
-        .collect::<Vec<_>>();
-
+    let blob = TypesBlob {
+        types: encoder.types,
+        members: encoder.members,
+        bases: encoder.bases,
+        variants: encoder.variants,
+        selectors: encoder.selectors,
+        enumerators: encoder.enumerators,
+        dimensions: encoder.dimensions,
+        runtime_dimensions: encoder.runtime_dimensions,
+        parameters: encoder.parameters,
+        identities: encoder.identities,
+        identity_strings: encoder.identity_strings,
+        arguments: encoder.arguments,
+        names: sort_names(names),
+        base_names: sort_names(bases),
+        classes: types.classes.to_vec(),
+        enumerator_names: sort_names(enumerators),
+        runtime_types,
+    };
+    let capacity = blob.estimated_bytes();
     builder
-        .owned_table(encoder.types)
-        .owned_table(encoder.members)
-        .owned_table(encoder.bases)
-        .owned_table(encoder.variants)
-        .owned_table(encoder.selectors)
-        .owned_table(encoder.enumerators)
-        .owned_table(encoder.dimensions)
-        .owned_table(encoder.runtime_dimensions)
-        .owned_shared(TableKind::TypeParameters, encoder.parameters)
-        .owned_table(encoder.identities)
-        .owned_shared(TableKind::IdentityStrings, encoder.identity_strings)
-        .owned_table(encoder.arguments)
-        .owned_shared(TableKind::TypeNames, index::names(names))
-        .owned_shared(TableKind::TypeBaseNames, index::names(bases))
-        .owned_shared(TableKind::TypeClasses, classes)
-        .owned_shared(TableKind::EnumeratorNames, index::names(enumerators))
-        .owned_table(runtime_types);
+        .rkyv_with_capacity(TableKind::Types, &blob, capacity)
+        .map_err(|_| TooMany)?;
     Ok(())
 }

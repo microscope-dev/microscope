@@ -227,7 +227,53 @@ fn errno_name(abi: Abi, number: u16) -> String {
     present::errno_for(abi, Errno(number)).0
 }
 
-pub(super) fn per_process_only_for_selection(
+pub(super) struct FilteredSyscalls {
+    pub syscalls: microscope_data::analysis::RecordedSyscalls,
+    pub per_call: BTreeMap<microscope_engine::syscalls::SyscallId, SyscallStats>,
+    pub total_calls: u64,
+    pub failed_calls: u64,
+    pub total_ns: u64,
+    pub per_process_only: bool,
+}
+
+impl FilteredSyscalls {
+    pub(super) fn collect(profile: &Profile, threads: Option<&ThreadSelection>) -> Option<Self> {
+        if !profile.has_syscalls() {
+            return None;
+        }
+        let all_syscalls = profile.syscalls();
+        let syscalls = threads.map_or_else(
+            || all_syscalls.clone(),
+            |selection| {
+                all_syscalls
+                    .filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
+            },
+        );
+        let per_process_only = per_process_only_for_selection(&all_syscalls, &syscalls, threads);
+        let per_call = syscalls.stats().per_call();
+        let total_calls = per_call.values().map(|stats| stats.calls).sum();
+        let failed_calls = per_call.values().map(|stats| stats.errors).sum();
+        let total_ns = per_call.values().map(|stats| stats.total_ns).sum();
+        Some(Self {
+            syscalls,
+            per_call,
+            total_calls,
+            failed_calls,
+            total_ns,
+            per_process_only,
+        })
+    }
+}
+
+pub(super) fn syscall_display_name(id: microscope_engine::syscalls::SyscallId) -> String {
+    let base = id.display_name();
+    match id.abi {
+        Abi::X86_64 | Abi::DarwinBsd => base.into_owned(),
+        abi => format!("{base}@{}", abi.suffix()),
+    }
+}
+
+fn per_process_only_for_selection(
     all: &microscope_data::analysis::RecordedSyscalls,
     filtered: &microscope_data::analysis::RecordedSyscalls,
     threads: Option<&ThreadSelection>,
@@ -267,19 +313,19 @@ pub fn summary(
         anyhow::bail!(why);
     }
 
-    let all_syscalls = profile.syscalls();
-    let syscalls = threads.map_or_else(
-        || all_syscalls.clone(),
-        |selection| {
-            all_syscalls.filter_threads(|pid, tid| selection.matches_pid_tid(pid.get(), tid.get()))
-        },
-    );
-    let per_process_only = per_process_only_for_selection(&all_syscalls, &syscalls, threads);
-    let calls = syscalls.stats().per_call();
+    let Some(filtered) = FilteredSyscalls::collect(profile, threads) else {
+        return Ok(());
+    };
+    let FilteredSyscalls {
+        syscalls,
+        per_call: calls,
+        total_calls: made,
+        failed_calls: failed,
+        per_process_only,
+        ..
+    } = filtered;
     let (start, end) = profile.span();
     let program = super::summary::display_program(profile);
-    let made: u64 = calls.values().map(|stats| stats.calls).sum();
-    let failed: u64 = calls.values().map(|stats| stats.errors).sum();
 
     if per_process_only && made == 0 {
         writeln!(
@@ -306,14 +352,7 @@ pub fn summary(
     if let Some(limit) = call_limit {
         let rows = calls
             .iter()
-            .map(|(&id, stats)| {
-                let name = id.display_name();
-                let label = match id.abi {
-                    Abi::X86_64 | Abi::DarwinBsd => name.into_owned(),
-                    abi => format!("{name}@{}", abi.suffix()),
-                };
-                (label, stats)
-            })
+            .map(|(&id, stats)| (syscall_display_name(id), stats))
             .collect();
         for line in summary::labelled(rows, &Column::DEFAULT, "syscall", limit) {
             writeln!(out, "{line}")?;

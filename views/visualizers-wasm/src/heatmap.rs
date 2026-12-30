@@ -6,6 +6,11 @@ use microscope_visualizer::{
     value::{Value, numbers},
 };
 
+use crate::chart::{
+    check_uniform_rows, clamped_width, diff_caption, finite_bounds, item_name, mask_image, or_one,
+    previous,
+};
+
 const MOST_CELLS: usize = 10_000;
 
 struct Grid<'a> {
@@ -43,7 +48,6 @@ struct Ramp {
 
 impl Ramp {
     fn color(&self, v: f64) -> Color {
-        let or_one = |span: f64| if span == 0.0 { 1.0 } else { span };
         if v.is_nan() {
             return self.none;
         }
@@ -95,10 +99,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let raw = input.raw();
     let grid = grid_of(&raw)?;
     let Grid { rows, columns, .. } = grid;
-    let before = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| grid_of(&old.raw()).ok())
+    let before = previous(ctx, grid_of)
         .filter(|old| old.rows == rows && old.columns == columns)
         .map(|old| old.values);
     let moved = |i: usize| {
@@ -109,14 +110,8 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     };
     let log = raw.flag("log");
 
-    let usable = grid
-        .values
-        .iter()
-        .filter(|v| v.is_finite() && !(log && **v <= 0.0));
-    let (lo, hi) = usable.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
-        (if v < lo { v } else { lo }, if v > hi { v } else { hi })
-    });
-    let (lo, hi) = if lo > hi { (0.0, 1.0) } else { (lo, hi) };
+    let (lo, hi) = finite_bounds(grid.values.iter().copied().filter(|v| !(log && *v <= 0.0)))
+        .unwrap_or((0.0, 1.0));
     let diverging = raw
         .choice("scale", &["sequential", "diverging"])?
         .map_or(lo < 0.0 && hi > 0.0 && !log, |scale| scale == "diverging");
@@ -132,13 +127,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             [0x2266c4, 0xececec, 0xd23f3e].map(hex),
         )
     };
-    let most = f64::max(lo.abs(), hi.abs());
+    let most = or_one(f64::max(lo.abs(), hi.abs()));
     let ramp = Ramp {
         diverging,
         log,
         lo,
         hi,
-        most: if most == 0.0 { 1.0 } else { most },
+        most,
         ends,
         signed,
         none: theme.line,
@@ -150,7 +145,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let row_labels = labels_of(&raw, "row_labels", rows)?;
     let column_labels = labels_of(&raw, "column_labels", columns)?;
     let longest = |names: &[String]| names.iter().map(|name| len(name)).max().unwrap_or(0) as f64;
-    let width = f64::from(ctx.width.clamp(320, 1600));
+    let width = clamped_width(ctx);
     let left = row_labels
         .as_ref()
         .map_or(36.0, |names| (10.0 + longest(names) * 6.4).min(120.0));
@@ -220,11 +215,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         marks.add(Image::new(over.clone(), &Pixels::rgba(across, pixels)).tooltip(what));
         if changes > 0 {
             let [r, g, b] = theme.ink.channels();
-            let shade = |&m: &bool| if m { [r, g, b, 200] } else { [0; 4] };
-            marks.add(Image::new(
-                over,
-                &Pixels::rgba(across, marked.iter().flat_map(shade).collect::<Vec<_>>()),
-            ));
+            marks.add(mask_image(over, across, &marked, [r, g, b, 200]));
         }
     } else {
         let inset = if cell > 4.0 { 0.5 } else { 0.0 };
@@ -378,11 +369,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         caption.push("each pixel the largest of its cells".to_owned());
     }
     if before.is_some() {
-        caption.push(if changes == 0 {
-            "unchanged since the stop before".to_owned()
-        } else {
-            format!("{changes} changed since the stop before")
-        });
+        caption.push(diff_caption(changes, "", "", ""));
     }
     Ok(Drawing {
         width: width as u32,
@@ -405,17 +392,7 @@ fn grid_of<'a>(input: &Value<'a>) -> Result<Grid<'a>> {
             .enumerate()
             .map(|(r, row)| numbers("heatmap", Some(row), &format!("values[{r}]")))
             .collect::<Result<Vec<_>>>()?;
-        let columns = rows[0].len();
-        if let Some((r, row)) = rows
-            .iter()
-            .enumerate()
-            .find(|(_, row)| row.len() != columns)
-        {
-            return Err(format!(
-                "row {r} holds {}, and row 0 holds {columns}",
-                row.len()
-            ));
-        }
+        let columns = check_uniform_rows(&rows)?;
         return Ok(Grid {
             rows: rows.len(),
             columns,
@@ -447,12 +424,7 @@ fn grid_of<'a>(input: &Value<'a>) -> Result<Grid<'a>> {
 
 fn labels_of(input: &Value<'_>, name: &str, n: usize) -> Result<Option<Vec<String>>> {
     let items = input.one_each(name, n, format_args!("there are {n}"))?;
-    Ok(items.map(|items| {
-        items
-            .iter()
-            .map(|item| item.str("name").map_or_else(|| item.text(), str::to_owned))
-            .collect()
-    }))
+    Ok(items.map(|items| items.iter().map(item_name).collect()))
 }
 
 fn round_step(least: f64) -> usize {

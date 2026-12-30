@@ -27,7 +27,7 @@ use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{
     AddressRange, CodeInstanceId, CodeInstanceKind, ExceptionDisposition, ImageAddress,
     LaunchOptions, PresentedFrame, SourceLocation, UnwindTermination, VirtualAddress,
-    WatchpointHit, WatchpointOptions, WatchpointSpec,
+    WatchpointOptions, WatchpointSpec,
 };
 
 use std::cell::RefCell;
@@ -447,10 +447,158 @@ fn step_execution(thread: Pid, kind: StepKind, start: StepStart) -> ActiveKind {
 const EXIT_EVENT: i32 =
     crate::target::signals::Signal::SIGTRAP.number() | (crate::target::events::EVENT_EXIT << 8);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Seize(Pid),
+    Interrupt(Pid),
+    Detach { pid: Pid, signal: Option<Signal> },
+    Kill { pid: ProcessId, signal: Signal },
+    WriteWord { pid: Pid, address: u64, value: u64 },
+    Continue { pid: Pid, signal: Option<Signal> },
+    ContinueShutdown(Pid),
+    Step(Pid),
+    ContinueToSyscall(Pid),
+    SetPc { pid: Pid, pc: u64 },
+    SetOptions(Pid),
+    RequestStop(Pid),
+    ReadDebugReg { pid: Pid, index: usize },
+    WriteDebugReg { pid: Pid, index: usize, value: u64 },
+    InstallSite(VirtualAddress),
+    RemoveSite(VirtualAddress),
+    ReinstallSite(VirtualAddress),
+    Spawn,
+    LoadModules(Vec<(PathBuf, crate::ModuleImageId)>),
+}
+
+impl Action {
+    pub(crate) const fn cont(pid: Pid) -> Self {
+        Self::Continue { pid, signal: None }
+    }
+
+    pub(crate) const fn cont_sig(pid: Pid, signal: Signal) -> Self {
+        Self::Continue {
+            pid,
+            signal: Some(signal),
+        }
+    }
+
+    pub(crate) const fn detach(pid: Pid, signal: Option<Signal>) -> Self {
+        Self::Detach { pid, signal }
+    }
+
+    pub(crate) const fn set_pc(pid: Pid, pc: u64) -> Self {
+        Self::SetPc { pid, pc }
+    }
+
+    pub(crate) const fn write_word(pid: Pid, address: u64, value: u64) -> Self {
+        Self::WriteWord {
+            pid,
+            address,
+            value,
+        }
+    }
+
+    pub(crate) const fn read_dr(pid: Pid, index: usize) -> Self {
+        Self::ReadDebugReg { pid, index }
+    }
+
+    pub(crate) const fn write_dr(pid: Pid, index: usize, value: u64) -> Self {
+        Self::WriteDebugReg { pid, index, value }
+    }
+    pub(crate) fn verb(&self) -> &'static str {
+        match self {
+            Self::Seize(_) => "seize",
+            Self::Interrupt(_) => "interrupt",
+            Self::Detach { .. } => "detach",
+            Self::Kill { .. } => "kill",
+            Self::WriteWord { .. } => "write_word",
+            Self::Continue { .. } | Self::ContinueShutdown(_) => "continue",
+            Self::Step(_) => "step",
+            Self::ContinueToSyscall(_) => "continue_to_syscall",
+            Self::SetPc { .. } => "set_registers",
+            Self::SetOptions(_) => "set_options",
+            Self::RequestStop(_) => "request_stop",
+            Self::ReadDebugReg { .. } => "read",
+            Self::WriteDebugReg { .. } => "write",
+            Self::InstallSite(_) => "install_site",
+            Self::RemoveSite(_) => "remove_site",
+            Self::ReinstallSite(_) => "reinstall_site",
+            Self::Spawn => "spawn",
+            Self::LoadModules(_) => "load_modules",
+        }
+    }
+
+    pub(crate) fn pid(&self) -> Option<Pid> {
+        match *self {
+            Self::Seize(pid)
+            | Self::Interrupt(pid)
+            | Self::Detach { pid, .. }
+            | Self::WriteWord { pid, .. }
+            | Self::Continue { pid, .. }
+            | Self::ContinueShutdown(pid)
+            | Self::Step(pid)
+            | Self::ContinueToSyscall(pid)
+            | Self::SetPc { pid, .. }
+            | Self::SetOptions(pid)
+            | Self::RequestStop(pid)
+            | Self::ReadDebugReg { pid, .. }
+            | Self::WriteDebugReg { pid, .. } => Some(pid),
+            Self::Kill { .. }
+            | Self::InstallSite(_)
+            | Self::RemoveSite(_)
+            | Self::ReinstallSite(_)
+            | Self::Spawn
+            | Self::LoadModules(_) => None,
+        }
+    }
+
+    pub(crate) fn format_for(&self, os: crate::TargetOs) -> String {
+        let fmt_sig = |sig: Option<Signal>| {
+            sig.map_or_else(
+                || "None".to_owned(),
+                |s| format!("Some({})", s.name_for(os)),
+            )
+        };
+        match self {
+            Self::Seize(pid) => format!("seize {pid}"),
+            Self::Interrupt(pid) => format!("interrupt {pid}"),
+            Self::Detach { pid, signal } => format!("detach {pid} {}", fmt_sig(*signal)),
+            Self::Kill { pid, signal } => format!("kill {} {}", pid.get(), signal.name_for(os)),
+            Self::WriteWord {
+                pid,
+                address,
+                value,
+            } => format!("write_word {pid} {address:#x} {value:#x}"),
+            Self::Continue { pid, signal } => format!("continue {pid} {}", fmt_sig(*signal)),
+            Self::ContinueShutdown(pid) => format!("continue {pid} to shut down"),
+            Self::Step(pid) => format!("step {pid}"),
+            Self::ContinueToSyscall(pid) => format!("continue_to_syscall {pid}"),
+            Self::SetPc { pid, pc } => format!("set_registers {pid} rip={pc:#x}"),
+            Self::SetOptions(pid) => format!("set_options {pid}"),
+            Self::RequestStop(pid) => format!("request_stop {pid}"),
+            Self::ReadDebugReg { pid, index } => format!("read {pid} dr{index}"),
+            Self::WriteDebugReg { pid, index, value } => {
+                format!("write {pid} dr{index}={value:#x}")
+            }
+            Self::InstallSite(addr) => format!("install_site {addr}"),
+            Self::RemoveSite(addr) => format!("remove_site {addr}"),
+            Self::ReinstallSite(addr) => format!("reinstall_site {addr}"),
+            Self::Spawn => "spawn".to_owned(),
+            Self::LoadModules(mods) => {
+                let names = mods
+                    .iter()
+                    .map(|(path, id)| format!("{}#{}", path.display(), id.get()))
+                    .collect::<Vec<_>>();
+                format!("load_modules {}", names.join(" "))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FakeTrace {
     pub(crate) personality: TargetPersonality,
-    actions: RefCell<Vec<String>>,
+    actions: RefCell<Vec<Action>>,
     pub(crate) memory_write_failure: RefCell<Option<u32>>,
     registers: RefCell<BTreeMap<Pid, [u64; 8]>>,
 
@@ -507,7 +655,7 @@ pub struct FakeTrace {
 }
 
 impl FakeTrace {
-    fn record(&self, action: String) {
+    fn record(&self, action: Action) {
         self.actions.borrow_mut().push(action);
     }
 
@@ -516,9 +664,18 @@ impl FakeTrace {
     }
 
     pub(crate) fn took(&self, prefix: &str) -> bool {
+        let os = self.target().os;
         self.take_actions()
             .iter()
-            .any(|action| action.starts_with(prefix))
+            .any(|action| action.verb() == prefix || action.format_for(os).starts_with(prefix))
+    }
+
+    pub(crate) fn take_action_strings(&self) -> Vec<String> {
+        let os = self.target().os;
+        self.take_actions()
+            .into_iter()
+            .map(|action| action.format_for(os))
+            .collect()
     }
 
     fn set_siginfo(&self, pid: Pid, code: i32, sender: Option<i32>) {
@@ -607,7 +764,7 @@ impl FakeTrace {
         Ok(())
     }
 
-    pub(crate) fn take_actions(&self) -> Vec<String> {
+    pub(crate) fn take_actions(&self) -> Vec<Action> {
         std::mem::take(&mut *self.actions.borrow_mut())
     }
 
@@ -713,32 +870,24 @@ impl TargetRead for FakeTrace {
 
 impl ControlOps for FakeTrace {
     fn seize(&self, _process: ProcessId, pid: Pid, _exit_kill: bool) -> Result<bool> {
-        self.record(format!("seize {pid}"));
+        self.record(Action::Seize(pid));
         Ok(!self.unseizable.borrow().contains(&pid))
     }
 
     fn interrupt(&self, pid: Pid) -> Result<bool> {
-        self.record(format!("interrupt {pid}"));
+        self.record(Action::Interrupt(pid));
         Ok(!self.dead.borrow().contains(&pid))
     }
 
     fn detach(&self, pid: Pid, signal: Option<Signal>) -> Result<bool> {
-        let sig = signal.map_or_else(
-            || "None".to_owned(),
-            |s| format!("Some({})", s.name_for(self.target().os)),
-        );
-        self.record(format!("detach {pid} {sig}"));
+        self.record(Action::Detach { pid, signal });
 
         Ok(self.reach(pid, "detach").is_ok())
     }
 
     fn kill(&self, pid: ProcessId, signal: Signal) -> Result<()> {
         self.fail_at("kill")?;
-        self.record(format!(
-            "kill {} {}",
-            pid.get(),
-            signal.name_for(self.target().os)
-        ));
+        self.record(Action::Kill { pid, signal });
         Ok(())
     }
 
@@ -755,7 +904,11 @@ impl ControlOps for FakeTrace {
     }
 
     fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()> {
-        self.record(format!("write_word {pid} {address:#x} {value:#x}"));
+        self.record(Action::WriteWord {
+            pid,
+            address,
+            value,
+        });
 
         if let Some(remaining) = self.memory_write_failure.borrow_mut().as_mut() {
             if *remaining == 0 {
@@ -767,11 +920,7 @@ impl ControlOps for FakeTrace {
     }
 
     fn continue_execution(&self, pid: Pid, signal: Option<Signal>) -> Result<()> {
-        let sig = signal.map_or_else(
-            || "None".to_owned(),
-            |s| format!("Some({})", s.name_for(self.target().os)),
-        );
-        self.record(format!("continue {pid} {sig}"));
+        self.record(Action::Continue { pid, signal });
 
         if self.vanished.borrow().contains(&pid) {
             return Err(backend_error(TargetError::System(Errno::ESRCH)));
@@ -793,17 +942,17 @@ impl ControlOps for FakeTrace {
     }
 
     fn continue_during_shutdown(&self, pid: Pid) -> Result<()> {
-        self.record(format!("continue {pid} to shut down"));
+        self.record(Action::ContinueShutdown(pid));
         Ok(())
     }
 
     fn step(&self, pid: Pid, _signal: Option<Signal>) -> Result<()> {
-        self.record(format!("step {pid}"));
+        self.record(Action::Step(pid));
         Ok(())
     }
 
     fn continue_to_syscall(&self, pid: Pid, _signal: Option<Signal>) -> Result<()> {
-        self.record(format!("continue_to_syscall {pid}"));
+        self.record(Action::ContinueToSyscall(pid));
         Ok(())
     }
 
@@ -812,15 +961,15 @@ impl ControlOps for FakeTrace {
     }
 
     fn set_registers(&self, pid: Pid, registers: Registers) -> Result<()> {
-        self.record(format!(
-            "set_registers {pid} rip={:#x}",
-            registers.program_counter().get()
-        ));
+        self.record(Action::SetPc {
+            pid,
+            pc: registers.program_counter().get(),
+        });
         self.reach(pid, "set_registers")
     }
 
     fn set_options(&self, pid: Pid, _exit_kill: bool) -> Result<()> {
-        self.record(format!("set_options {pid}"));
+        self.record(Action::SetOptions(pid));
         self.reach(pid, "set_options")?;
 
         if self.vanished.borrow().contains(&pid) {
@@ -847,7 +996,7 @@ impl ControlOps for FakeTrace {
     }
 
     fn request_stop(&self, _process: ProcessId, thread: Pid) -> Result<()> {
-        self.record(format!("request_stop {thread}"));
+        self.record(Action::RequestStop(thread));
 
         if self.vanished.borrow().contains(&thread) {
             return Err(backend_error(TargetError::System(Errno::ESRCH)));
@@ -879,7 +1028,7 @@ impl ControlOps for FakeTrace {
     }
 
     fn read_debug_register(&self, pid: Pid, index: usize) -> std::result::Result<u64, Errno> {
-        self.record(format!("read {pid} dr{index}"));
+        self.record(Action::ReadDebugReg { pid, index });
 
         if self.reach(pid, "read_debug_register").is_err() {
             return Err(Errno::ESRCH);
@@ -894,7 +1043,7 @@ impl ControlOps for FakeTrace {
         index: usize,
         value: u64,
     ) -> std::result::Result<(), Errno> {
-        self.record(format!("write {pid} dr{index}={value:#x}"));
+        self.record(Action::WriteDebugReg { pid, index, value });
 
         if let Some(&error) = self.refusals.borrow().get(&(pid, index)) {
             return Err(error);
@@ -934,7 +1083,7 @@ impl ControlOps for FakeTrace {
             return Ok(());
         }
 
-        self.record(format!("install_site {address}"));
+        self.record(Action::InstallSite(address));
         let trap = crate::arch::SavedTrap::trap_for(self.target().architecture);
         self.put_trap_bytes(address, trap.as_slice());
         sites.insert(
@@ -956,7 +1105,7 @@ impl ControlOps for FakeTrace {
         lift: Lift,
     ) -> Result<()> {
         self.reach(pid, "lift_breakpoint")?;
-        self.record(format!("remove_site {address}"));
+        self.record(Action::RemoveSite(address));
         self.put_trap_bytes(address, self.personality.nop_trap().as_slice());
         sites.get_mut(&address).expect("known site").trap = Trap::Lifted(lift);
         Ok(())
@@ -969,7 +1118,7 @@ impl ControlOps for FakeTrace {
         address: VirtualAddress,
     ) -> Result<()> {
         self.reach(pid, "reinstall_breakpoint")?;
-        self.record(format!("reinstall_site {address}"));
+        self.record(Action::ReinstallSite(address));
         let trap = crate::arch::SavedTrap::trap_for(self.target().architecture);
         self.put_trap_bytes(address, trap.as_slice());
         sites.get_mut(&address).expect("known site").trap = Trap::Installed;
@@ -983,7 +1132,7 @@ impl ControlOps for FakeTrace {
         address: VirtualAddress,
     ) -> Result<BreakpointSite> {
         self.reach(pid, "remove_breakpoint")?;
-        self.record(format!("remove_site {address}"));
+        self.record(Action::RemoveSite(address));
         self.put_trap_bytes(address, self.personality.nop_trap().as_slice());
         Ok(sites.remove(&address).expect("known site"))
     }
@@ -991,7 +1140,7 @@ impl ControlOps for FakeTrace {
 
 impl ProcessDiscovery for FakeTrace {
     fn spawn(&self, _executable: &Path, _options: LaunchOptions) -> Result<ProcessId> {
-        self.record("spawn".to_owned());
+        self.record(Action::Spawn);
         Ok(ProcessId::new(7000))
     }
 
@@ -1057,11 +1206,7 @@ impl ProcessDiscovery for FakeTrace {
         modules: &[(PathBuf, crate::ModuleImageId)],
         _search: &crate::debug_info::DebugFileSearch,
     ) -> Vec<Result<DebugInfo>> {
-        let names = modules
-            .iter()
-            .map(|(path, id)| format!("{}#{}", path.display(), id.get()))
-            .collect::<Vec<_>>();
-        self.record(format!("load_modules {}", names.join(" ")));
+        self.record(Action::LoadModules(modules.to_vec()));
         modules
             .iter()
             .map(|(path, id)| {

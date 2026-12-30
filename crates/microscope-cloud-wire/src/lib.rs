@@ -26,6 +26,12 @@ pub mod wire;
 
 pub use args::{AgentArgs, AgentCommand};
 pub use tls::{tls_config, tls13_crypto_provider};
+pub use wire::{
+    AgentKind, BootId, Cloud, ENROLL_KEY_LEN, EnrollKey, EnrollKeyError, EnrollRequest, ErrorBody,
+    ErrorCode, Interface, Inventory, InventoryHash, KeyAlg, KeyPair, Kubernetes, Network, Previous,
+    PreviousReason, PreviousRun, Primary, PublicKey, RefreshRequest, RekeyRequest, Signature,
+    TokenResponse, fingerprint,
+};
 
 /// Lowercase hex-encoded SHA-256 digest of `bytes`.
 #[must_use]

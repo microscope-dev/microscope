@@ -7,129 +7,88 @@
 use std::hash::BuildHasher as _;
 
 use gimli::ValueType;
-use zerocopy::little_endian::{U16, U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use super::{Builder, Image, NONE, Record, Span, TableKind};
+use super::{Builder, Image, NONE, TableKind};
 use microscope_core::{AddressRange, ImageAddress};
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ExpressionRecord {
-    pub bytes: U32,
-    pub length: U32,
+#[derive(Debug, Clone, Default, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct LocationsBlob {
+    pub bytes: Vec<u8>,
+    pub expressions: Vec<ExpressionEntry>,
+    pub addresses: Vec<(u64, u64)>,
+    pub procedures: Vec<ProcedureEntry>,
+    pub lists: Vec<(u32, u32)>,
+    pub entries: Vec<LocationEntry>,
+    pub units: Vec<EvaluationUnitEntry>,
+    pub base_types: Vec<BaseTypeEntry>,
+}
 
-    pub unit: U32,
-
-    pub addresses: Span<IndexedAddressRecord>,
-
-    pub procedures: Span<ProcedureRecord>,
-
-    pub version: U16,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct ExpressionEntry {
+    pub bytes_start: u32,
+    pub bytes_len: u32,
+    pub unit: u32,
+    pub addresses_first: u32,
+    pub addresses_count: u32,
+    pub procedures_first: u32,
+    pub procedures_count: u32,
+    pub version: u16,
     pub address_size: u8,
-
-    pub dwarf64: u8,
+    pub dwarf64: bool,
 }
 
-impl Record for ExpressionRecord {
-    const KIND: TableKind = TableKind::Expressions;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct ProcedureEntry {
+    pub offset: u64,
+    pub list: Option<u32>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct IndexedAddressRecord {
-    pub index: U64,
-    pub address: U64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct LocationEntry {
+    pub start: u64,
+    pub end: u64,
+    pub expression: u32,
+    pub is_default: bool,
 }
 
-impl Record for IndexedAddressRecord {
-    const KIND: TableKind = TableKind::IndexedAddresses;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct EvaluationUnitEntry {
+    pub offset: Option<u64>,
+    pub base_types_first: u32,
+    pub base_types_count: u32,
+    pub language: Option<u16>,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ProcedureRecord {
-    pub offset: U64,
-
-    pub list: U32,
-}
-
-impl Record for ProcedureRecord {
-    const KIND: TableKind = TableKind::Procedures;
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct LocationListRecord {
-    pub entries: Span<LocationEntryRecord>,
-}
-
-impl Record for LocationListRecord {
-    const KIND: TableKind = TableKind::LocationLists;
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct LocationEntryRecord {
-    pub start: U64,
-    pub end: U64,
-    pub expression: U32,
-
-    pub flags: u8,
-}
-
-impl Record for LocationEntryRecord {
-    const KIND: TableKind = TableKind::LocationEntries;
-}
-
-pub const DEFAULT: u8 = 1;
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct EvaluationUnitRecord {
-    pub offset: U64,
-
-    pub base_types: Span<BaseTypeRecord>,
-
-    pub language: U16,
-    pub flags: u8,
-}
-
-impl Record for EvaluationUnitRecord {
-    const KIND: TableKind = TableKind::EvaluationUnits;
-}
-
-pub mod unit_flags {
-    pub const OFFSET: u8 = 1 << 0;
-
-    pub const LANGUAGE: u8 = 1 << 1;
-
-    pub const ALL: u8 = OFFSET | LANGUAGE;
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct BaseTypeRecord {
-    pub offset: U64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct BaseTypeEntry {
+    pub offset: u64,
     pub value_type: u8,
 }
 
-impl Record for BaseTypeRecord {
-    const KIND: TableKind = TableKind::BaseTypes;
+impl LocationsBlob {
+    const fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+            && self.expressions.is_empty()
+            && self.addresses.is_empty()
+            && self.procedures.is_empty()
+            && self.lists.is_empty()
+            && self.entries.is_empty()
+            && self.units.is_empty()
+            && self.base_types.is_empty()
+    }
+
+    const fn estimated_bytes(&self) -> usize {
+        self.bytes.len()
+            + self.expressions.len() * size_of::<ArchivedExpressionEntry>()
+            + self.addresses.len() * size_of::<(rkyv::rend::u64_le, rkyv::rend::u64_le)>()
+            + self.procedures.len() * size_of::<ArchivedProcedureEntry>()
+            + self.lists.len() * size_of::<(rkyv::rend::u32_le, rkyv::rend::u32_le)>()
+            + self.entries.len() * size_of::<ArchivedLocationEntry>()
+            + self.units.len() * size_of::<ArchivedEvaluationUnitEntry>()
+            + self.base_types.len() * size_of::<ArchivedBaseTypeEntry>()
+            + size_of::<ArchivedLocationsBlob>()
+            + 128
+    }
 }
 
 const VALUE_TYPES: [ValueType; 10] = [
@@ -161,14 +120,7 @@ pub struct EvaluationUnit {
 
 #[derive(Debug, Default, Clone)]
 pub struct LocationsBuilder {
-    bytes: Vec<u8>,
-    expressions: Vec<ExpressionRecord>,
-    addresses: Vec<IndexedAddressRecord>,
-    procedures: Vec<ProcedureRecord>,
-    lists: Vec<LocationListRecord>,
-    entries: Vec<LocationEntryRecord>,
-    units: Vec<EvaluationUnitRecord>,
-    base_types: Vec<BaseTypeRecord>,
+    blob: LocationsBlob,
     pooled_expressions: super::strings::Pooled,
     pooled_lists: super::strings::Pooled,
 
@@ -191,6 +143,12 @@ fn index(length: usize) -> Result<u32, TooLarge> {
         .ok_or(TooLarge)
 }
 
+fn slice_bounds(first: u32, count: u32, len: usize) -> bool {
+    (first as usize)
+        .checked_add(count as usize)
+        .is_some_and(|end| end <= len)
+}
+
 /// Lookups may scan this many times the pool's lists before indexing it.
 const SCAN_BUDGET: usize = 4;
 
@@ -203,35 +161,26 @@ impl LocationsBuilder {
         let mut base_types = unit.base_types.clone();
         base_types.sort_unstable_by_key(|(offset, _)| *offset);
         base_types.dedup_by_key(|(offset, _)| *offset);
-        let first = index(self.base_types.len())?;
+        let first = index(self.blob.base_types.len())?;
 
         for (offset, value_type) in &base_types {
             let code = VALUE_TYPES
                 .iter()
                 .position(|known| known == value_type)
                 .ok_or(TooLarge)?;
-            self.base_types.push(BaseTypeRecord {
-                offset: (*offset).into(),
+            self.blob.base_types.push(BaseTypeEntry {
+                offset: *offset,
                 value_type: u8::try_from(code + 1).map_err(|_| TooLarge)?,
             });
         }
 
-        let mut flags = 0;
-        if unit.offset.is_some() {
-            flags |= unit_flags::OFFSET;
-        }
-
-        if unit.language.is_some() {
-            flags |= unit_flags::LANGUAGE;
-        }
-
-        self.units.push(EvaluationUnitRecord {
-            offset: unit.offset.unwrap_or(0).into(),
-            base_types: Span::new(first, index(base_types.len())?),
-            language: unit.language.map_or(0, |language| language.0).into(),
-            flags,
+        self.blob.units.push(EvaluationUnitEntry {
+            offset: unit.offset,
+            base_types_first: first,
+            base_types_count: index(base_types.len())?,
+            language: unit.language.map(|language| language.0),
         });
-        index(self.units.len() - 1)
+        index(self.blob.units.len() - 1)
     }
 
     pub fn expression(
@@ -271,34 +220,30 @@ impl LocationsBuilder {
             return Ok(ExpressionId(id));
         }
 
-        let id = index(self.expressions.len())?;
-        let record = ExpressionRecord {
-            bytes: index(self.bytes.len())?.into(),
-            length: index(bytes.len())?.into(),
-            unit: unit.into(),
-            addresses: Span::new(index(self.addresses.len())?, index(addresses.len())?),
-            procedures: Span::new(index(self.procedures.len())?, index(procedures.len())?),
-            version: encoding.version.into(),
+        let id = index(self.blob.expressions.len())?;
+        let record = ExpressionEntry {
+            bytes_start: index(self.blob.bytes.len())?,
+            bytes_len: index(bytes.len())?,
+            unit,
+            addresses_first: index(self.blob.addresses.len())?,
+            addresses_count: index(addresses.len())?,
+            procedures_first: index(self.blob.procedures.len())?,
+            procedures_count: index(procedures.len())?,
+            version: encoding.version,
             address_size: encoding.address_size,
-            dwarf64: u8::from(encoding.format == gimli::Format::Dwarf64),
+            dwarf64: encoding.format == gimli::Format::Dwarf64,
         };
 
-        self.bytes.extend_from_slice(bytes);
-        index(self.bytes.len())?;
-        self.addresses.extend(
-            addresses
-                .iter()
-                .map(|(index, address)| IndexedAddressRecord {
-                    index: (*index).into(),
-                    address: (*address).into(),
-                }),
-        );
-        self.procedures
-            .extend(procedures.iter().map(|(offset, list)| ProcedureRecord {
-                offset: (*offset).into(),
-                list: list.map_or(NONE, |list| list.0).into(),
+        self.blob.bytes.extend_from_slice(bytes);
+        index(self.blob.bytes.len())?;
+        self.blob.addresses.extend_from_slice(&addresses);
+        self.blob
+            .procedures
+            .extend(procedures.iter().map(|&(offset, list)| ProcedureEntry {
+                offset,
+                list: list.map(|list| list.0),
             }));
-        self.expressions.push(record);
+        self.blob.expressions.push(record);
         self.pooled_expressions.insert(hash, id);
         Ok(ExpressionId(id))
     }
@@ -324,11 +269,11 @@ impl LocationsBuilder {
             return Ok(LocationListId(id));
         }
 
-        let unindexed = self.indexed_lists..self.lists.len();
+        let unindexed = self.indexed_lists..self.blob.lists.len();
         if !unindexed.is_empty() {
             // Scanning a row costs far less than hashing it in, so a rare
             // lookup scans, up to a budget that keeps many from going quadratic.
-            if self.scanned_lists + unindexed.len() <= SCAN_BUDGET * self.lists.len() {
+            if self.scanned_lists + unindexed.len() <= SCAN_BUDGET * self.blob.lists.len() {
                 self.scanned_lists += unindexed.len();
                 #[expect(
                     clippy::cast_possible_truncation,
@@ -352,7 +297,7 @@ impl LocationsBuilder {
 
         let id = self.push_list(entries)?;
         self.pooled_lists.insert(hash, id.0);
-        self.indexed_lists = self.lists.len();
+        self.indexed_lists = self.blob.lists.len();
         Ok(id)
     }
 
@@ -360,21 +305,19 @@ impl LocationsBuilder {
         &mut self,
         entries: &[(Option<AddressRange<ImageAddress>>, ExpressionId)],
     ) -> Result<LocationListId, TooLarge> {
-        let id = LocationListId(index(self.lists.len())?);
-        self.lists.push(LocationListRecord {
-            entries: Span::new(index(self.entries.len())?, index(entries.len())?),
-        });
-        self.entries.extend(
-            entries
-                .iter()
-                .map(|(range, expression)| LocationEntryRecord {
-                    start: range.map_or(0, |range| range.start.get()).into(),
-                    end: range.map_or(0, |range| range.end.get()).into(),
-                    expression: expression.0.into(),
-                    flags: if range.is_none() { DEFAULT } else { 0 },
-                }),
-        );
-        index(self.entries.len())?;
+        let id = LocationListId(index(self.blob.lists.len())?);
+        self.blob
+            .lists
+            .push((index(self.blob.entries.len())?, index(entries.len())?));
+        self.blob
+            .entries
+            .extend(entries.iter().map(|(range, expression)| LocationEntry {
+                start: range.map_or(0, |range| range.start.get()),
+                end: range.map_or(0, |range| range.end.get()),
+                expression: expression.0,
+                is_default: range.is_none(),
+            }));
+        index(self.blob.entries.len())?;
 
         if entries.is_empty() && self.empty_list.is_none() {
             self.empty_list = Some(id);
@@ -386,7 +329,7 @@ impl LocationsBuilder {
     /// Adds the lists `absorb` appended to `pooled_lists`.
     fn index_lists(&mut self) {
         let mut entries = Vec::new();
-        for row in self.indexed_lists..self.lists.len() {
+        for row in self.indexed_lists..self.blob.lists.len() {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "`push_list` checks every row fits"
@@ -402,23 +345,23 @@ impl LocationsBuilder {
             self.pooled_lists.insert(list_hash(&entries), id.0);
         }
 
-        self.indexed_lists = self.lists.len();
+        self.indexed_lists = self.blob.lists.len();
     }
 
     #[must_use]
     pub const fn counts(&self) -> (usize, usize) {
-        (self.expressions.len(), self.lists.len())
+        (self.blob.expressions.len(), self.blob.lists.len())
     }
 
     #[must_use]
     pub fn largest_table(&self) -> usize {
         [
-            self.bytes.len(),
-            self.expressions.len(),
-            self.addresses.len(),
-            self.procedures.len(),
-            self.lists.len(),
-            self.entries.len(),
+            self.blob.bytes.len(),
+            self.blob.expressions.len(),
+            self.blob.addresses.len(),
+            self.blob.procedures.len(),
+            self.blob.lists.len(),
+            self.blob.entries.len(),
         ]
         .into_iter()
         .max()
@@ -435,17 +378,23 @@ impl LocationsBuilder {
         other: &Self,
     ) -> Result<(Vec<ExpressionId>, Vec<LocationListId>), TooLarge> {
         let tables = other.tables();
-        let expressions_before = self.expressions.len();
-        let mut expressions = Vec::with_capacity(other.expressions.len());
-        let mut lists = Vec::<LocationListId>::with_capacity(other.lists.len());
+        let expressions_before = self.blob.expressions.len();
+        let mut expressions = Vec::with_capacity(other.blob.expressions.len());
+        let mut lists = Vec::<LocationListId>::with_capacity(other.blob.lists.len());
         let mut procedures = Vec::new();
         let mut entries = Vec::new();
 
-        while expressions.len() < other.expressions.len() || lists.len() < other.lists.len() {
-            if let Some(record) = other.expressions.get(expressions.len()) {
-                let called = record.procedures.rows(&other.procedures);
+        while expressions.len() < other.blob.expressions.len()
+            || lists.len() < other.blob.lists.len()
+        {
+            if let Some(record) = other.blob.expressions.get(expressions.len()) {
+                let first = record.procedures_first as usize;
+                let end = first + record.procedures_count as usize;
+                let called = other.blob.procedures.get(first..end).unwrap_or_default();
                 if called.iter().all(|procedure| {
-                    procedure.list.get() == NONE || (procedure.list.get() as usize) < lists.len()
+                    procedure
+                        .list
+                        .is_none_or(|list| (list as usize) < lists.len())
                 }) {
                     let expression = tables.expression(ExpressionId(index(expressions.len())?));
                     #[expect(
@@ -500,57 +449,49 @@ impl LocationsBuilder {
     }
 
     #[must_use]
-    pub fn tables(&self) -> LocationTables<'_> {
-        LocationTables {
-            bytes: &self.bytes,
-            expressions: &self.expressions,
-            addresses: &self.addresses,
-            procedures: &self.procedures,
-            lists: &self.lists,
-            entries: &self.entries,
-            units: &self.units,
-            base_types: &self.base_types,
-        }
+    pub const fn tables(&self) -> LocationTables<'_> {
+        LocationTables { data: &self.blob }
     }
 
-    pub fn add_to<'a>(&'a self, builder: &mut Builder<'a>) {
+    pub fn add_to(&self, builder: &mut Builder<'_>) -> Result<(), TooLarge> {
+        if self.blob.is_empty() {
+            return Ok(());
+        }
+
         builder
-            .bytes(TableKind::ExpressionBytes, self.bytes.clone())
-            .table(&self.expressions)
-            .table(&self.addresses)
-            .table(&self.procedures)
-            .table(&self.lists)
-            .table(&self.entries)
-            .table(&self.units)
-            .table(&self.base_types);
+            .rkyv_with_capacity(
+                TableKind::Locations,
+                &self.blob,
+                self.blob.estimated_bytes(),
+            )
+            .map_err(|_| TooLarge)?;
+        Ok(())
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct LocationTables<'a> {
-    bytes: &'a [u8],
-    expressions: &'a [ExpressionRecord],
-    addresses: &'a [IndexedAddressRecord],
-    procedures: &'a [ProcedureRecord],
-    lists: &'a [LocationListRecord],
-    entries: &'a [LocationEntryRecord],
-    units: &'a [EvaluationUnitRecord],
-    base_types: &'a [BaseTypeRecord],
+    data: &'a LocationsBlob,
 }
 
 impl<'a> LocationTables<'a> {
     #[must_use]
     pub fn new(image: &'a Image) -> Self {
-        Self {
-            bytes: image.bytes(TableKind::ExpressionBytes),
-            expressions: image.table(),
-            addresses: image.table(),
-            procedures: image.table(),
-            lists: image.table(),
-            entries: image.table(),
-            units: image.table(),
-            base_types: image.table(),
-        }
+        let data = image
+            .caches()
+            .locations
+            .get_or_init(|| image.decode_rkyv(TableKind::Locations).unwrap_or_default());
+        Self { data }
+    }
+
+    #[must_use]
+    pub const fn expression_count(self) -> usize {
+        self.data.expressions.len()
+    }
+
+    #[must_use]
+    pub const fn list_count(self) -> usize {
+        self.data.lists.len()
     }
 
     #[expect(
@@ -559,15 +500,15 @@ impl<'a> LocationTables<'a> {
                   against this table"
     )]
     #[must_use]
-    pub const fn expression(self, id: ExpressionId) -> Expression<'a> {
+    pub fn expression(self, id: ExpressionId) -> Expression<'a> {
         debug_assert!(
-            (id.0 as usize) < self.expressions.len(),
+            (id.0 as usize) < self.data.expressions.len(),
             "an expression id is outside its table"
         );
         Expression {
             tables: self,
             id,
-            record: &self.expressions[id.0 as usize],
+            record: &self.data.expressions[id.0 as usize],
         }
     }
 
@@ -579,36 +520,48 @@ impl<'a> LocationTables<'a> {
     #[must_use]
     pub fn list(self, id: LocationListId) -> LocationList<'a> {
         debug_assert!(
-            (id.0 as usize) < self.lists.len(),
+            (id.0 as usize) < self.data.lists.len(),
             "list {} is not one of {}",
             id.0,
-            self.lists.len()
+            self.data.lists.len()
         );
-        let record = &self.lists[id.0 as usize];
+        let (first, count) = self.data.lists[id.0 as usize];
+        let start = first as usize;
         LocationList {
             tables: self,
-            entries: record.entries.rows(self.entries),
+            entries: self
+                .data
+                .entries
+                .get(start..start + count as usize)
+                .unwrap_or_default(),
         }
     }
 
     #[must_use]
     pub fn unit_offset(self, unit: u32) -> Option<u64> {
-        let record = self.units.get(unit as usize)?;
-        (record.flags & unit_flags::OFFSET != 0).then(|| record.offset.get())
+        self.data.units.get(unit as usize)?.offset
     }
 
     #[must_use]
     pub fn unit_language(self, unit: u32) -> Option<gimli::DwLang> {
-        let record = self.units.get(unit as usize)?;
-        (record.flags & unit_flags::LANGUAGE != 0).then(|| gimli::DwLang(record.language.get()))
+        self.data
+            .units
+            .get(unit as usize)?
+            .language
+            .map(gimli::DwLang)
     }
 
     #[must_use]
     pub fn base_type(self, unit: u32, offset: u64) -> Option<ValueType> {
-        let record = self.units.get(unit as usize)?;
-        let types = record.base_types.rows(self.base_types);
+        let record = self.data.units.get(unit as usize)?;
+        let start = record.base_types_first as usize;
+        let types = self
+            .data
+            .base_types
+            .get(start..start + record.base_types_count as usize)
+            .unwrap_or_default();
         let found = types
-            .binary_search_by_key(&offset, |record| record.offset.get())
+            .binary_search_by_key(&offset, |record| record.offset)
             .ok()?;
         let code = usize::from(types.get(found)?.value_type);
         VALUE_TYPES.get(code.checked_sub(1)?).copied()
@@ -619,7 +572,7 @@ impl<'a> LocationTables<'a> {
 pub struct Expression<'a> {
     tables: LocationTables<'a>,
     id: ExpressionId,
-    record: &'a ExpressionRecord,
+    record: &'a ExpressionEntry,
 }
 
 impl<'a> Expression<'a> {
@@ -628,19 +581,19 @@ impl<'a> Expression<'a> {
         self.id
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "expression validation checks every record's bytes lie within the pool"
-    )]
     #[must_use]
     pub fn bytes(self) -> &'a [u8] {
-        let start = self.record.bytes.get() as usize;
-        &self.tables.bytes[start..start + self.record.length.get() as usize]
+        let start = self.record.bytes_start as usize;
+        self.tables
+            .data
+            .bytes
+            .get(start..start + self.record.bytes_len as usize)
+            .unwrap_or_default()
     }
 
     #[must_use]
     pub const fn unit(self) -> u32 {
-        self.record.unit.get()
+        self.record.unit
     }
 
     #[must_use]
@@ -656,58 +609,65 @@ impl<'a> Expression<'a> {
     #[must_use]
     pub const fn encoding(self) -> gimli::Encoding {
         gimli::Encoding {
-            format: if self.record.dwarf64 == 0 {
-                gimli::Format::Dwarf32
-            } else {
+            format: if self.record.dwarf64 {
                 gimli::Format::Dwarf64
+            } else {
+                gimli::Format::Dwarf32
             },
-            version: self.record.version.get(),
+            version: self.record.version,
             address_size: self.record.address_size,
         }
     }
 
-    fn address_records(self) -> &'a [IndexedAddressRecord] {
-        self.record.addresses.rows(self.tables.addresses)
+    fn address_records(self) -> &'a [(u64, u64)] {
+        let start = self.record.addresses_first as usize;
+        self.tables
+            .data
+            .addresses
+            .get(start..start + self.record.addresses_count as usize)
+            .unwrap_or_default()
     }
 
-    fn procedure_records(self) -> &'a [ProcedureRecord] {
-        self.record.procedures.rows(self.tables.procedures)
+    fn procedure_records(self) -> &'a [ProcedureEntry] {
+        let start = self.record.procedures_first as usize;
+        self.tables
+            .data
+            .procedures
+            .get(start..start + self.record.procedures_count as usize)
+            .unwrap_or_default()
     }
 
     pub fn addresses(self) -> impl Iterator<Item = (u64, u64)> + 'a {
-        self.address_records()
-            .iter()
-            .map(|record| (record.index.get(), record.address.get()))
+        self.address_records().iter().copied()
     }
 
     pub fn procedures(self) -> impl Iterator<Item = (u64, Option<LocationListId>)> + 'a {
-        self.procedure_records().iter().map(|record| {
-            (
-                record.offset.get(),
-                (record.list.get() != NONE).then(|| LocationListId(record.list.get())),
-            )
-        })
+        self.procedure_records()
+            .iter()
+            .map(|record| (record.offset, record.list.map(LocationListId)))
     }
 
     #[must_use]
     pub fn indexed_address(self, index: u64) -> Option<u64> {
         let records = self.address_records();
-        let found = records
-            .binary_search_by_key(&index, |record| record.index.get())
-            .ok()?;
-        Some(records.get(found)?.address.get())
+        let found = records.binary_search_by_key(&index, |&(key, _)| key).ok()?;
+        Some(records.get(found)?.1)
     }
 
     #[must_use]
     pub fn procedure(self, offset: u64) -> Option<Procedure<'a>> {
         let records = self.procedure_records();
         let found = records
-            .binary_search_by_key(&offset, |record| record.offset.get())
+            .binary_search_by_key(&offset, |record| record.offset)
             .ok()?;
-        Some(match records.get(found)?.list.get() {
-            NONE => Procedure::Unlocated,
-            list => Procedure::Located(self.tables.list(LocationListId(list))),
-        })
+        Some(
+            records
+                .get(found)?
+                .list
+                .map_or(Procedure::Unlocated, |list| {
+                    Procedure::Located(self.tables.list(LocationListId(list)))
+                }),
+        )
     }
 }
 
@@ -731,7 +691,7 @@ impl<'a> Procedure<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct LocationList<'a> {
     tables: LocationTables<'a>,
-    entries: &'a [LocationEntryRecord],
+    entries: &'a [LocationEntry],
 }
 
 impl<'a> LocationList<'a> {
@@ -741,13 +701,13 @@ impl<'a> LocationList<'a> {
     ) -> impl ExactSizeIterator<Item = (Option<AddressRange<ImageAddress>>, Expression<'a>)> + 'a
     {
         self.entries.iter().map(move |entry| {
-            let range = (entry.flags & DEFAULT == 0).then(|| AddressRange {
-                start: ImageAddress::new(entry.start.get()),
-                end: ImageAddress::new(entry.end.get()),
+            let range = (!entry.is_default).then(|| AddressRange {
+                start: ImageAddress::new(entry.start),
+                end: ImageAddress::new(entry.end),
             });
             (
                 range,
-                self.tables.expression(ExpressionId(entry.expression.get())),
+                self.tables.expression(ExpressionId(entry.expression)),
             )
         })
     }
@@ -758,70 +718,89 @@ impl<'a> LocationList<'a> {
     }
 }
 
+pub(super) fn counts(image: &Image) -> Result<(usize, usize), String> {
+    Ok(image
+        .access_rkyv::<LocationsBlob>(TableKind::Locations)?
+        .map_or((0, 0), |blob| (blob.expressions.len(), blob.lists.len())))
+}
+
 pub(super) fn validate(image: &Image) -> Result<(), String> {
-    let tables = LocationTables::new(image);
-    if !tables.units.iter().all(|unit| {
-        unit.flags & !unit_flags::ALL == 0
-            && (unit.flags & unit_flags::OFFSET != 0 || unit.offset.get() == 0)
-            && (unit.flags & unit_flags::LANGUAGE != 0 || unit.language.get() == 0)
-            && unit.base_types.within(tables.base_types.len())
-            && {
-                let types = unit.base_types.rows(tables.base_types);
-                types
-                    .iter()
-                    .all(|record| (1..=VALUE_TYPES.len()).contains(&usize::from(record.value_type)))
-                    && types
-                        .is_sorted_by(|earlier, later| earlier.offset.get() < later.offset.get())
-            }
+    let Some(blob) = image.access_rkyv::<LocationsBlob>(TableKind::Locations)? else {
+        return Ok(());
+    };
+
+    if !blob.units.iter().all(|unit| {
+        let first = unit.base_types_first.to_native();
+        let count = unit.base_types_count.to_native();
+        slice_bounds(first, count, blob.base_types.len()) && {
+            let start = first as usize;
+            let types = blob
+                .base_types
+                .get(start..start + count as usize)
+                .unwrap_or_default();
+            types
+                .iter()
+                .all(|record| (1..=VALUE_TYPES.len()).contains(&usize::from(record.value_type)))
+                && types.is_sorted_by(|earlier, later| {
+                    earlier.offset.to_native() < later.offset.to_native()
+                })
+        }
     }) {
         return Err("an evaluation unit is malformed".into());
     }
 
-    if !tables
+    if !blob
         .lists
         .iter()
-        .all(|list| list.entries.within(tables.entries.len()))
-        || !tables.entries.iter().all(|entry| {
-            (entry.expression.get() as usize) < tables.expressions.len()
-                && match entry.flags {
-                    DEFAULT => entry.start.get() == 0 && entry.end.get() == 0,
-                    0 => entry.start.get() < entry.end.get(),
-                    _ => false,
+        .all(|list| slice_bounds(list.0.to_native(), list.1.to_native(), blob.entries.len()))
+        || !blob.entries.iter().all(|entry| {
+            (entry.expression.to_native() as usize) < blob.expressions.len()
+                && if entry.is_default {
+                    entry.start.to_native() == 0 && entry.end.to_native() == 0
+                } else {
+                    entry.start.to_native() < entry.end.to_native()
                 }
         })
     {
         return Err("a location list is malformed".into());
     }
 
-    if !tables.expressions.iter().all(|record| {
-        (record.unit.get() as usize) < tables.units.len()
-            && (2..=5).contains(&record.version.get())
+    if !blob.expressions.iter().all(|record| {
+        let addresses_first = record.addresses_first.to_native();
+        let addresses_count = record.addresses_count.to_native();
+        let procedures_first = record.procedures_first.to_native();
+        let procedures_count = record.procedures_count.to_native();
+        (record.unit.to_native() as usize) < blob.units.len()
+            && (2..=5).contains(&record.version.to_native())
             && matches!(record.address_size, 1 | 2 | 4 | 8)
-            && record.dwarf64 <= 1
-            && (record.bytes.get() as usize)
-                .checked_add(record.length.get() as usize)
-                .is_some_and(|end| end <= tables.bytes.len())
-            && record.addresses.within(tables.addresses.len())
-            && record.procedures.within(tables.procedures.len())
+            && slice_bounds(
+                record.bytes_start.to_native(),
+                record.bytes_len.to_native(),
+                blob.bytes.len(),
+            )
+            && slice_bounds(addresses_first, addresses_count, blob.addresses.len())
+            && slice_bounds(procedures_first, procedures_count, blob.procedures.len())
             && {
-                record
-                    .addresses
-                    .rows(tables.addresses)
-                    .is_sorted_by(|earlier, later| earlier.index.get() < later.index.get())
+                let start = addresses_first as usize;
+                blob.addresses
+                    .get(start..start + addresses_count as usize)
+                    .unwrap_or_default()
+                    .is_sorted_by(|earlier, later| earlier.0.to_native() < later.0.to_native())
             }
             && {
-                record
+                let start = procedures_first as usize;
+                let procedures = blob
                     .procedures
-                    .rows(tables.procedures)
-                    .iter()
-                    .all(|procedure| {
-                        procedure.list.get() == NONE
-                            || (procedure.list.get() as usize) < tables.lists.len()
-                    })
-                    && record
-                        .procedures
-                        .rows(tables.procedures)
-                        .is_sorted_by(|earlier, later| earlier.offset.get() < later.offset.get())
+                    .get(start..start + procedures_count as usize)
+                    .unwrap_or_default();
+                procedures.iter().all(|procedure| {
+                    procedure
+                        .list
+                        .as_ref()
+                        .is_none_or(|list| (list.to_native() as usize) < blob.lists.len())
+                }) && procedures.is_sorted_by(|earlier, later| {
+                    earlier.offset.to_native() < later.offset.to_native()
+                })
             }
     }) {
         return Err("an expression is malformed".into());

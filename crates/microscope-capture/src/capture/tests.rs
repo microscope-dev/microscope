@@ -1,4 +1,5 @@
 use super::builder::{InterpretedPlace, LineInput};
+use super::fixture::CaptureFixture;
 use super::*;
 use crate::model::{Pid, Tid};
 
@@ -437,13 +438,13 @@ fn a_tid_reused_as_its_thread_ends_is_that_thread() {
 }
 
 fn weighing(weight: u64, padding: usize) -> Capture {
-    let mut builder = CaptureBuilder::new();
-    builder.string(&"p".repeat(padding));
-    let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
-    let frame = builder.frame(FrameKind::Native, NONE, 0x10, 0);
-    let stack = builder.stack(&[frame]);
-    builder.sample(thread, 1, weight, stack, NONE);
-    builder.finish()
+    let mut f = CaptureFixture::empty();
+    f.builder_mut().string(&"p".repeat(padding));
+    let thread = f.thread(1, 1, None, 0);
+    let frame = f.builder_mut().frame(FrameKind::Native, NONE, 0x10, 0);
+    let stack = f.stack(&[frame]);
+    f.sample(thread, 1, weight, stack);
+    f.finish()
 }
 
 fn file_of(captures: &[Capture]) -> Vec<u8> {
@@ -513,49 +514,28 @@ proptest::proptest! {
 #[test]
 fn multi_event_samples_round_trip_and_filter_by_event() {
     use crate::analysis::{Granularity, Keys, Query};
-    use crate::capture::builder::LineInput;
 
-    let mut builder = CaptureBuilder::new();
-    builder.setting("weight", "cycles");
-    builder.setting("events", "cycles,branch-misses,cache-misses");
-    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
-    let f_branch = builder.frame(FrameKind::Native, NONE, 0x1000, 0);
-    let f_cache = builder.frame(FrameKind::Native, NONE, 0x2000, 0);
-    builder.symbolize(
-        f_branch,
-        NONE,
-        &[LineInput {
-            function: "branch_bound",
-            file: None,
-            line: 0,
-            column: 0,
-            declared: None,
-            role: 0,
-        }],
-    );
-    builder.symbolize(
-        f_cache,
-        NONE,
-        &[LineInput {
-            function: "cache_bound",
-            file: None,
-            line: 0,
-            column: 0,
-            declared: None,
-            role: 0,
-        }],
-    );
-    let s_branch = builder.stack(&[f_branch]);
-    let s_cache = builder.stack(&[f_cache]);
+    let mut f = CaptureFixture::empty();
+    f.setting("weight", "cycles")
+        .setting("events", "cycles,branch-misses,cache-misses");
+    let thread = f.thread(10, 10, None, 0);
+    let f_branch = f.frame_in(NONE, "branch_bound", None, 0, None);
+    let f_cache = f.frame_in(NONE, "cache_bound", None, 0, None);
+    let s_branch = f.stack(&[f_branch]);
+    let s_cache = f.stack(&[f_cache]);
 
-    builder.sample_with_event(thread, 100, 500, s_branch, NONE, 0);
-    builder.sample_with_event(thread, 110, 95, s_branch, NONE, 1);
-    builder.sample_with_event(thread, 120, 5, s_cache, NONE, 1);
-    builder.sample_with_event(thread, 130, 500, s_cache, NONE, 0);
-    builder.sample_with_event(thread, 140, 92, s_cache, NONE, 2);
-    builder.sample_with_event(thread, 150, 8, s_branch, NONE, 2);
+    for (time, weight, stack, event) in [
+        (100, 500, s_branch, 0),
+        (110, 95, s_branch, 1),
+        (120, 5, s_cache, 1),
+        (130, 500, s_cache, 0),
+        (140, 92, s_cache, 2),
+        (150, 8, s_branch, 2),
+    ] {
+        f.sample_with_event(thread, time, weight, stack, event);
+    }
 
-    let capture = builder.finish();
+    let capture = f.finish();
     assert_eq!(capture.sample_events, vec![0, 1, 1, 0, 2, 2]);
     let mut bytes = Vec::new();
     file::write(&capture, &mut bytes).expect("encode multi-event capture");
@@ -587,28 +567,21 @@ fn multi_event_samples_round_trip_and_filter_by_event() {
 
 #[test]
 fn absorb_remaps_indexed_process_settings_and_preserves_unindexed() {
-    let mut first = CaptureBuilder::new();
-    let p0 = first.process(Pid::new(100), 10);
-    first.setting("program", "/bin/first");
-    first.setting("command", "/bin/first --a");
-    first.setting(&format!("command {p0}"), "/bin/first --a");
-    first.setting(&format!("arguments {p0}"), "--a");
-    first.setting(&format!("argv {p0}"), "[\"/bin/first\",\"--a\"]");
-    let first = first.finish();
+    let build = |pid: u32, start: i64, prog: &str, arg: &str| {
+        let mut f = CaptureFixture::empty();
+        let p = f.process(pid, None, start);
+        let cmd = format!("{prog} {arg}");
+        f.setting("program", prog)
+            .setting("command", &cmd)
+            .setting(&format!("command {p}"), &cmd)
+            .setting(&format!("arguments {p}"), arg)
+            .setting(&format!("argv {p}"), &format!("[\"{prog}\",\"{arg}\"]"));
+        f.finish()
+    };
+    let first = build(100, 10, "/bin/first", "--a");
+    let second = build(200, 20, "/bin/second", "--b");
 
-    let mut second = CaptureBuilder::new();
-    let q0 = second.process(Pid::new(200), 20);
-    second.setting("program", "/bin/second");
-    second.setting("command", "/bin/second --b");
-    second.setting(&format!("command {q0}"), "/bin/second --b");
-    second.setting(&format!("arguments {q0}"), "--b");
-    second.setting(&format!("argv {q0}"), "[\"/bin/second\",\"--b\"]");
-    let second = second.finish();
-
-    let mut merged = CaptureBuilder::new();
-    merged.absorb(&first);
-    merged.absorb(&second);
-    let merged = merged.finish();
+    let merged = CaptureMerger::merge([&first, &second]).expect("merge");
 
     assert_eq!(merged.processes.len(), 2);
     assert_eq!(merged.setting("program"), Some("/bin/first"));
@@ -623,15 +596,15 @@ fn absorb_remaps_indexed_process_settings_and_preserves_unindexed() {
 
 #[test]
 fn compact_remaps_and_drops_indexed_process_settings() {
-    let mut builder = CaptureBuilder::new();
-    let p0 = builder.process(Pid::new(100), 10);
-    builder.process_exit(Pid::new(100), 20);
-    let p1 = builder.process(Pid::new(200), 50);
-    builder.setting("program", "/bin/root");
-    builder.setting(&format!("command {p0}"), "/bin/pruned");
-    builder.setting(&format!("command {p1}"), "/bin/kept");
-    builder.setting(&format!("arguments {p1}"), "--kept");
-    let capture = builder.finish();
+    let mut f = CaptureFixture::empty();
+    let p0 = f.process(100, None, 10);
+    f.builder_mut().process_exit(Pid::new(100), 20);
+    let p1 = f.process(200, None, 50);
+    f.setting("program", "/bin/root")
+        .setting(&format!("command {p0}"), "/bin/pruned")
+        .setting(&format!("command {p1}"), "/bin/kept")
+        .setting(&format!("arguments {p1}"), "--kept");
+    let capture = f.finish();
 
     let compacted = capture.compact((40, 100));
     assert_eq!(compacted.processes.len(), 1);
@@ -644,30 +617,20 @@ fn compact_remaps_and_drops_indexed_process_settings() {
 
 #[test]
 fn attribute_unsampled_attributes_missing_cycles_to_synthetic_kernel_frame() {
-    let mut builder = CaptureBuilder::new();
-    builder.setting("weight", "cycles");
-    let module = builder.module("/bin/app", None, [0; 16], 4096);
-    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
-    let compute = builder.frame(FrameKind::Native, module, 0x1000, 0);
-    builder.symbolize(
-        compute,
-        module,
-        &[LineInput {
-            function: "compute",
-            file: None,
-            line: 0,
-            column: 0,
-            declared: None,
-            role: 0,
-        }],
-    );
-    let stack = builder.stack(&[compute]);
-    builder.sample(thread, 100, 300, stack, NONE);
+    let mut f = CaptureFixture::empty();
+    f.setting("weight", "cycles");
+    let module = f.module("/bin/app", None, [0; 16], 4096);
+    let thread = f.thread(10, 10, None, 0);
+    let compute = f.frame_in(module, "compute", None, 0, None);
+    let stack = f.stack(&[compute]);
+    f.sample(thread, 100, 300, stack);
 
-    let sampled = builder.attribute_unsampled(1_000, "[kernel, not sampled]");
+    let sampled = f
+        .builder_mut()
+        .attribute_unsampled(1_000, "[kernel, not sampled]");
     assert_eq!(sampled, Some(300));
 
-    let capture = builder.finish();
+    let capture = f.finish();
     assert_eq!(capture.samples.len(), 2);
     assert_eq!(capture.samples.weight[0], 300);
     assert_eq!(capture.samples.weight[1], 700);
@@ -685,17 +648,111 @@ fn attribute_unsampled_attributes_missing_cycles_to_synthetic_kernel_frame() {
 
 #[test]
 fn attribute_unsampled_skips_non_cpu_weight_units() {
-    let mut builder = CaptureBuilder::new();
-    builder.setting("weight", "bytes");
-    let module = builder.module("/bin/app", None, [0; 16], 4096);
-    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
-    let frame = builder.frame(FrameKind::Native, module, 0x1000, 0);
-    let stack = builder.stack(&[frame]);
-    builder.sample(thread, 100, 300, stack, NONE);
+    let mut f = CaptureFixture::empty();
+    f.setting("weight", "bytes");
+    let module = f.module("/bin/app", None, [0; 16], 4096);
+    let thread = f.thread(10, 10, None, 0);
+    let frame = f.builder_mut().frame(FrameKind::Native, module, 0x1000, 0);
+    let stack = f.stack(&[frame]);
+    f.sample(thread, 100, 300, stack);
 
     assert_eq!(
-        builder.attribute_unsampled(1_000, "[kernel, not sampled]"),
+        f.builder_mut()
+            .attribute_unsampled(1_000, "[kernel, not sampled]"),
         None
     );
-    assert_eq!(builder.finish().samples.len(), 1);
+    assert_eq!(f.finish().samples.len(), 1);
+}
+
+proptest::proptest! {
+    #[test]
+    fn prop_capture_merger_preserves_totals_identity_and_associativity(
+        chunks in proptest::collection::vec(
+            proptest::collection::vec(
+                (
+                    1_u32..4,
+                    0_usize..3,
+                    1_000_i64..10_000,
+                    1_u64..10_000,
+                    0_u64..5_000,
+                ),
+                1..5,
+            ),
+            3..=3,
+        ),
+    ) {
+        use std::collections::BTreeMap;
+
+        use crate::analysis::{Granularity, Keys, Query};
+
+        const FUNCS: [&str; 3] = ["alpha", "beta", "gamma"];
+        let build_chunk = |rows: &[(u32, usize, i64, u64, u64)]| {
+            let mut f = CaptureFixture::empty();
+            f.setting("weight", "nanoseconds");
+            let module = f.module("/usr/bin/app", Some("deadbeef"), [1; 16], 4096);
+            let mut threads = BTreeMap::new();
+            for &(pid, fn_idx, ts, weight, off_dur) in rows {
+                let tid = *threads.entry(pid).or_insert_with(|| {
+                    let p = f.process(pid, Some(&format!("p{pid}")), 500);
+                    f.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
+                    f.thread(pid, pid, Some("main"), 500)
+                });
+                let frame = f.frame_in(module, FUNCS[fn_idx], Some("app.rs"), 10, None);
+                let stack = f.stack(&[frame]);
+                f.sample(tid, ts, weight, stack);
+                if off_dur > 0 {
+                    f.builder_mut().off_cpu(tid, ts, off_dur, false, 0);
+                }
+            }
+            f.finish()
+        };
+
+        let a = build_chunk(&chunks[0]);
+        let b = build_chunk(&chunks[1]);
+        let c = build_chunk(&chunks[2]);
+        let empty = CaptureFixture::empty().finish();
+
+        // Identity: merging with an empty capture yields the canonical single-capture merge.
+        let canon_a = CaptureMerger::merge([&a]).expect("merge a");
+        proptest::prop_assert_eq!(&CaptureMerger::merge([&a, &empty]).expect("a+e"), &canon_a);
+        proptest::prop_assert_eq!(&CaptureMerger::merge([&empty, &a]).expect("e+a"), &canon_a);
+
+        // Associativity and additive totals across 3 chunks.
+        let ab = CaptureMerger::merge([&a, &b]).expect("a+b");
+        let bc = CaptureMerger::merge([&b, &c]).expect("b+c");
+        let left = CaptureMerger::merge([&ab, &c]).expect("(a+b)+c");
+        let right = CaptureMerger::merge([&a, &bc]).expect("a+(b+c)");
+        let direct = CaptureMerger::merge([&a, &b, &c]).expect("a+b+c");
+
+        for merged in [&left, &right, &direct] {
+            proptest::prop_assert_eq!(merged.validate(), Ok(()));
+        }
+
+        let expected_samples = a.samples.len() + b.samples.len() + c.samples.len();
+        let expected_weight: u64 = [&a, &b, &c]
+            .into_iter()
+            .flat_map(|cap| cap.samples.weight.iter().copied())
+            .sum();
+        let expected_off_cpu: u64 = [&a, &b, &c]
+            .into_iter()
+            .flat_map(|cap| cap.off_cpu.duration.iter().copied())
+            .sum();
+
+        for merged in [&left, &right, &direct] {
+            proptest::prop_assert_eq!(merged.samples.len(), expected_samples);
+            proptest::prop_assert_eq!(merged.samples.weight.iter().copied().sum::<u64>(), expected_weight);
+            proptest::prop_assert_eq!(merged.off_cpu.duration.iter().copied().sum::<u64>(), expected_off_cpu);
+        }
+
+        let fn_weights = |cap: &Capture| -> BTreeMap<String, u64> {
+            let keys = Keys::new(cap, Granularity::Function);
+            keys.functions(&Query::default())
+                .rows
+                .into_iter()
+                .map(|r| (keys.name(r.key), r.own))
+                .collect()
+        };
+        proptest::prop_assert_eq!(fn_weights(&left), fn_weights(&right));
+        proptest::prop_assert_eq!(fn_weights(&left), fn_weights(&direct));
+    }
 }

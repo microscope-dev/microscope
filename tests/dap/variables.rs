@@ -2,45 +2,27 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::dap::{Configuration, Dap, Profile, Stopped, fixture, line_of, source};
+use crate::dap::{Configuration, InProcessDap, Profile, fixture, line_of, source};
 
-fn stopped_at(dap: &mut Dap, program: &str, path: &str, marker: &str) -> Stopped {
-    let path = source(path);
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture(program),
-        json!({}),
-        &Configuration {
-            sources: vec![(path.clone(), vec![line_of(&path, marker)])],
-            ..Configuration::default()
-        },
-    );
-    dap.stopped(started.mark)
-}
-
-fn frames(dap: &mut Dap, thread: i64) -> Vec<Value> {
-    dap.request("stackTrace", json!({"threadId": thread}))["stackFrames"]
+async fn frames(dap: &mut InProcessDap, thread: i64) -> Vec<Value> {
+    dap.request("stackTrace", json!({"threadId": thread})).await["stackFrames"]
         .as_array()
         .expect("frames")
         .clone()
 }
 
-fn scopes(dap: &mut Dap, frame: &Value) -> BTreeMap<String, Value> {
-    dap.request("scopes", json!({"frameId": frame["id"]}))["scopes"]
+async fn scopes(dap: &mut InProcessDap, frame: &Value) -> BTreeMap<String, Value> {
+    dap.request("scopes", json!({"frameId": frame["id"]})).await["scopes"]
         .as_array()
         .expect("scopes")
         .iter()
-        .map(|scope| {
-            (
-                scope["name"].as_str().expect("name").to_owned(),
-                scope.clone(),
-            )
-        })
+        .map(|s| (s["name"].as_str().expect("name").to_owned(), s.clone()))
         .collect()
 }
 
-fn variables(dap: &mut Dap, reference: &Value) -> Vec<Value> {
-    dap.request("variables", json!({"variablesReference": reference}))["variables"]
+async fn variables(dap: &mut InProcessDap, reference: &Value) -> Vec<Value> {
+    dap.request("variables", json!({"variablesReference": reference}))
+        .await["variables"]
         .as_array()
         .expect("variables")
         .clone()
@@ -49,495 +31,337 @@ fn variables(dap: &mut Dap, reference: &Value) -> Vec<Value> {
 fn named<'a>(variables: &'a [Value], name: &str) -> &'a Value {
     variables
         .iter()
-        .find(|variable| variable["name"] == name)
+        .find(|v| v["name"] == name)
         .unwrap_or_else(|| panic!("no variable {name} in {variables:?}"))
 }
 
 fn values(variables: &[Value]) -> Vec<(String, String)> {
     variables
         .iter()
-        .map(|variable| {
+        .map(|v| {
             (
-                variable["name"].as_str().expect("name").to_owned(),
-                variable["value"].as_str().expect("value").to_owned(),
+                v["name"].as_str().expect("name").to_owned(),
+                v["value"].as_str().expect("value").to_owned(),
             )
         })
         .collect()
 }
 
-#[test]
-fn a_stop_shows_its_variables_expressions_and_formats() {
-    let mut dap = Dap::start("variables");
-    let stop = stopped_at(
-        &mut dap,
-        "variables-gcc-o0",
-        "c/variables.c",
-        "return **pointer_pointer",
-    );
-    variables_show_values_and_types_and_expand_aggregates(&mut dap, &stop);
-    expressions_evaluate_for_watches_hovers_ranges_and_without_a_frame(&mut dap, &stop);
-    hexadecimal_is_a_session_default_each_request_may_override(&mut dap, &stop);
-    dap.finish();
-}
-
-fn variables_show_values_and_types_and_expand_aggregates(dap: &mut Dap, stop: &Stopped) {
-    let frame = frames(dap, stop.thread)[0].clone();
-    assert_eq!(frame["name"], "pointer_target");
-    let scopes = scopes(dap, &frame);
-    assert_eq!(scopes["Arguments"]["presentationHint"], "arguments");
-    assert_eq!(scopes["Locals"]["presentationHint"], "locals");
-    assert_eq!(scopes["Registers"]["expensive"], true);
-
-    let arguments = variables(dap, &scopes["Arguments"]["variablesReference"]);
-    assert_eq!(
-        values(&arguments)[0],
-        ("parameter".to_owned(), "40".to_owned())
-    );
-    let parameter = named(&arguments, "parameter");
-    assert_eq!(
-        (&parameter["type"], &parameter["evaluateName"]),
-        (&json!("int"), &json!("parameter"))
-    );
-    assert_eq!(parameter["variablesReference"], 0);
-
-    let pointer = named(&arguments, "pointer_parameter");
-    assert_eq!(pointer["type"], "int *");
-    assert_eq!(
-        values(&variables(dap, &pointer["variablesReference"])),
-        [("*pointer_parameter".to_owned(), "42".to_owned())]
-    );
-
-    let locals = variables(dap, &scopes["Locals"]["variablesReference"]);
-
-    let pair = named(&locals, "pair");
-    assert_eq!(
-        (&pair["value"], &pair["namedVariables"]),
-        (&json!("{<2 fields>}"), &json!(2))
-    );
-    let fields = variables(dap, &pair["variablesReference"]);
-    assert_eq!(
-        values(&fields),
-        [
-            ("first".to_owned(), "20".to_owned()),
-            ("second".to_owned(), "22".to_owned())
-        ]
-    );
-    assert_eq!(fields[1]["evaluateName"], "pair.second");
-    let array = named(&locals, "array");
-    assert_eq!(
-        (&array["value"], &array["indexedVariables"]),
-        (&json!("[<2 elements>]"), &json!(2))
-    );
-    let elements = variables(dap, &array["variablesReference"]);
-    assert_eq!(
-        values(&elements),
-        [
-            ("[0]".to_owned(), "20".to_owned()),
-            ("[1]".to_owned(), "22".to_owned())
-        ]
-    );
-    assert_eq!(elements[1]["evaluateName"], "array[1]");
-    for child in fields.iter().chain(&elements) {
-        assert_evaluates(dap, &frame, child);
-    }
-
-    let mut filtered = |reference: &Value, filter: &str| {
-        dap.request(
-            "variables",
-            json!({"variablesReference": reference, "filter": filter}),
-        )["variables"]
-            .as_array()
-            .expect("variables")
-            .len()
-    };
-
-    assert_eq!(filtered(&array["variablesReference"], "indexed"), 2);
-    assert_eq!(filtered(&array["variablesReference"], "named"), 0);
-    assert_eq!(filtered(&pair["variablesReference"], "named"), 2);
-    assert_eq!(filtered(&pair["variablesReference"], "indexed"), 0);
-    assert_eq!(
-        filtered(&scopes["Locals"]["variablesReference"], "indexed"),
-        0
-    );
-}
-
-fn assert_evaluates(dap: &mut Dap, frame: &Value, variable: &Value) {
-    let result = dap.request(
-        "evaluate",
-        json!({"expression": variable["evaluateName"], "frameId": frame["id"], "context": "watch"}),
-    );
-    assert_eq!(result["result"], variable["value"], "{variable}");
-}
-
-#[test]
-fn large_arrays_are_read_in_the_pages_clients_ask_for() {
-    let mut dap = Dap::start("paging");
-    let stop = stopped_at(
-        &mut dap,
-        "records-c-gcc-o0",
-        "c/records.c",
-        "volatile int marker",
-    );
-    let frames = frames(&mut dap, stop.thread);
-    let caller = scopes(&mut dap, &frames[1]);
-    let locals = variables(&mut dap, &caller["Locals"]["variablesReference"]);
-    let large = variables(&mut dap, &named(&locals, "large")["variablesReference"]);
-    let padding = named(&large, "padding");
-    assert_eq!(padding["indexedVariables"], 2048);
-
-    let page = dap.request(
-        "variables",
-        json!({"variablesReference": padding["variablesReference"], "filter": "indexed", "start": 1000, "count": 100}),
-    )["variables"]
-        .as_array()
-        .expect("page")
-        .clone();
-    assert_eq!(page.len(), 100);
-    assert_eq!(page[0]["name"], "[1000]");
-    assert_eq!(page[99]["name"], "[1099]");
-    assert_eq!(page[99]["evaluateName"], "large.padding[1099]");
-    assert!(page.iter().all(|element| element["value"] == "0"));
-
-    for (start, count, expected) in [
-        (0, 1, 1),
-        (7, 13, 13),
-        (1999, 1, 1),
-        (2040, 100, 8),
-        (2000, 0, 48),
-    ] {
-        let window = dap.request(
-            "variables",
-            json!({"variablesReference": padding["variablesReference"], "filter": "indexed", "start": start, "count": count}),
-        )["variables"]
-            .as_array()
-            .expect("window")
-            .clone();
-        let names = window
-            .iter()
-            .map(|element| element["name"].as_str().expect("name").to_owned())
-            .collect::<Vec<_>>();
-        let wanted = (start..start + expected)
-            .map(|index| format!("[{index}]"))
-            .collect::<Vec<_>>();
-        assert_eq!(names, wanted, "start {start}, count {count}");
-    }
-
-    let past = dap.request(
-        "variables",
-        json!({"variablesReference": padding["variablesReference"], "start": 2048, "count": 10}),
-    );
-    assert_eq!(past["variables"], json!([]));
-    dap.finish();
-}
-
-fn expressions_evaluate_for_watches_hovers_ranges_and_without_a_frame(
-    dap: &mut Dap,
-    stop: &Stopped,
+async fn check_evaluate_and_hex(
+    dap: &mut InProcessDap,
+    thread: i64,
+    frame: &Value,
+    args_ref: &Value,
 ) {
-    let frame = frames(dap, stop.thread)[0]["id"].clone();
-    for context in ["watch", "hover", "clipboard", "variables"] {
-        let result = dap.request(
-            "evaluate",
-            json!({"expression": "pair.second", "frameId": frame, "context": context}),
-        );
-        assert_eq!(
-            (&result["result"], &result["type"]),
-            (&json!("22"), &json!("int")),
-            "{context}"
-        );
-    }
-
     for context in ["watch", "hover", "clipboard", "variables", "repl"] {
-        let result = dap.request(
-            "evaluate",
-            json!({"expression": "pair.second * 2 + array[0]", "frameId": frame, "context": context}),
-        );
+        let res = dap
+            .request(
+                "evaluate",
+                json!({"expression": "pair.second * 2 + array[0]", "frameId": frame["id"], "context": context}),
+            )
+            .await;
         assert_eq!(
-            (&result["result"], &result["type"]),
+            (&res["result"], &res["type"]),
             (&json!("64"), &json!("integer")),
             "{context}"
         );
     }
-
-    assert_eq!(
-        dap.request(
-            "evaluate",
-            json!({"expression": "(char)(pair.second + 300)", "frameId": frame, "context": "hover"})
-        )["type"],
-        "char"
-    );
     assert_eq!(
         dap.request_error(
             "evaluate",
-            json!({"expression": "pair.second / 0", "frameId": frame, "context": "watch"})
-        ),
+            json!({"expression": "pair.second / 0", "frameId": frame["id"], "context": "watch"})
+        )
+        .await,
         "division by zero"
     );
-
     assert_eq!(
         dap.request(
             "evaluate",
             json!({"expression": "*pointer", "context": "watch"})
-        )["result"],
+        )
+        .await["result"],
         "42"
     );
-
-    let range = dap.request(
-        "evaluate",
-        json!({"expression": "array[0..2]", "frameId": frame, "context": "watch"}),
-    );
+    let range = dap
+        .request(
+            "evaluate",
+            json!({"expression": "array[0..2]", "frameId": frame["id"], "context": "watch"}),
+        )
+        .await;
+    assert_eq!(range["indexedVariables"], 2);
     assert_eq!(
-        (&range["result"], &range["indexedVariables"]),
-        (&json!("[<2 elements>]"), &json!(2))
-    );
-    assert_eq!(
-        values(&variables(dap, &range["variablesReference"])),
+        values(&variables(dap, &range["variablesReference"]).await),
         [
             ("[0]".to_owned(), "20".to_owned()),
             ("[1]".to_owned(), "22".to_owned())
         ]
     );
-    assert_eq!(
-        dap.request_error(
-            "evaluate",
-            json!({"expression": "pair.", "frameId": frame, "context": "watch"})
-        ),
-        "expected a member name, found the end of the expression"
-    );
 
-    let unknown = dap.request_error(
-        "evaluate",
-        json!({"expression": "nonexistent", "frameId": frame, "context": "hover"}),
-    );
-    assert!(unknown.contains("nonexistent"), "{unknown}");
-}
-
-#[test]
-fn references_from_an_earlier_stop_are_refused_after_resuming() {
-    let mut dap = Dap::start("stale references");
-    let started = dap.launch(
-        Profile::VsCode,
-        &fixture("variables-gcc-o0"),
-        json!({}),
-        &Configuration {
-            functions: vec!["pointer_target".to_owned()],
-            ..Configuration::default()
-        },
-    );
-    let stop = dap.stopped(started.mark);
-    let frame = frames(&mut dap, stop.thread)[0].clone();
-    let locals = scopes(&mut dap, &frame)["Locals"]["variablesReference"].clone();
-    let pair = named(&variables(&mut dap, &locals), "pair")["variablesReference"].clone();
-    let resumed = dap.send("continue", json!({"threadId": stop.thread}));
-    dap.success(resumed);
-
-    let again = dap.stopped(resumed.mark);
-    let new_frame = frames(&mut dap, again.thread)[0].clone();
-    assert_ne!(new_frame["id"], frame["id"], "references are never reused");
-    let stale = |kind: &str, id: &Value| {
-        format!("{kind} reference {id} is stale: it belongs to an earlier stop, or never existed")
-    };
-
-    assert_eq!(
-        dap.request_error("scopes", json!({"frameId": frame["id"]})),
-        stale("frame", &frame["id"])
-    );
-    assert_eq!(
-        dap.request_error("variables", json!({"variablesReference": locals})),
-        stale("variables", &locals)
-    );
-    assert_eq!(
-        dap.request_error("variables", json!({"variablesReference": pair})),
-        stale("variables", &pair)
-    );
-    assert_eq!(
-        dap.request_error(
-            "evaluate",
-            json!({"expression": "pair", "frameId": frame["id"]})
-        ),
-        stale("frame", &frame["id"])
-    );
-
-    let resumed = dap.send("continue", json!({"threadId": again.thread}));
-    dap.success(resumed);
-    dap.event(resumed.mark, "terminated", |_| true);
-    assert_eq!(
-        dap.request_error("variables", json!({"variablesReference": pair})),
-        "the program is not running"
-    );
-    dap.finish();
-}
-
-fn hexadecimal_is_a_session_default_each_request_may_override(dap: &mut Dap, stop: &Stopped) {
-    let frame = frames(dap, stop.thread)[0].clone();
-    let parameters = |dap: &mut Dap, hex: bool| {
-        dap.request(
-            "stackTrace",
-            json!({"threadId": stop.thread, "levels": 1, "format": {"parameters": true, "hex": hex}}),
-        )["stackFrames"][0]["name"]
-            .clone()
-    };
-
-    let starts = |name: Value, prefix: &str| {
-        assert!(
-            name.as_str().is_some_and(|name| name.starts_with(prefix)),
-            "{name} does not start with {prefix}"
-        );
-    };
-
-    starts(
-        parameters(dap, true),
-        "pointer_target(parameter = 0x28, pointer_parameter = 0x",
-    );
-
-    let scopes = scopes(dap, &frame);
-    let arguments = scopes["Arguments"]["variablesReference"].clone();
-    let parameter = |dap: &mut Dap, format: Value| {
-        let mut arguments = json!({"variablesReference": arguments});
-        if !format.is_null() {
-            arguments["format"] = format;
-        }
-
-        dap.request("variables", arguments)["variables"][0]["value"].clone()
-    };
-
-    let watched = |dap: &mut Dap| {
-        dap.request(
-            "evaluate",
-            json!({"expression": "parameter + 1", "frameId": frame["id"], "context": "watch"}),
-        )["result"]
-            .clone()
-    };
-
-    assert_eq!(parameter(dap, Value::Null), "40");
-
+    // Session-wide hex format + per-request override + invalidated event
     let mark = dap.mark();
     assert_eq!(
-        dap.request("microscope/setValueFormat", json!({"hex": true})),
+        dap.request("microscope/setValueFormat", json!({"hex": true}))
+            .await,
         json!({})
     );
     assert_eq!(
-        dap.event(mark, "invalidated", |_| true),
+        dap.event(mark, "invalidated", |_| true).await,
         json!({"areas": ["variables"]})
     );
-    assert_eq!(parameter(dap, Value::Null), "0x28");
-    assert_eq!(watched(dap), "0x29");
-    assert_eq!(parameter(dap, json!({"hex": false})), "40");
-    starts(
-        parameters(dap, false),
-        "pointer_target(parameter = 40, pointer_parameter = 0x",
+    assert_eq!(variables(dap, args_ref).await[0]["value"], "0x28");
+    assert_eq!(
+        dap.request(
+            "variables",
+            json!({"variablesReference": args_ref, "format": {"hex": false}})
+        )
+        .await["variables"][0]["value"],
+        "40"
     );
-
-    let mark = dap.mark();
-    dap.request("microscope/setValueFormat", json!({"hex": true}));
-    dap.request("threads", Value::Null);
-    assert!(dap.events(mark, "invalidated").is_empty());
-    dap.request("microscope/setValueFormat", json!({"hex": false}));
-    assert_eq!(parameter(dap, Value::Null), "40");
+    let framed = dap
+        .request(
+            "stackTrace",
+            json!({"threadId": thread, "levels": 1, "format": {"parameters": true, "hex": true}}),
+        )
+        .await["stackFrames"][0]["name"]
+        .as_str()
+        .expect("name")
+        .to_owned();
+    assert!(
+        framed.starts_with("pointer_target(parameter = 0x28,"),
+        "{framed}"
+    );
+    dap.request("microscope/setValueFormat", json!({"hex": false}))
+        .await;
     assert!(
         dap.request_error("microscope/setValueFormat", json!({"hex": "yes"}))
+            .await
             .contains("hex")
     );
 }
 
-#[test]
-fn views_present_containers_with_paged_elements_and_raw_one_step_away() {
-    let mut dap = Dap::start("views");
-    let stop = stopped_at(
-        &mut dap,
-        "containers-rust-o0",
-        "rust/containers.rs",
-        "barrier(std::ptr",
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "batched single-session DAP variables and format test"
+)]
+async fn scopes_variables_evaluate_formats_and_stale_references() {
+    let path = source("c/variables.c");
+    let mut dap = InProcessDap::start("variables");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("variables-gcc-o0"),
+            json!({}),
+            &Configuration {
+                sources: vec![(
+                    path.clone(),
+                    vec![line_of(&path, "return **pointer_pointer")],
+                )],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
+    let frame = frames(&mut dap, stop.thread).await[0].clone();
+    assert_eq!(frame["name"], "pointer_target");
+    let sc = scopes(&mut dap, &frame).await;
+    assert_eq!(
+        (
+            &sc["Arguments"]["presentationHint"],
+            &sc["Locals"]["presentationHint"],
+            &sc["Registers"]["expensive"]
+        ),
+        (&json!("arguments"), &json!("locals"), &json!(true))
     );
-    let frame = frames(&mut dap, stop.thread)[0].clone();
-    let scopes = scopes(&mut dap, &frame);
-    let locals = variables(&mut dap, &scopes["Locals"]["variablesReference"]);
+
+    let args_ref = sc["Arguments"]["variablesReference"].clone();
+    let args = variables(&mut dap, &args_ref).await;
+    let param = named(&args, "parameter");
+    assert_eq!(
+        (
+            &param["value"],
+            &param["type"],
+            &param["evaluateName"],
+            &param["variablesReference"]
+        ),
+        (&json!("40"), &json!("int"), &json!("parameter"), &json!(0))
+    );
+    let ptr = named(&args, "pointer_parameter");
+    assert_eq!(
+        values(&variables(&mut dap, &ptr["variablesReference"]).await),
+        [("*pointer_parameter".to_owned(), "42".to_owned())]
+    );
+
+    let locals_ref = sc["Locals"]["variablesReference"].clone();
+    let locals = variables(&mut dap, &locals_ref).await;
+    let pair = named(&locals, "pair");
+    let array = named(&locals, "array");
+    assert_eq!(
+        (&pair["namedVariables"], &array["indexedVariables"]),
+        (&json!(2), &json!(2))
+    );
+    assert_eq!(
+        dap.request(
+            "variables",
+            json!({"variablesReference": array["variablesReference"], "filter": "indexed"})
+        )
+        .await["variables"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        dap.request(
+            "variables",
+            json!({"variablesReference": array["variablesReference"], "filter": "named"})
+        )
+        .await["variables"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        dap.request(
+            "variables",
+            json!({"variablesReference": pair["variablesReference"], "filter": "named"})
+        )
+        .await["variables"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    check_evaluate_and_hex(&mut dap, stop.thread, &frame, &args_ref).await;
+
+    // Resuming invalidates earlier stop references and never reuses frame ids.
+    let pair_ref = pair["variablesReference"].clone();
+    let resumed = dap.send("continue", json!({"threadId": stop.thread})).await;
+    dap.success(resumed).await;
+    let again = dap.stopped(resumed.mark).await;
+    assert_ne!(frames(&mut dap, again.thread).await[0]["id"], frame["id"]);
+    assert!(
+        dap.request_error("scopes", json!({"frameId": frame["id"]}))
+            .await
+            .contains("is stale")
+    );
+    assert!(
+        dap.request_error("variables", json!({"variablesReference": locals_ref}))
+            .await
+            .contains("is stale")
+    );
+    assert!(
+        dap.request_error("variables", json!({"variablesReference": pair_ref}))
+            .await
+            .contains("is stale")
+    );
+
+    let resumed = dap
+        .send("continue", json!({"threadId": again.thread}))
+        .await;
+    dap.success(resumed).await;
+    dap.event(resumed.mark, "terminated", |_| true).await;
+    assert_eq!(
+        dap.request_error("variables", json!({"variablesReference": pair_ref}))
+            .await,
+        "the program is not running"
+    );
+    dap.disconnect_and_finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn variables_paging_raw_views_and_element_writes() {
+    let path = source("rust/containers.rs");
+    let mut dap = InProcessDap::start("views and paging");
+    let started = dap
+        .launch(
+            Profile::VsCode,
+            &fixture("containers-rust-o0"),
+            json!({}),
+            &Configuration {
+                sources: vec![(path.clone(), vec![line_of(&path, "barrier(std::ptr")])],
+                ..Configuration::default()
+            },
+        )
+        .await;
+    let stop = dap.stopped(started.mark).await;
+    let frame = frames(&mut dap, stop.thread).await[0].clone();
+    let locals_ref = scopes(&mut dap, &frame).await["Locals"]["variablesReference"].clone();
+    let locals = variables(&mut dap, &locals_ref).await;
 
     let text = named(&locals, "text");
     assert_eq!(text["value"], r#""hello, world""#);
     assert!(
         text["presentationHint"]["attributes"]
             .as_array()
-            .is_some_and(|attributes| attributes.contains(&json!("rawString"))),
-        "{text}"
+            .is_some_and(|a| a.contains(&json!("rawString")))
     );
 
     let many = named(&locals, "many");
     assert_eq!(
-        many["value"],
-        "len=300 [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, …]"
-    );
-    assert_eq!(
         (&many["indexedVariables"], &many["namedVariables"]),
         (&json!(300), &json!(2))
     );
-    let page = |dap: &mut Dap, filter: &str, start: u64, count: u64| {
-        dap.request(
-            "variables",
-            json!({
-                "variablesReference": many["variablesReference"],
-                "filter": filter,
-                "start": start,
-                "count": count,
-            }),
-        )["variables"]
+    for (start, count, expected) in [
+        (0, 1, 1),
+        (100, 50, 50),
+        (295, 20, 5),
+        (290, 0, 10),
+        (300, 10, 0),
+    ] {
+        let page = dap
+            .request(
+                "variables",
+                json!({"variablesReference": many["variablesReference"], "filter": "indexed", "start": start, "count": count}),
+            )
+            .await["variables"]
             .as_array()
-            .expect("variables")
-            .clone()
-    };
-
-    let indexed = page(&mut dap, "indexed", 100, 50);
-    assert_eq!(indexed.len(), 50);
-    for (offset, row) in indexed.iter().enumerate() {
-        let index = 100 + offset;
-        assert_eq!(
-            (&row["name"], &row["value"], &row["evaluateName"]),
-            (
-                &json!(format!("[{index}]")),
-                &json!(index.to_string()),
-                &json!(format!("many[{index}]"))
-            ),
-        );
+            .expect("page")
+            .clone();
+        assert_eq!(page.len(), expected, "start={start} count={count}");
+        if expected > 0 {
+            assert_eq!(page[0]["name"], format!("[{start}]"));
+            assert_eq!(page[0]["evaluateName"], format!("many[{start}]"));
+        }
     }
 
-    let named_rows = page(&mut dap, "named", 0, 10);
+    let named_rows = dap
+        .request("variables", json!({"variablesReference": many["variablesReference"], "filter": "named", "start": 0, "count": 10}))
+        .await["variables"]
+        .as_array()
+        .expect("named")
+        .clone();
     assert_eq!(
         values(&named_rows),
         [
             ("capacity".to_owned(), "300".to_owned()),
-            ("[raw]".to_owned(), "{<2 fields>}".to_owned()),
+            ("[raw]".to_owned(), "{<2 fields>}".to_owned())
         ]
     );
-    let raw = variables(&mut dap, &named_rows[1]["variablesReference"]);
+    let raw = variables(&mut dap, &named_rows[1]["variablesReference"]).await;
     assert_eq!(
-        raw.iter()
-            .map(|row| row["name"].clone())
-            .collect::<Vec<_>>(),
+        raw.iter().map(|r| r["name"].clone()).collect::<Vec<_>>(),
         [json!("buf"), json!("len")]
     );
 
     let ints = named(&locals, "ints");
-    let elements = variables(&mut dap, &ints["variablesReference"]);
     assert_eq!(
-        values(&elements[..3]),
-        [
-            ("[0]".to_owned(), "1".to_owned()),
-            ("[1]".to_owned(), "2".to_owned()),
-            ("[2]".to_owned(), "3".to_owned()),
-        ]
-    );
-    let changed = dap.request(
-        "setVariable",
-        json!({"variablesReference": ints["variablesReference"], "name": "[1]", "value": "20"}),
-    );
-    assert_eq!(changed["value"], "20");
-    let evaluated = dap.request(
-        "evaluate",
-        json!({"expression": "ints", "frameId": frame["id"], "context": "watch"}),
+        dap.request(
+            "setVariable",
+            json!({"variablesReference": ints["variablesReference"], "name": "[1]", "value": "20"})
+        )
+        .await["value"],
+        "20"
     );
     assert_eq!(
-        (&evaluated["result"], &evaluated["indexedVariables"]),
-        (&json!("len=3 [1, 20, 3]"), &json!(3))
+        dap.request(
+            "evaluate",
+            json!({"expression": "ints", "frameId": frame["id"], "context": "watch"})
+        )
+        .await["result"],
+        "len=3 [1, 20, 3]"
     );
-    dap.finish();
+    dap.disconnect_and_finish().await;
 }

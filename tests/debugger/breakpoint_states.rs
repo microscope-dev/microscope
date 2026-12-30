@@ -99,7 +99,7 @@ fn hits(reason: &StopReason) -> &[BreakpointHit] {
 
 #[tokio::test]
 async fn a_breakpoint_disabled_while_running_keeps_its_count_until_enabled() {
-    let mut scenario = Scenario::launch("hit-count-spin");
+    let mut scenario = Scenario::launch_mode("c-traps", "hit-count-spin");
     let spun = counting(&scenario, "spun", "==1000000000").await;
     let running = scenario.start_running().await;
     scenario.wait_for_breakpoint_hits(spun.id, 100).await;

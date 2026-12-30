@@ -14,6 +14,7 @@ import { createLoad, type Loaded } from "../profiler/async";
 import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
 import type { Command } from "../ui/commands";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
 import { BookmarkIcon, PencilIcon } from "../ui/icons";
@@ -521,40 +522,38 @@ export function SavedControls(props: {
               source={props.source}
               dashboard={props.dashboard}
             />
-            <Dialog open={dialog() === "session"} onClose={close} title="Save investigation">
-              <div class={styles.dialogForm}>
-                <p>
-                  Save a separate copy of this dashboard with a fixed time window. Pin it afterwards
-                  to keep data past retention.
-                </p>
-                <p class={styles.note}>{retention}</p>
-                <FormError error={investigate.error()} />
-                <div class={styles.actions}>
-                  <Button onClick={close}>Cancel</Button>
-                  <Button
-                    variant="primary"
-                    disabled={investigate.busy()}
-                    onClick={() => void investigate.start()}
-                  >
-                    Save investigation
-                  </Button>
-                </div>
-              </div>
-            </Dialog>
-            <Dialog open={dialog() === "delete"} onClose={close} title="Delete dashboard">
+            <ConfirmDialog
+              open={dialog() === "session"}
+              onClose={close}
+              title="Save investigation"
+              confirmLabel="Save investigation"
+              variant="primary"
+              cancelFirst
+              busy={investigate.busy()}
+              error={investigate.error()}
+              bodyClass={styles.dialogForm}
+              actionsClass={styles.actions}
+              onConfirm={() => void investigate.start()}
+            >
+              <p>
+                Save a separate copy of this dashboard with a fixed time window. Pin it afterwards
+                to keep data past retention.
+              </p>
+              <p class={styles.note}>{retention}</p>
+            </ConfirmDialog>
+            <ConfirmDialog
+              open={dialog() === "delete"}
+              onClose={close}
+              title="Delete dashboard"
+              confirmLabel="Delete dashboard"
+              cancelFirst
+              busy={remove.busy()}
+              error={remove.error()}
+              actionsClass={styles.actions}
+              onConfirm={() => void remove.start()}
+            >
               <p>Delete this dashboard for everyone? Links to it will stop working.</p>
-              <FormError error={remove.error()} />
-              <div class={styles.actions}>
-                <Button onClick={close}>Cancel</Button>
-                <Button
-                  variant="danger"
-                  disabled={remove.busy()}
-                  onClick={() => void remove.start()}
-                >
-                  Delete dashboard
-                </Button>
-              </div>
-            </Dialog>
+            </ConfirmDialog>
             <Dialog open={dialog() === "conflict"} onClose={close} title="Dashboard changed">
               <p>Someone else saved first. Your draft is still here. Reloading discards it.</p>
               <Show when={latest()}>

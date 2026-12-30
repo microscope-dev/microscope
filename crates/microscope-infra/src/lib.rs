@@ -18,6 +18,7 @@
 pub use microscope_probes;
 
 pub mod credentials;
+pub mod fs;
 pub mod pool;
 #[doc(hidden)]
 pub mod ring;

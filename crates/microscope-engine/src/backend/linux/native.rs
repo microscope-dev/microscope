@@ -889,15 +889,13 @@ pub fn thread_group_id(pid: Pid) -> Result<Pid> {
 }
 
 pub fn process_threads(process: Pid) -> Result<Vec<Pid>> {
-    let mut threads = fs::read_dir(format!("/proc/{process}/task"))?
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let raw = entry.file_name().to_str()?.parse::<i32>().ok()?;
-            (raw > 0).then_some(Pid::from_raw(raw))
-        })
-        .collect::<Vec<_>>();
-    threads.sort_unstable();
-    Ok(threads)
+    let pid = u32::try_from(process.as_raw())
+        .map_err(|_| crate::Error::InvalidProcessId(u64::from(process.as_raw().unsigned_abs())))?;
+    Ok(super::proc_status::read_process_threads(pid)?
+        .into_iter()
+        .filter_map(|tid| i32::try_from(tid).ok())
+        .map(Pid::from_raw)
+        .collect())
 }
 
 pub fn interrupt_outcome(pid: Pid, result: nix::Result<()>) -> Result<bool> {

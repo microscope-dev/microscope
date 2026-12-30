@@ -450,31 +450,19 @@ const fn align_up(val: usize, align: usize) -> usize {
     (val + align - 1) & !(align - 1)
 }
 
-fn push_uleb128(out: &mut Vec<u8>, mut val: u64) {
-    loop {
-        let mut byte = (val & 0x7f) as u8;
-        val >>= 7;
-        if val != 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if val == 0 {
-            break;
-        }
-    }
-}
-
 /// Builds a minimal flat Mach-O export trie with a root node branching to one
 /// leaf node per exported symbol (all symbols have unique prefixes at depth 1).
 fn build_exports_trie(exports: &[(String, u64)]) -> Vec<u8> {
+    use microscope_primitives::encoding::write_uleb128;
+
     // Encode each leaf node first to know exact byte lengths.
     let mut leaves: Vec<Vec<u8>> = Vec::with_capacity(exports.len());
     for &(_, addr) in exports {
         let mut info = Vec::new();
-        push_uleb128(&mut info, 0); // EXPORT_SYMBOL_FLAGS_KIND_REGULAR
-        push_uleb128(&mut info, addr);
+        write_uleb128(0, &mut info); // EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+        write_uleb128(addr, &mut info);
         let mut leaf = Vec::new();
-        push_uleb128(&mut leaf, info.len() as u64);
+        write_uleb128(info.len() as u64, &mut leaf);
         leaf.extend_from_slice(&info);
         leaf.push(0); // 0 children
         leaves.push(leaf);
@@ -490,7 +478,7 @@ fn build_exports_trie(exports: &[(String, u64)]) -> Vec<u8> {
         for ((name, _), leaf) in exports.iter().zip(&leaves) {
             root.extend_from_slice(name.as_bytes());
             root.push(0);
-            push_uleb128(&mut root, offset as u64);
+            write_uleb128(offset as u64, &mut root);
             offset += leaf.len();
         }
         if root.len() == root_len {

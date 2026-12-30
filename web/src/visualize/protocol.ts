@@ -337,15 +337,6 @@ const MAX_VALUE_DEPTH = 64;
 export function decodeValue(bytes: Uint8Array): VisualValue {
   const r = new Reader(bytes);
 
-  const readStr = (): string => {
-    const len = r.u32();
-    try {
-      return UTF8_DECODE.decode(r.take(len));
-    } catch {
-      throw new VisualizationError("value string is not valid UTF-8");
-    }
-  };
-
   const read = (depth: number): VisualValue => {
     if (depth > MAX_VALUE_DEPTH) {
       throw new VisualizationError(`values nest more than ${MAX_VALUE_DEPTH} deep`);
@@ -362,30 +353,21 @@ export function decodeValue(bytes: Uint8Array): VisualValue {
         return r.f64();
       case 4:
         return r.i128();
-      case 5: {
-        if (r.remaining < 16) {
-          throw new VisualizationError("the answer ends early");
-        }
-        const lo = r.view.getBigUint64(r.at, true);
-        const hi = r.view.getBigUint64(r.at + 8, true);
-        r.at += 16;
-        return (hi << 64n) | lo;
-      }
+      case 5:
+        return r.u128();
       case 6:
-        return readStr();
+        return r.text(Number.POSITIVE_INFINITY, "value string");
       case 7: {
         const count = r.u32();
         const items: VisualValue[] = [];
-        for (let i = 0; i < count; i++) {
-          items.push(read(depth + 1));
-        }
+        for (let i = 0; i < count; i++) items.push(read(depth + 1));
         return items;
       }
       case 8: {
         const count = r.u32();
         const record: { [member: string]: VisualValue } = {};
         for (let i = 0; i < count; i++) {
-          const name = readStr();
+          const name = r.text(Number.POSITIVE_INFINITY, "value string");
           // A member named __proto__ must be a data property, not the prototype.
           Object.defineProperty(record, name, {
             value: read(depth + 1),
@@ -399,31 +381,26 @@ export function decodeValue(bytes: Uint8Array): VisualValue {
       case 9: {
         const kindIdx = r.byte();
         const Kind = KINDS[kindIdx];
-        if (Kind === undefined) {
-          throw new VisualizationError(`unknown array kind ${kindIdx}`);
-        }
+        if (Kind === undefined) throw new VisualizationError(`unknown array kind ${kindIdx}`);
         const byteLen = r.u32();
         if (byteLen % Kind.BYTES_PER_ELEMENT !== 0) {
           throw new VisualizationError(
             `array byte length ${byteLen} is not a multiple of ${Kind.BYTES_PER_ELEMENT}`,
           );
         }
-        const slice = r.take(byteLen);
         // Copy into a dedicated aligned buffer so it neither misaligns nor retains the frame.
-        const copy = slice.slice();
-        return new Kind(copy.buffer);
+        return new Kind(r.take(byteLen).slice().buffer);
       }
       case 11: {
-        const hasName = r.flag("enum name flag");
-        const name = hasName ? readStr() : null;
+        const name = r.flag("enum name flag")
+          ? r.text(Number.POSITIVE_INFINITY, "value string")
+          : null;
         return { name, value: read(depth + 1) };
       }
       case 12: {
         const count = r.u32();
         const entries: VisualValue[] = [];
-        for (let i = 0; i < count; i++) {
-          entries.push([read(depth + 1), read(depth + 1)]);
-        }
+        for (let i = 0; i < count; i++) entries.push([read(depth + 1), read(depth + 1)]);
         return entries;
       }
       default:
@@ -452,52 +429,78 @@ class Reader {
     return this.bytes.length - this.at;
   }
 
-  take(n: number): Uint8Array {
+  private need(n: number) {
     if (n < 0 || n > this.bytes.length - this.at) {
       throw new VisualizationError("the answer ends early");
     }
+  }
+
+  take(n: number): Uint8Array {
+    this.need(n);
     const slice = this.bytes.subarray(this.at, this.at + n);
     this.at += n;
     return slice;
   }
 
   byte(): number {
-    const b = this.take(1)[0];
-    if (b === undefined) throw new VisualizationError("the answer ends early");
-    return b;
+    this.need(1);
+    return this.bytes[this.at++] as number;
   }
 
   flag(what: string): boolean {
     const b = this.byte();
-    if (b === 0) return false;
-    if (b === 1) return true;
+    if (b === 0 || b === 1) return b === 1;
     throw new VisualizationError(`${what} must be 0 or 1, not ${b}`);
   }
 
   u32(): number {
-    if (this.bytes.length - this.at < 4) {
-      throw new VisualizationError("the answer ends early");
-    }
+    this.need(4);
     const v = this.view.getUint32(this.at, true);
     this.at += 4;
     return v;
   }
 
   f64(): number {
-    if (this.bytes.length - this.at < 8) {
-      throw new VisualizationError("the answer ends early");
-    }
+    this.need(8);
     const v = this.view.getFloat64(this.at, true);
     this.at += 8;
     return v;
   }
 
-  i128(): bigint {
-    if (this.bytes.length - this.at < 16) {
-      throw new VisualizationError("the answer ends early");
+  finite(what: string): number {
+    const v = this.f64();
+    if (!Number.isFinite(v)) throw new VisualizationError(`${what} must be finite, not ${v}`);
+    return v;
+  }
+
+  nonNeg(what: string): number {
+    const v = this.f64();
+    if (!Number.isFinite(v) || v < 0) {
+      throw new VisualizationError(`${what} must be finite and non-negative, not ${v}`);
     }
+    return v;
+  }
+
+  side(what: string): number {
+    const v = this.f64();
+    if (!Number.isFinite(v) || v < 1 || v > MAX_SIDE) {
+      throw new VisualizationError(`${what} must be between 1 and ${MAX_SIDE}, not ${v}`);
+    }
+    return v;
+  }
+
+  i128(): bigint {
+    this.need(16);
     const lo = this.view.getBigUint64(this.at, true);
     const hi = this.view.getBigInt64(this.at + 8, true);
+    this.at += 16;
+    return (hi << 64n) | lo;
+  }
+
+  u128(): bigint {
+    this.need(16);
+    const lo = this.view.getBigUint64(this.at, true);
+    const hi = this.view.getBigUint64(this.at + 8, true);
     this.at += 16;
     return (hi << 64n) | lo;
   }
@@ -541,27 +544,6 @@ function addChars(totals: Totals, len: number) {
   if (totals.characters > MAX_CHARACTERS) {
     throw new VisualizationError(`drawing exceeds ${MAX_CHARACTERS} characters`);
   }
-}
-
-function checkFinite(v: number, what: string): number {
-  if (!Number.isFinite(v)) {
-    throw new VisualizationError(`${what} must be finite, not ${v}`);
-  }
-  return v;
-}
-
-function checkNonNeg(v: number, what: string): number {
-  if (!Number.isFinite(v) || v < 0) {
-    throw new VisualizationError(`${what} must be finite and non-negative, not ${v}`);
-  }
-  return v;
-}
-
-function checkSide(v: number, what: string): number {
-  if (!Number.isFinite(v) || v < 1 || v > MAX_SIDE) {
-    throw new VisualizationError(`${what} must be between 1 and ${MAX_SIDE}, not ${v}`);
-  }
-  return v;
 }
 
 function readControl(r: Reader, seen: Set<string>): Control {
@@ -683,9 +665,7 @@ function readPoints(r: Reader, minCoords: number, totals: Totals, what: string):
     throw new VisualizationError(`drawing exceeds ${MAX_POINTS} coordinates`);
   }
   const out = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    out[i] = checkFinite(r.f64(), what);
-  }
+  for (let i = 0; i < n; i++) out[i] = r.finite(what);
   return out;
 }
 
@@ -707,9 +687,7 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
       throw new VisualizationError(`too many controls: ${count} (limit ${MAX_CONTROLS})`);
     }
     const seen = new Set<string>();
-    for (let i = 0; i < count; i++) {
-      controls.push(readControl(r, seen));
-    }
+    for (let i = 0; i < count; i++) controls.push(readControl(r, seen));
     tag = r.byte();
   }
 
@@ -731,8 +709,8 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
     throw new VisualizationError(`unknown answer tag ${tag}`);
   }
 
-  const width = checkSide(r.f64(), "drawing width");
-  const height = checkSide(r.f64(), "drawing height");
+  const width = r.side("drawing width");
+  const height = r.side("drawing height");
   const totals: Totals = { shapes: 0, pixels: 0, points: 0, characters: 0 };
   const caption = r.maybe("caption flag", () => r.text(MOST_TEXT, "caption"));
   if (caption !== undefined) addChars(totals, caption.length);
@@ -778,13 +756,7 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
         throw new VisualizationError(`dash array too long: ${dashLen}`);
       }
       const dash: number[] = [];
-      for (let d = 0; d < dashLen; d++) {
-        const v = r.f64();
-        if (!Number.isFinite(v) || v < 0) {
-          throw new VisualizationError(`invalid dash value ${v}`);
-        }
-        dash.push(v);
-      }
+      for (let d = 0; d < dashLen; d++) dash.push(r.nonNeg("dash value"));
       if (dash.length > 0 && !dash.some((v) => v > 0)) {
         throw new VisualizationError("dash array must include a positive length");
       }
@@ -797,17 +769,13 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
       let showsTime: [bigint, bigint] | undefined;
       if (meaningTag === 1) {
         const path = r.text(MAX_SELECT_PATH, "select path");
-        if (!isSelectPath(path)) {
-          throw new VisualizationError(`invalid select path \`${path}\``);
-        }
+        if (!isSelectPath(path)) throw new VisualizationError(`invalid select path \`${path}\``);
         addChars(totals, path.length);
         showsPath = path;
       } else if (meaningTag === 2) {
         const fromNs = r.i128();
         const toNs = r.i128();
-        if (fromNs >= toNs) {
-          throw new VisualizationError("time axis must run forwards");
-        }
+        if (fromNs >= toNs) throw new VisualizationError("time axis must run forwards");
         showsTime = [fromNs, toNs];
       } else if (meaningTag !== 0) {
         throw new VisualizationError(`unknown meaning tag ${meaningTag}`);
@@ -826,11 +794,11 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
       let shape: Shape;
       switch (shapeTag) {
         case 0: {
-          const x = checkFinite(r.f64(), "rect x");
-          const y = checkFinite(r.f64(), "rect y");
-          const w = checkNonNeg(r.f64(), "rect width");
-          const h = checkNonNeg(r.f64(), "rect height");
-          const radius = checkNonNeg(r.f64(), "rect radius");
+          const x = r.finite("rect x");
+          const y = r.finite("rect y");
+          const w = r.nonNeg("rect width");
+          const h = r.nonNeg("rect height");
+          const radius = r.nonNeg("rect radius");
           shape = {
             type: "rect",
             x,
@@ -845,51 +813,41 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
         case 1:
           shape = {
             type: "circle",
-            x: checkFinite(r.f64(), "circle x"),
-            y: checkFinite(r.f64(), "circle y"),
-            r: checkNonNeg(r.f64(), "circle radius"),
+            x: r.finite("circle x"),
+            y: r.finite("circle y"),
+            r: r.nonNeg("circle radius"),
             ...style,
           };
           break;
         case 2:
           shape = {
             type: "line",
-            x1: checkFinite(r.f64(), "line x1"),
-            y1: checkFinite(r.f64(), "line y1"),
-            x2: checkFinite(r.f64(), "line x2"),
-            y2: checkFinite(r.f64(), "line y2"),
+            x1: r.finite("line x1"),
+            y1: r.finite("line y1"),
+            x2: r.finite("line x2"),
+            y2: r.finite("line y2"),
             ...style,
           };
           break;
         case 3:
-          shape = {
-            type: "polyline",
-            points: readPoints(r, 4, totals, "polyline"),
-            ...style,
-          };
+          shape = { type: "polyline", points: readPoints(r, 4, totals, "polyline"), ...style };
           break;
         case 4:
-          shape = {
-            type: "polygon",
-            points: readPoints(r, 6, totals, "polygon"),
-            ...style,
-          };
+          shape = { type: "polygon", points: readPoints(r, 6, totals, "polygon"), ...style };
           break;
         case 5: {
           const d = r.text(MAX_PATH, "path data");
-          if (!isPathData(d)) {
-            throw new VisualizationError("invalid SVG path data");
-          }
+          if (!isPathData(d)) throw new VisualizationError("invalid SVG path data");
           addChars(totals, d.length);
           shape = { type: "path", d, ...style };
           break;
         }
         case 6: {
-          const x = checkFinite(r.f64(), "text x");
-          const y = checkFinite(r.f64(), "text y");
+          const x = r.finite("text x");
+          const y = r.finite("text y");
           const text = r.text(MOST_TEXT, "text");
           addChars(totals, text.length);
-          const size = checkNonNeg(r.f64(), "text size");
+          const size = r.nonNeg("text size");
           const weight = r.u32();
           if (weight !== 0 && (weight < 1 || weight > 1000)) {
             throw new VisualizationError(`invalid font weight ${weight}`);
@@ -898,13 +856,11 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
           if ((flags & ~0x0f) !== 0) {
             throw new VisualizationError(`invalid text flags 0x${flags.toString(16)}`);
           }
-          const mono = (flags & 1) !== 0;
           const anchorCode = (flags >> 1) & 3;
           const anchor = (["start", "middle", "end"] as const)[anchorCode];
           if (anchor === undefined) {
             throw new VisualizationError(`invalid text anchor ${anchorCode}`);
           }
-          const middleBaseline = (flags & 8) !== 0;
           shape = {
             type: "text",
             x,
@@ -912,25 +868,27 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
             text,
             ...(size > 0 && { size }),
             ...(weight > 0 && { weight }),
-            ...(mono && { family: "mono" as const }),
+            ...((flags & 1) !== 0 && { family: "mono" as const }),
             anchor,
-            ...(middleBaseline && { baseline: "middle" as const }),
+            ...((flags & 8) !== 0 && { baseline: "middle" as const }),
             ...style,
           };
           break;
         }
-        case 7: {
-          const x = checkFinite(r.f64(), "group x");
-          const y = checkFinite(r.f64(), "group y");
-          const shapes = readMarks(depth + 1);
-          shape = { type: "group", x, y, shapes, ...style };
+        case 7:
+          shape = {
+            type: "group",
+            x: r.finite("group x"),
+            y: r.finite("group y"),
+            shapes: readMarks(depth + 1),
+            ...style,
+          };
           break;
-        }
         case 8: {
-          const x = checkFinite(r.f64(), "image x");
-          const y = checkFinite(r.f64(), "image y");
-          const w = checkNonNeg(r.f64(), "image width");
-          const h = checkNonNeg(r.f64(), "image height");
+          const x = r.finite("image x");
+          const y = r.finite("image y");
+          const w = r.nonNeg("image width");
+          const h = r.nonNeg("image height");
           const columns = r.u32();
           const rows = r.u32();
           if (columns === 0 || rows === 0) {
@@ -952,7 +910,6 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
               `image pixels are ${byteLen} bytes, expected ${expected} for ${columns}x${rows}`,
             );
           }
-          const pixels = r.take(byteLen).slice();
           shape = {
             type: "image",
             x,
@@ -962,7 +919,7 @@ export function decodeAnswer(bytes: Uint8Array, rowCount?: number): VisualAnswer
             columns,
             rows,
             ...(smooth && { smooth: true }),
-            pixels,
+            pixels: r.take(byteLen).slice(),
             ...style,
           };
           break;

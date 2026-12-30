@@ -1,12 +1,15 @@
 use microscope_visualizer::{
     Anchor, Circle, Color, Context, Drawing, Input, Line, Marks, Polygon, Rect, Result, Stroke,
     Text,
-    text::{len, short},
-    ticks::{Axis, label, nice, ten},
+    text::short,
+    ticks::{Axis, label, nice},
     value::{Value, entries, exact, numbers},
 };
 
-use crate::histogram::shorten;
+use crate::chart::{
+    ChartFrame, clamped_width, finite_bounds, item_name, line_legend, log_ticks, previous, shorten,
+    spread_y,
+};
 
 const HEIGHT: f64 = 260.0;
 const TOP: f64 = 26.0;
@@ -37,11 +40,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let theme = &ctx.theme;
     let raw = input.raw();
     let series = series_of(&raw)?;
-    let ghosts = ctx
-        .previous
-        .as_ref()
-        .and_then(|old| series_of(&old.raw()).ok())
-        .unwrap_or_default();
+    let ghosts = previous(ctx, series_of).unwrap_or_default();
     let xs = raw
         .get("x")
         .map(|x| numbers("line-plot", Some(x), "x"))
@@ -61,48 +60,42 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     }
     let log = raw.flag("log");
     let usable = |v: f64| v.is_finite() && !(log && v <= 0.0);
-    let width = f64::from(ctx.width.clamp(320, 1600));
-    let right = width - if series.len() > 1 { 74.0 } else { 64.0 };
-    let bottom = HEIGHT - 24.0;
-    let columns = (right - LEFT).floor().max(1.0);
+    let frame = ChartFrame::new(
+        clamped_width(ctx),
+        HEIGHT,
+        LEFT,
+        if series.len() > 1 { 74.0 } else { 64.0 },
+        TOP,
+        24.0,
+    );
+    let columns = (frame.right - frame.left).floor().max(1.0);
 
-    let every = || {
+    let (lo, hi) = finite_bounds(
         series
             .iter()
             .chain(&ghosts)
             .flat_map(|line| line.values.iter().copied())
-            .filter(|&v| usable(v))
-    };
-    let (mut lo, mut hi) = every().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-        (if v < lo { v } else { lo }, if v > hi { v } else { hi })
-    });
-    if lo > hi {
-        (lo, hi) = if log { (1.0, 10.0) } else { (0.0, 1.0) };
-    }
+            .filter(|&v| usable(v)),
+    )
+    .unwrap_or(if log { (1.0, 10.0) } else { (0.0, 1.0) });
     let axis = if log {
         log_ticks(lo, hi)
     } else {
         Axis::around(lo, hi)
     };
     let to_y = |v: f64| {
-        let t = if log {
-            (v.log10() - axis.lo.log10()) / (axis.hi.log10() - axis.lo.log10())
+        if log {
+            let t = (v.log10() - axis.lo.log10()) / (axis.hi.log10() - axis.lo.log10());
+            frame.bottom - t * (frame.bottom - frame.top)
         } else {
-            axis.place(v)
-        };
-        bottom - t * (bottom - TOP)
+            frame.to_y(&axis, v)
+        }
     };
 
     let mut sorted = true;
     let x_axis = if let Some(xs) = &xs {
-        let finite = xs.iter().copied().filter(|v| v.is_finite());
-        let (mut lo, mut hi) = finite.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (if v < lo { v } else { lo }, if v > hi { v } else { hi })
-        });
+        let (mut lo, mut hi) = finite_bounds(xs.iter().copied()).unwrap_or((0.0, 1.0));
         sorted = (1..xs.len()).all(|i| !(xs[i].is_finite() && xs[i] < xs[i - 1]));
-        if lo > hi {
-            (lo, hi) = (0.0, 1.0);
-        }
         if lo == hi {
             lo -= 1.0;
             hi += 1.0;
@@ -120,14 +113,13 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 .collect(),
         }
     };
-    let to_x =
-        |i: usize| LEFT + x_axis.place(xs.as_ref().map_or(i as f64, |xs| xs[i])) * (right - LEFT);
+    let to_x = |i: usize| frame.to_x(&x_axis, xs.as_ref().map_or(i as f64, |xs| xs[i]));
 
     // Past one sample a pixel, keep each column's first, last, least and greatest.
     let spans = (count as f64 > columns && sorted).then(|| {
         let mut spans: Vec<Span> = Vec::new();
         for i in 0..count {
-            let column = (to_x(i) - LEFT).floor().max(0.0).min(columns - 1.0) as usize;
+            let column = (to_x(i) - frame.left).floor().max(0.0).min(columns - 1.0) as usize;
             match spans.last_mut() {
                 Some(span) if span.column == column => span.last = i,
                 _ => spans.push(Span {
@@ -142,31 +134,15 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let follow = |values: &[f64]| Trace::of(values, spans.as_deref(), &to_x, &to_y, &usable);
 
     let mut marks = Marks::new();
-    for &tick in &axis.ticks {
-        let y = to_y(tick);
-        marks.add(Line::new([LEFT, y], [right, y]).stroke(if tick == 0.0 {
-            theme.ink3
-        } else {
-            theme.line
-        }));
-        marks.add(
-            Text::new([LEFT - 6.0, y], label(tick))
-                .anchor(Anchor::Right)
-                .size(11.0)
-                .fill(theme.ink3),
-        );
-    }
-    for &tick in &x_axis.ticks {
-        marks.add(
-            Text::new(
-                [LEFT + x_axis.place(tick) * (right - LEFT), bottom + 16.0],
-                label(tick),
-            )
-            .anchor(Anchor::BaselineCenter)
-            .size(11.0)
-            .fill(theme.ink3),
-        );
-    }
+    frame.draw_y_grid(&mut marks, theme, &axis.ticks, to_y);
+    frame.draw_x_ticks(
+        &mut marks,
+        theme,
+        &x_axis.ticks,
+        |tick| frame.to_x(&x_axis, tick),
+        false,
+        frame.bottom + 16.0,
+    );
 
     let mut ghosted = false;
     for ghost in &ghosts {
@@ -198,7 +174,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         for points in trace.lines {
             marks.add(Line::through(points).stroke(Stroke::new(color).width(2.0)));
         }
-        if spans.is_none() && count > 1 && (right - LEFT) / (count - 1) as f64 >= 6.0 {
+        if spans.is_none() && count > 1 && (frame.right - frame.left) / (count - 1) as f64 >= 6.0 {
             for (i, &v) in line.values.iter().enumerate().filter(|(_, v)| usable(**v)) {
                 let x = to_x(i);
                 if x.is_finite() {
@@ -216,9 +192,9 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 continue;
             }
             let (y, back, sign) = if up {
-                (TOP, 5.0, "+")
+                (frame.top, 5.0, "+")
             } else {
-                (bottom, -5.0, "-")
+                (frame.bottom, -5.0, "-")
             };
             marks.add(
                 Polygon::new(vec![[x - 4.0, y + back], [x + 4.0, y + back], [x, y]])
@@ -249,16 +225,16 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     } in hit_spans
     {
         let (left, end) = if spans.is_some() {
-            (LEFT + column as f64, LEFT + column as f64 + 1.0)
+            (frame.left + column as f64, frame.left + column as f64 + 1.0)
         } else {
             (
                 if column == 0 {
-                    LEFT
+                    frame.left
                 } else {
                     f64::midpoint(to_x(column - 1), to_x(column))
                 },
                 if column == count - 1 {
-                    right
+                    frame.right
                 } else {
                     f64::midpoint(to_x(column), to_x(column + 1))
                 },
@@ -298,7 +274,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         if left.is_finite() && end.is_finite() {
             let w = (end - left).max(0.5);
             marks.add(
-                Rect::new(left..left + w, TOP..bottom)
+                Rect::new(left..left + w, frame.top..frame.bottom)
                     .fill(Color::TRANSPARENT)
                     .tooltip(lines.join("\n"))
                     .shows_path(
@@ -310,22 +286,16 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     }
 
     if series.len() > 1 || ghosted {
-        let mut x = LEFT;
-        let keys = series
-            .iter()
-            .map(|line| (line.name.as_str(), theme.series(line.hue)))
-            .chain(ghosted.then_some(("stop before", theme.ink3)));
-        for (name, stroke) in keys {
-            marks
-                .add(Line::new([x, 10.0], [x + 12.0, 10.0]).stroke(Stroke::new(stroke).width(2.0)));
-            marks.add(
-                Text::new([x + 16.0, 10.0], name)
-                    .anchor(Anchor::Left)
-                    .size(11.0)
-                    .fill(theme.ink2),
-            );
-            x += 28.0 + len(name) as f64 * 6.5;
-        }
+        line_legend(
+            &mut marks,
+            theme,
+            frame.left,
+            10.0,
+            series
+                .iter()
+                .map(|line| (line.name.as_str(), theme.series(line.hue)))
+                .chain(ghosted.then_some(("stop before", theme.ink3))),
+        );
     }
     let mut ends: Vec<(&Series<'_>, f64, f64)> = series
         .iter()
@@ -338,17 +308,14 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
                 .map(|v| (line, v, to_y(v)))
         })
         .collect();
-    ends.sort_by(|a, b| a.2.total_cmp(&b.2));
-    for k in 1..ends.len() {
-        ends[k].2 = ends[k].2.max(ends[k - 1].2 + 13.0);
-    }
+    spread_y(&mut ends, |e| e.2, |e, y| e.2 = y, 13.0);
     for (line, v, y) in ends {
         marks.add(
-            Line::new([right + 4.0, y], [right + 12.0, y])
+            Line::new([frame.right + 4.0, y], [frame.right + 12.0, y])
                 .stroke(Stroke::new(theme.series(line.hue)).width(2.0)),
         );
         marks.add(
-            Text::new([right + 15.0, y], label(v))
+            Text::new([frame.right + 15.0, y], label(v))
                 .anchor(Anchor::Left)
                 .size(11.0)
                 .mono()
@@ -441,12 +408,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     if log {
         caption.push("log scale".to_owned());
     }
-    Ok(Drawing {
-        width: width as u32,
-        height: HEIGHT as u32,
-        caption: Some(caption.join(", ")),
-        marks,
-    })
+    Ok(frame.finish(marks, caption))
 }
 
 fn named<'a>(value: &Value<'a>) -> Option<Vec<(Value<'a>, Value<'a>)>> {
@@ -473,7 +435,7 @@ fn series_of<'a>(input: &Value<'a>) -> Result<Vec<Series<'a>>> {
         .ok_or("`series` must be a map or a record of names to numbers")?
         .into_iter()
         .map(|(key, raw)| {
-            let name = key.str("name").map_or_else(|| key.text(), str::to_owned);
+            let name = item_name(&key);
             Ok(Series {
                 values: numbers("line-plot", Some(&raw), &format!("series {name}"))?,
                 name,
@@ -587,18 +549,4 @@ fn extremes(values: &[f64], first: usize, last: usize) -> Option<(usize, usize)>
                 )
             }))
         })
-}
-
-fn log_ticks(lo: f64, hi: f64) -> Axis {
-    let (start, end) = (ten(lo.log10().floor()), ten(hi.log10().ceil()));
-    // Past a double's range either way, there are no powers of ten to count through.
-    let bounded = start > 0.0 && end.is_finite();
-    let ticks = std::iter::successors(bounded.then_some(start), |t| Some(t * 10.0))
-        .take_while(|t| *t <= end * 1.0001)
-        .collect();
-    Axis {
-        lo: start,
-        hi: if end == start { start * 10.0 } else { end },
-        ticks,
-    }
 }

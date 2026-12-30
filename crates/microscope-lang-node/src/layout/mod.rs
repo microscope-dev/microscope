@@ -9,17 +9,12 @@ use microscope_core::ImageAddress;
 mod codec;
 mod constants;
 mod fields;
-mod program;
 mod translation;
 
 pub use constants::Constant;
 pub use fields::Field;
 
 pub use translation::{TranslationOpcode, Translations};
-
-#[rustfmt::skip]
-#[path = "slices.gen.rs"]
-mod slices;
 
 #[rustfmt::skip]
 #[path = "bytecodes.gen.rs"]
@@ -220,10 +215,6 @@ pub const BUILTIN_METADATA: [&str; 2] = [
     "_ZN2v88internal12_GLOBAL__N_116builtin_metadataE",
 ];
 
-#[cfg(test)]
-#[path = "scope_info_tests.rs"]
-mod scope_info_tests;
-
 const ABSENT: u32 = u32::MAX;
 
 const ABSENT_CONSTANT: i64 = i64::MIN;
@@ -299,6 +290,22 @@ impl V8Layout {
             ABSENT_CONSTANT => None,
             value => Some(value),
         }
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "an entry's index is its place in `ALL`, which `COUNT` is the length of"
+    )]
+    pub const fn clear_field(&mut self, field: Field) {
+        self.offsets[field.index()] = ABSENT;
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "an entry's index is its place in `ALL`, which `COUNT` is the length of"
+    )]
+    pub const fn clear_constant(&mut self, constant: Constant) {
+        self.constants[constant.index()] = ABSENT_CONSTANT;
     }
 
     #[expect(
@@ -650,19 +657,154 @@ pub struct Slice {
     pub length: u64,
 }
 
-/// Evaluates the generated Torque micro-program for `slice` against a live `ScopeInfo`.
+const TAGGED_SIZE: u64 = 8;
+pub(crate) const SCOPE_INFO_MAX_INLINED_LOCAL_NAMES: u64 = 75;
+pub(crate) const SCOPE_INFO_FLAGS_OFFSET: u64 = 8;
+pub(crate) const SCOPE_INFO_CONTEXT_LOCAL_COUNT_OFFSET: u64 = 24;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScopeInfoSpec {
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+    pub(crate) flags_is_smi: bool,
+    pub(crate) slices_start: u64,
+    pub(crate) class_scope: u32,
+    pub(crate) eval_scope: u32,
+    pub(crate) function_scope: u32,
+    pub(crate) module_scope: u32,
+    pub(crate) script_scope: u32,
+    pub(crate) shadow_realm_scope: u32,
+    pub(crate) slices: &'static [ScopeInfoSlice],
+}
+
+pub(crate) const SCOPE_INFO_SPECS: &[ScopeInfoSpec] = &[
+    ScopeInfoSpec {
+        major: 12,
+        minor: 4,
+        flags_is_smi: true,
+        slices_start: 32,
+        class_scope: 0,
+        eval_scope: 1,
+        function_scope: 2,
+        module_scope: 3,
+        script_scope: 4,
+        shadow_realm_scope: 8,
+        slices: &[
+            ScopeInfoSlice::ModuleVariableCount,
+            ScopeInfoSlice::ContextLocalNames,
+            ScopeInfoSlice::ContextLocalNamesHashtable,
+            ScopeInfoSlice::ContextLocalInfos,
+            ScopeInfoSlice::SavedClassVariableInfo,
+            ScopeInfoSlice::FunctionVariableInfo,
+            ScopeInfoSlice::InferredFunctionName,
+            ScopeInfoSlice::PositionInfo,
+            ScopeInfoSlice::OuterScopeInfo,
+            ScopeInfoSlice::LocalsBlockList,
+            ScopeInfoSlice::ModuleInfo,
+            ScopeInfoSlice::ModuleVariables,
+        ],
+    },
+    ScopeInfoSpec {
+        major: 13,
+        minor: 6,
+        flags_is_smi: false,
+        slices_start: 48,
+        script_scope: 0,
+        class_scope: 2,
+        eval_scope: 3,
+        function_scope: 4,
+        module_scope: 5,
+        shadow_realm_scope: 9,
+        slices: &[
+            ScopeInfoSlice::ModuleVariableCount,
+            ScopeInfoSlice::ContextLocalNames,
+            ScopeInfoSlice::ContextLocalNamesHashtable,
+            ScopeInfoSlice::ContextLocalInfos,
+            ScopeInfoSlice::SavedClassVariableInfo,
+            ScopeInfoSlice::FunctionVariableInfo,
+            ScopeInfoSlice::InferredFunctionName,
+            ScopeInfoSlice::OuterScopeInfo,
+            ScopeInfoSlice::ModuleInfo,
+            ScopeInfoSlice::ModuleVariables,
+            ScopeInfoSlice::DependentCode,
+        ],
+    },
+    ScopeInfoSpec {
+        major: 14,
+        minor: 6,
+        flags_is_smi: false,
+        slices_start: 48,
+        script_scope: 0,
+        class_scope: 2,
+        eval_scope: 3,
+        function_scope: 4,
+        module_scope: 5,
+        shadow_realm_scope: 9,
+        slices: &[
+            ScopeInfoSlice::ModuleVariableCount,
+            ScopeInfoSlice::ContextLocalNames,
+            ScopeInfoSlice::ContextLocalNamesHashtable,
+            ScopeInfoSlice::ContextLocalInfos,
+            ScopeInfoSlice::SavedClassVariableInfo,
+            ScopeInfoSlice::FunctionVariableInfo,
+            ScopeInfoSlice::InferredFunctionName,
+            ScopeInfoSlice::OuterScopeInfo,
+            ScopeInfoSlice::ModuleInfo,
+            ScopeInfoSlice::ModuleVariables,
+            ScopeInfoSlice::DependentCode,
+            ScopeInfoSlice::UnusedParameterBits,
+        ],
+    },
+];
+
+fn read_scope_smi(
+    read: &mut dyn FnMut(u64) -> Option<u64>,
+    offset: u64,
+    fail: &dyn Fn(String) -> std::sync::Arc<str>,
+) -> Result<u64, std::sync::Arc<str>> {
+    let word = read(offset).ok_or_else(|| fail(format!("the word at +{offset} cannot be read")))?;
+    if word & 0xffff_ffff != 0 {
+        return Err(fail(format!("{word:#x} is not a Smi")));
+    }
+    let value = word.cast_signed() >> 32;
+    u64::try_from(value).map_err(|_| fail(format!("{value}")))
+}
+
+fn read_scope_flags(
+    spec: &ScopeInfoSpec,
+    read: &mut dyn FnMut(u64) -> Option<u64>,
+    fail: &dyn Fn(String) -> std::sync::Arc<str>,
+) -> Result<u32, std::sync::Arc<str>> {
+    let flags_word = read(SCOPE_INFO_FLAGS_OFFSET).ok_or_else(|| {
+        fail(format!(
+            "the word at +{SCOPE_INFO_FLAGS_OFFSET} cannot be read"
+        ))
+    })?;
+    if spec.flags_is_smi {
+        if flags_word & 0xffff_ffff != 0 {
+            return Err(fail(format!("{flags_word:#x} is not a Smi")));
+        }
+        return Ok((flags_word >> 32) as u32);
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "V8 13.6+ stores ScopeFlags as a uint32_t in the low 32 bits"
+    )]
+    Ok(flags_word as u32)
+}
+
+/// Computes the byte offset and element count of `slice` inside a live `ScopeInfo`.
 ///
-/// `ScopeInfo` layouts are variable-length and depend on flags stored inside
-/// the object itself, so offsets and lengths cannot be represented as static
-/// constants.
+/// `ScopeInfo` layouts are sequential variable-length slices whose lengths depend
+/// on flags and Smi counts stored in the object header (`scope-info.tq`).
 pub fn scope_info_slice(
     version: V8Version,
     slice: ScopeInfoSlice,
     read: &mut dyn FnMut(u64) -> Option<u64>,
 ) -> Result<Option<Slice>, std::sync::Arc<str>> {
-    let translated = slices::TRANSLATED
+    let spec = SCOPE_INFO_SPECS
         .iter()
-        .find(|translated| (translated.major, translated.minor) == (version.major, version.minor))
+        .find(|spec| (spec.major, spec.minor) == (version.major, version.minor))
         .ok_or_else(|| -> std::sync::Arc<str> {
             format!(
                 "V8 {}.{} has no ScopeInfo slices in this build of microscope",
@@ -670,26 +812,246 @@ pub fn scope_info_slice(
             )
             .into()
         })?;
-    let Some(&(_, function)) = translated.scope_info.iter().find(|(own, _)| *own == slice) else {
+    if !spec.slices.contains(&slice) {
         return Ok(None);
-    };
+    }
 
     let fail = |error: String| -> std::sync::Arc<str> {
         format!("V8 {version}'s ScopeInfo {slice:?}: {error}").into()
     };
-    let values =
-        program::run(translated.functions, function, &[program::OBJECT], read).map_err(fail)?;
-    let &[object, offset, length] = values.as_slice() else {
-        return Err(fail(format!("{} values for a slice", values.len())));
-    };
+    let flags = read_scope_flags(spec, read, &fail)?;
 
-    if object != program::OBJECT {
-        return Err(fail("a slice of another object".to_owned()));
+    let scope_type = flags & 0xf;
+    let is_module = scope_type == spec.module_scope;
+    let has_positions = scope_type == spec.function_scope
+        || scope_type == spec.script_scope
+        || scope_type == spec.eval_scope
+        || is_module
+        || scope_type == spec.shadow_realm_scope
+        || ((flags >> 29) & 1 == 0 && scope_type == spec.class_scope);
+
+    let mut context_locals: Option<u64> = None;
+    let mut offset = spec.slices_start;
+    for &current in spec.slices {
+        let mut get_locals = || -> Result<u64, std::sync::Arc<str>> {
+            if let Some(n) = context_locals {
+                return Ok(n);
+            }
+            let n = read_scope_smi(read, SCOPE_INFO_CONTEXT_LOCAL_COUNT_OFFSET, &fail)?;
+            context_locals = Some(n);
+            Ok(n)
+        };
+        let (length, elem_size) = match current {
+            ScopeInfoSlice::ModuleVariableCount | ScopeInfoSlice::ModuleInfo => {
+                (u64::from(is_module), TAGGED_SIZE)
+            }
+            ScopeInfoSlice::ContextLocalNames => {
+                let n = get_locals()?;
+                (
+                    if n < SCOPE_INFO_MAX_INLINED_LOCAL_NAMES {
+                        n
+                    } else {
+                        0
+                    },
+                    TAGGED_SIZE,
+                )
+            }
+            ScopeInfoSlice::ContextLocalNamesHashtable => {
+                let n = get_locals()?;
+                (
+                    u64::from(n >= SCOPE_INFO_MAX_INLINED_LOCAL_NAMES),
+                    TAGGED_SIZE,
+                )
+            }
+            ScopeInfoSlice::ContextLocalInfos => (get_locals()?, TAGGED_SIZE),
+            ScopeInfoSlice::SavedClassVariableInfo => {
+                (u64::from((flags >> 10) & 1 != 0), TAGGED_SIZE)
+            }
+            ScopeInfoSlice::FunctionVariableInfo => {
+                (u64::from((flags >> 12) & 0x3 != 0), 2 * TAGGED_SIZE)
+            }
+            ScopeInfoSlice::InferredFunctionName => {
+                (u64::from((flags >> 14) & 1 != 0), TAGGED_SIZE)
+            }
+            ScopeInfoSlice::PositionInfo => (u64::from(has_positions), 2 * TAGGED_SIZE),
+            ScopeInfoSlice::OuterScopeInfo => (u64::from((flags >> 22) & 1 != 0), TAGGED_SIZE),
+            ScopeInfoSlice::LocalsBlockList => (u64::from((flags >> 28) & 1 != 0), TAGGED_SIZE),
+            ScopeInfoSlice::ModuleVariables => {
+                let n = if is_module {
+                    read_scope_smi(read, spec.slices_start, &fail)?
+                } else {
+                    0
+                };
+                (n, 3 * TAGGED_SIZE)
+            }
+            ScopeInfoSlice::DependentCode => (u64::from((flags >> 4) & 1 != 0), TAGGED_SIZE),
+            ScopeInfoSlice::UnusedParameterBits => {
+                (u64::from(scope_type == spec.function_scope), TAGGED_SIZE)
+            }
+        };
+        if current == slice {
+            return Ok(Some(Slice { offset, length }));
+        }
+        offset = length
+            .checked_mul(elem_size)
+            .and_then(|bytes| offset.checked_add(bytes))
+            .ok_or_else(|| fail("slice offset overflow".to_owned()))?;
     }
 
-    let unsigned = |value: i64| u64::try_from(value).map_err(|_| fail(format!("{value}")));
-    Ok(Some(Slice {
-        offset: unsigned(offset)?,
-        length: unsigned(length)?,
-    }))
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v8(major: u32, minor: u32) -> V8Version {
+        V8Version {
+            major,
+            minor,
+            build: 0,
+            patch: 0,
+        }
+    }
+
+    fn eval(
+        version: (u32, u32),
+        slice: ScopeInfoSlice,
+        words: &[u64],
+    ) -> Result<Option<Slice>, std::sync::Arc<str>> {
+        scope_info_slice(v8(version.0, version.1), slice, &mut |offset| {
+            assert_eq!(offset % 8, 0, "word read at +{offset}");
+            words.get(usize::try_from(offset / 8).ok()?).copied()
+        })
+    }
+
+    #[test]
+    fn scope_info_slices_match_hand_worked_layouts_and_boundaries() {
+        use ScopeInfoSlice as S;
+
+        let at = |offset, length| Ok(Some(Slice { offset, length }));
+
+        // V8 14.6 function scope with 2 inlined locals, function var, inferred name.
+        let flags_14 = 4_u32 | (2 << 12) | (1 << 14);
+        let words_14 = [
+            0,
+            0xdead_beef_0000_0000 | u64::from(flags_14),
+            1 << 32,
+            2 << 32,
+            0,
+            0,
+            0x0bad_f00d_0000_0011,
+        ];
+        assert_eq!(eval((14, 6), S::ModuleVariableCount, &words_14), at(48, 0));
+        assert_eq!(eval((14, 6), S::ContextLocalNames, &words_14), at(48, 2));
+        assert_eq!(
+            eval((14, 6), S::ContextLocalNamesHashtable, &words_14),
+            at(64, 0)
+        );
+        assert_eq!(eval((14, 6), S::ContextLocalInfos, &words_14), at(64, 2));
+        assert_eq!(eval((14, 6), S::FunctionVariableInfo, &words_14), at(80, 1));
+        assert_eq!(eval((14, 6), S::InferredFunctionName, &words_14), at(96, 1));
+        assert_eq!(eval((14, 6), S::OuterScopeInfo, &words_14), at(104, 0));
+        assert_eq!(eval((14, 6), S::UnusedParameterBits, &words_14), at(104, 1));
+        assert_eq!(eval((14, 6), S::PositionInfo, &words_14), Ok(None));
+
+        // V8 13.6 module scope with 80 locals (>= 75 -> hashtable) and 3 module vars.
+        let flags_13 = 5_u32;
+        let words_13 = [0, u64::from(flags_13), 1 << 32, 80 << 32, 0, 0, 3 << 32];
+        assert_eq!(eval((13, 6), S::ModuleVariableCount, &words_13), at(48, 1));
+        assert_eq!(eval((13, 6), S::ContextLocalNames, &words_13), at(56, 0));
+        assert_eq!(
+            eval((13, 6), S::ContextLocalNamesHashtable, &words_13),
+            at(56, 1)
+        );
+        assert_eq!(eval((13, 6), S::ContextLocalInfos, &words_13), at(64, 80));
+        assert_eq!(eval((13, 6), S::ModuleInfo, &words_13), at(704, 1));
+        assert_eq!(eval((13, 6), S::ModuleVariables, &words_13), at(712, 3));
+        assert_eq!(eval((13, 6), S::DependentCode, &words_13), at(784, 0));
+        assert_eq!(eval((13, 6), S::UnusedParameterBits, &words_13), Ok(None));
+
+        // V8 12.4 class scope at the 74/75 boundary and empty-class PositionInfo toggle.
+        let words_12_74 = [0, 0, 1 << 32, 74 << 32, 0x0bad_f00d_0000_0011];
+        assert_eq!(
+            eval((12, 4), S::ContextLocalNames, &words_12_74),
+            at(32, 74)
+        );
+        assert_eq!(
+            eval((12, 4), S::ContextLocalNamesHashtable, &words_12_74),
+            at(624, 0)
+        );
+        let words_12_75 = [0, 0, 1 << 32, 75 << 32, 0x0bad_f00d_0000_0011];
+        assert_eq!(eval((12, 4), S::ContextLocalNames, &words_12_75), at(32, 0));
+        assert_eq!(
+            eval((12, 4), S::ContextLocalNamesHashtable, &words_12_75),
+            at(32, 1)
+        );
+        assert_eq!(eval((12, 4), S::PositionInfo, &words_12_75), at(640, 1));
+        let words_12_empty = [0, (1_u64 << 29) << 32, 1 << 32, 75 << 32];
+        assert_eq!(eval((12, 4), S::PositionInfo, &words_12_empty), at(640, 0));
+        assert_eq!(eval((12, 4), S::DependentCode, &words_12_empty), Ok(None));
+
+        // Optional bit-gated slices: SavedClassVariableInfo (bit 10), OuterScopeInfo (bit 22),
+        // LocalsBlockList (bit 28, V8 12.4), and DependentCode (bit 4, V8 13.6+).
+        // Note: scope_type=0 (CLASS_SCOPE) with bit 29=0 also includes PositionInfo (+16) in 12.4.
+        let flags_12_opt = (1_u32 << 10) | (1_u32 << 22) | (1_u32 << 28);
+        let words_12_opt = [0, u64::from(flags_12_opt) << 32, 0, 0];
+        assert_eq!(
+            eval((12, 4), S::SavedClassVariableInfo, &words_12_opt),
+            at(32, 1)
+        );
+        assert_eq!(eval((12, 4), S::OuterScopeInfo, &words_12_opt), at(56, 1));
+        assert_eq!(eval((12, 4), S::LocalsBlockList, &words_12_opt), at(64, 1));
+
+        let flags_13_opt = (1_u32 << 4) | (1_u32 << 10) | (1_u32 << 22);
+        let words_13_opt = [0, u64::from(flags_13_opt), 0, 0, 0, 0];
+        assert_eq!(
+            eval((13, 6), S::SavedClassVariableInfo, &words_13_opt),
+            at(48, 1)
+        );
+        assert_eq!(eval((13, 6), S::OuterScopeInfo, &words_13_opt), at(56, 1));
+        assert_eq!(eval((13, 6), S::DependentCode, &words_13_opt), at(64, 1));
+
+        let flags_14_opt = 4_u32 | (1_u32 << 4) | (1_u32 << 10) | (1_u32 << 22);
+        let words_14_opt = [0, u64::from(flags_14_opt), 0, 0, 0, 0];
+        assert_eq!(
+            eval((14, 6), S::SavedClassVariableInfo, &words_14_opt),
+            at(48, 1)
+        );
+        assert_eq!(eval((14, 6), S::OuterScopeInfo, &words_14_opt), at(56, 1));
+        assert_eq!(eval((14, 6), S::DependentCode, &words_14_opt), at(64, 1));
+        assert_eq!(
+            eval((14, 6), S::UnusedParameterBits, &words_14_opt),
+            at(72, 1)
+        );
+    }
+
+    #[test]
+    fn scope_info_slices_reject_unknown_version_unreadable_or_corrupt_words() {
+        let err = scope_info_slice(v8(11, 3), ScopeInfoSlice::ContextLocalNames, &mut |_| {
+            Some(0)
+        })
+        .expect_err("unsupported version");
+        assert!(err.contains("11.3 has no ScopeInfo slices"), "{err}");
+
+        for version in [(12, 4), (13, 6), (14, 6)] {
+            let err = scope_info_slice(
+                v8(version.0, version.1),
+                ScopeInfoSlice::InferredFunctionName,
+                &mut |at| (at != 24).then_some(0),
+            )
+            .expect_err("unreadable word");
+            assert!(err.contains("+24 cannot be read"), "{err}");
+        }
+
+        let corrupt = [0, 4, 1 << 32, (3 << 32) | 1];
+        let err =
+            eval((14, 6), ScopeInfoSlice::ContextLocalInfos, &corrupt).expect_err("non-Smi count");
+        assert!(err.contains("is not a Smi"), "{err}");
+
+        let bad_12_flags = [0, 1, 0, 0];
+        let err = eval((12, 4), ScopeInfoSlice::ModuleVariableCount, &bad_12_flags)
+            .expect_err("non-Smi 12.4 flags");
+        assert!(err.contains("is not a Smi"), "{err}");
+    }
 }

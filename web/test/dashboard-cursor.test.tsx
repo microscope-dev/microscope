@@ -1,13 +1,14 @@
 import { createSignal } from "solid-js";
 import { expect, test, vi } from "vitest";
+import { page } from "vitest/browser";
 
 import type { Rows, Tree } from "../src/dashboards/model";
 import { prepare, resolveVisualModule } from "../src/dashboards/packages";
 import { createTimeCursor, Visualization } from "../src/dashboards/Visualization";
-import { setUtc } from "../src/time/zone";
+import { clock, setUtc, zoneName } from "../src/time/zone";
 import { decodeAnswer, zonesFor } from "../src/visualize/protocol";
 import { VisualizationError } from "../src/visualize/visualization";
-import { render } from "./render";
+import { expectAccessible, render } from "./render";
 import { context, framed } from "./sandboxes";
 import { encodeSimpleAnswer } from "./wasm-fixtures";
 
@@ -335,4 +336,74 @@ test("pointer movement synchronizes timestamps, not percentages, without drawing
   await new Promise(requestAnimationFrame);
   expect(draw).toHaveBeenCalledTimes(2);
   expect(select).not.toHaveBeenCalled();
+});
+
+test("flame visualization expands to requested viewport height and shows click hint", async () => {
+  const flameData: Tree = {
+    kind: "tree",
+    unit: "nanoseconds",
+    truncated: false,
+    frames: [
+      { key: '["main"]', name: "main", parent: null, depth: 0, self: 1e9, inclusive: 2e9 },
+      { key: '["main"]["work"]', name: "work", parent: 0, depth: 1, self: 1e9, inclusive: 1e9 },
+    ],
+  };
+  render(() => (
+    <div style={{ width: "640px" }}>
+      <Visualization
+        sandbox={framed()}
+        data={flameData}
+        view="flame"
+        viewportHeight={576}
+        hint="Click a frame for details"
+        select={() => {}}
+      />
+    </div>
+  ));
+  await expect.element(page.getByText("Inclusive: 2 s")).toBeVisible();
+  await expect.element(page.getByText("Click a frame for details")).toBeVisible();
+  const viewport = document.querySelector<HTMLElement>(`.${styles.viewport}`);
+  expect(viewport?.getBoundingClientRect().height).toBe(576);
+  await expectAccessible();
+});
+
+test.each([true, false])("charts tell the time as the page does, with UTC %s", async (utc) => {
+  setUtc(utc);
+  for (const at of [Date.UTC(2026, 0, 15, 6, 7), Date.UTC(2026, 6, 15, 6, 7)]) {
+    const ns = BigInt(at) * 1_000_000n;
+    const {
+      plugin: pkg,
+      input,
+      rowCount,
+      times,
+    } = prepare(
+      "logs",
+      {
+        kind: "rows",
+        truncated: false,
+        columns: [
+          { name: "ts", type: "timestamp" },
+          { name: "severity", type: "string" },
+          { name: "body", type: "string" },
+        ],
+        rows: [[String(ns), "info", "hello"]],
+      },
+      600,
+      0,
+      90,
+    );
+    const mod = await resolveVisualModule(pkg);
+    const outcome = await framed().draw(
+      "logs",
+      mod,
+      input,
+      { ...context, width: 600, utc, zones: zonesFor(times, utc) },
+      { rowCount },
+    );
+    if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
+    expect(outcome.visualization.caption).toBe(`1 log, ${zoneName(ns)}`);
+    expect(outcome.visualization.shapes).toContainEqual(
+      expect.objectContaining({ text: clock(ns, 12) }),
+    );
+  }
 });

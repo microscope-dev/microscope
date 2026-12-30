@@ -15,120 +15,21 @@ pub const fn zigzag_decode(value: u64) -> i64 {
 }
 
 #[inline]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "intentionally extracts low 7-bit chunks for LEB128 varint encoding"
-)]
-pub fn write_varint(mut value: u64, out: &mut Vec<u8>) {
-    if value < 0x80 {
-        out.push(value as u8);
-        return;
-    }
-    if value < 0x4000 {
-        out.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
-        return;
-    }
-    let mut buf = [0_u8; 10];
-    let mut len = 0_usize;
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            buf[len] = byte;
-            len += 1;
-            out.extend_from_slice(&buf[..len]);
-            return;
-        }
-        buf[len] = byte | 0x80;
-        len += 1;
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn read_varint_slow(bytes: &[u8], at: &mut usize) -> Result<u64, ObjectError> {
-    let mut pos = *at;
-    let mut value = 0_u64;
-    let mut shift = 0_u32;
-    for _ in 0..10 {
-        let byte = *bytes.get(pos).ok_or(ObjectError::Truncated)?;
-        pos += 1;
-        if shift == 63 && byte > 1 {
-            return Err(ObjectError::Layout("varint overflow".into()));
-        }
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte < 0x80 {
-            *at = pos;
-            return Ok(value);
-        }
-        shift += 7;
-    }
-    Err(ObjectError::Layout("varint exceeds 10 bytes".into()))
+pub fn write_varint(value: u64, out: &mut Vec<u8>) {
+    microscope_primitives::encoding::write_uleb128(value, out);
 }
 
 #[inline]
 pub fn read_varint(bytes: &[u8], at: &mut usize) -> Result<u64, ObjectError> {
-    let pos = *at;
-    if let Some(chunk) = bytes.get(pos..pos + 10) {
-        let b0 = chunk[0];
-        if b0 < 0x80 {
-            *at = pos + 1;
-            return Ok(u64::from(b0));
-        }
-        let b1 = chunk[1];
-        let v1 = u64::from(b0 & 0x7f) | (u64::from(b1 & 0x7f) << 7);
-        if b1 < 0x80 {
-            *at = pos + 2;
-            return Ok(v1);
-        }
-        let b2 = chunk[2];
-        let v2 = v1 | (u64::from(b2 & 0x7f) << 14);
-        if b2 < 0x80 {
-            *at = pos + 3;
-            return Ok(v2);
-        }
-        let b3 = chunk[3];
-        let v3 = v2 | (u64::from(b3 & 0x7f) << 21);
-        if b3 < 0x80 {
-            *at = pos + 4;
-            return Ok(v3);
-        }
-        let b4 = chunk[4];
-        let v4 = v3 | (u64::from(b4 & 0x7f) << 28);
-        if b4 < 0x80 {
-            *at = pos + 5;
-            return Ok(v4);
-        }
-        let mut val = v4;
-        let mut shift = 35_u32;
-        for (i, &byte) in chunk[5..10].iter().enumerate() {
-            if shift == 63 && byte > 1 {
-                return Err(ObjectError::Layout("varint overflow".into()));
-            }
-            val |= u64::from(byte & 0x7f) << shift;
-            if byte < 0x80 {
-                *at = pos + 6 + i;
-                return Ok(val);
-            }
-            shift += 7;
-        }
-        return Err(ObjectError::Layout("varint exceeds 10 bytes".into()));
+    let start = *at;
+    if let Some(value) = microscope_primitives::encoding::read_uleb128(bytes, at) {
+        return Ok(value);
     }
-    let Some(&b0) = bytes.get(pos) else {
-        return Err(ObjectError::Truncated);
-    };
-    if b0 < 0x80 {
-        *at = pos + 1;
-        return Ok(u64::from(b0));
+    if at.saturating_sub(start) >= 10 {
+        Err(ObjectError::Layout("varint overflow".into()))
+    } else {
+        Err(ObjectError::Truncated)
     }
-    let Some(&b1) = bytes.get(pos + 1) else {
-        return Err(ObjectError::Truncated);
-    };
-    if b1 < 0x80 {
-        *at = pos + 2;
-        return Ok(u64::from(b0 & 0x7f) | (u64::from(b1) << 7));
-    }
-    read_varint_slow(bytes, at)
 }
 
 #[must_use]
@@ -391,11 +292,16 @@ pub fn relative_decode_u64(encoded: &[u64], base: &[u64]) -> Result<Vec<u64>, Ob
 
 #[must_use]
 pub fn encode_dict_u64(values: &[u64]) -> Vec<u8> {
+    encode_dict_u64_iter(values.iter().copied())
+}
+
+#[must_use]
+pub fn encode_dict_u64_iter(values: impl ExactSizeIterator<Item = u64>) -> Vec<u8> {
     let mut dict: Vec<u64> = Vec::new();
     let mut lookup: HashMap<u64, u64> = HashMap::default();
     let mut indices = Vec::with_capacity(values.len());
 
-    for &value in values {
+    for value in values {
         let index = *lookup.entry(value).or_insert_with(|| {
             let idx = dict.len() as u64;
             dict.push(value);

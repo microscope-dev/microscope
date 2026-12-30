@@ -112,17 +112,8 @@ async fn stops_at_first_calls(entry: &str) {
 
 // A process has one debugger session, and these run at the same time.
 
-#[tokio::test]
-async fn a_function_breakpoint_stops_at_the_first_call_in_node_26() {
-    stops_at_first_calls("26").await;
-}
-
-#[tokio::test]
-async fn a_function_breakpoint_stops_at_the_first_call_in_node_24() {
-    stops_at_first_calls("24").await;
-}
-
-#[tokio::test]
-async fn a_function_breakpoint_stops_at_the_first_call_in_node_22() {
-    stops_at_first_calls("22").await;
-}
+crate::support::matrix_test!(async stops_at_first_calls => [
+    a_function_breakpoint_stops_at_the_first_call_in_node_26 => "26",
+    a_function_breakpoint_stops_at_the_first_call_in_node_24 => "24",
+    a_function_breakpoint_stops_at_the_first_call_in_node_22 => "22",
+]);

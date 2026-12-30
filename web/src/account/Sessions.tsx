@@ -5,7 +5,7 @@ import { sendJson } from "../api";
 import { FormError, useAction } from "../auth/forms";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { aria } from "../ui/focus";
 import { EmptyState } from "../ui/States";
 import {
@@ -186,22 +186,19 @@ export function Sessions() {
           {(found) => <TokenList tokens={found} onChanged={tokens.reload} />}
         </Loaded>
       </Section>
-      <Dialog open={asking()} onClose={() => setAsking(false)} title="Sign out everywhere?">
+      <ConfirmDialog
+        open={asking()}
+        onClose={() => setAsking(false)}
+        title="Sign out everywhere?"
+        confirmLabel="Sign out everywhere"
+        busy={everywhere.busy()}
+        error={everywhere.error()}
+        focusCancel
+        actionsClass={styles.actions}
+        onConfirm={() => void everywhere.start()}
+      >
         <p class={styles.muted}>Every browser and terminal will need to sign in again.</p>
-        <FormError error={everywhere.error()} />
-        <div class={styles.actions}>
-          <Button
-            variant="danger"
-            aria-disabled={aria(everywhere.busy())}
-            onClick={() => void everywhere.start()}
-          >
-            Sign out everywhere
-          </Button>
-          <Button onClick={() => setAsking(false)} data-autofocus>
-            Cancel
-          </Button>
-        </div>
-      </Dialog>
+      </ConfirmDialog>
     </>
   );
 }
