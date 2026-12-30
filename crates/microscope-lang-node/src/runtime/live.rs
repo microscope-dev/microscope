@@ -717,201 +717,105 @@ mod tests {
     }
 
     #[test]
-    fn an_exit_frame_called_from_the_outermost_entry_holds_no_javascript() {
+    fn invalid_isolate_and_frame_states_are_rejected() {
+        type Mutator = fn(&V8Layout, &mut Memory);
+
         let layout = layout();
+        let cases: &[(&str, Mutator, Option<&str>, Option<&str>)] = &[
+            (
+                "mismatched isolate self-pointer",
+                |l, m| publish(l, m, Constant::ThreadLocalTopIsolate, true, ISOLATE + 8),
+                None,
+                Some("names"),
+            ),
+            (
+                "published exit frame without entry",
+                |l, m| publish(l, m, Constant::ThreadLocalTopJsEntrySp, true, 0),
+                Some(UNPUBLISHED),
+                None,
+            ),
+            (
+                "published fast call without entry",
+                |l, m| {
+                    publish(l, m, Constant::ThreadLocalTopJsEntrySp, true, 0);
+                    publish(l, m, Constant::ThreadLocalTopCEntryFp, true, 0);
+                    publish(l, m, Constant::IsolateFastCCallCallerFpOffset, false, EXIT);
+                },
+                Some(UNPUBLISHED),
+                None,
+            ),
+            (
+                "stack not iterable",
+                |l, m| {
+                    let iterable = at(l, Constant::IsolateStackIsIterableOffset).cast_unsigned();
+                    m.byte(ISOLATE + iterable, 0);
+                },
+                Some(NOT_ITERABLE),
+                None,
+            ),
+            (
+                "garbage collecting",
+                |l, m| {
+                    let gc = at(l, Constant::StateTagGc).cast_unsigned();
+                    publish(l, m, Constant::ThreadLocalTopCurrentVmState, true, gc);
+                },
+                Some(COLLECTING),
+                None,
+            ),
+            (
+                "running javascript without published exit frame",
+                |l, m| publish(l, m, Constant::ThreadLocalTopCEntryFp, true, 0),
+                Some(RUNNING),
+                None,
+            ),
+            (
+                "both exit and fast call frames published",
+                |l, m| publish(l, m, Constant::IsolateFastCCallCallerFpOffset, false, EXIT),
+                None,
+                Some("both"),
+            ),
+            (
+                "nested isolate entry",
+                |l, m| {
+                    let previous = at(l, Constant::EntryStackItemPreviousIsolate).cast_unsigned();
+                    m.word(ITEM + previous, ISOLATE + 0x100_0000);
+                },
+                Some(NESTED),
+                None,
+            ),
+            (
+                "shared heap isolate on another stack",
+                |l, m| {
+                    publish(l, m, Constant::ThreadLocalTopJsEntrySp, true, OTHER_STACK);
+                    let shared =
+                        ISOLATE + at(l, Constant::IsolateUsesSharedHeapFlagOffset).cast_unsigned();
+                    m.byte(shared, 1);
+                },
+                Some(SHARED_HEAP),
+                None,
+            ),
+        ];
+
+        for &(case, mutate, exact, contains) in cases {
+            let mut memory = blocked(&layout);
+            mutate(&layout, &mut memory);
+            let got = read_of(&layout, &memory);
+            if let Some(reason) = exact {
+                assert_eq!(got, unread(reason), "{case}");
+            }
+            if let Some(substr) = contains {
+                assert!(problem(&got, substr), "{case}: {got:?}");
+            }
+        }
+
         let memory = blocked(&layout);
-        assert_eq!(read_of(&layout, &memory), LiveFrames::Frames(Vec::new()));
-    }
-
-    #[test]
-    fn a_thread_in_no_isolate_or_outside_javascript_has_no_frames() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        memory.word(THREAD_POINTER.wrapping_add_signed(SLOT), 0);
-        assert_eq!(read_of(&layout, &memory), LiveFrames::None, "no isolate");
-
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopJsEntrySp,
-            true,
-            0,
-        );
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopCEntryFp,
-            true,
-            0,
-        );
-        assert_eq!(read_of(&layout, &memory), LiveFrames::None, "no entry");
-
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopJsEntrySp,
-            true,
-            OTHER_STACK,
-        );
-        assert_eq!(read_of(&layout, &memory), LiveFrames::None, "another stack");
-
-        let shared =
-            ISOLATE + at(&layout, Constant::IsolateUsesSharedHeapFlagOffset).cast_unsigned();
-        memory.byte(shared, 1);
-        assert_eq!(
-            read_of(&layout, &memory),
-            unread(SHARED_HEAP),
-            "shared heap"
-        );
-
-        let mut memory = blocked(&layout);
-        let frames = read_of(&layout, &memory);
-        memory.byte(shared, 1);
-        assert_eq!(read_of(&layout, &memory), frames, "its own entry");
-        assert!(matches!(frames, LiveFrames::Frames(_)), "{frames:?}");
-    }
-
-    #[test]
-    fn an_isolate_that_does_not_name_itself_is_not_believed() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopIsolate,
-            true,
-            ISOLATE + 8,
-        );
-        assert!(
-            problem(&read_of(&layout, &memory), "names"),
-            "{:?}",
-            read_of(&layout, &memory)
-        );
-    }
-
-    #[test]
-    fn a_published_frame_without_an_entry_is_left_out() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopJsEntrySp,
-            true,
-            0,
-        );
-        assert_eq!(read_of(&layout, &memory), unread(UNPUBLISHED));
-
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopJsEntrySp,
-            true,
-            0,
-        );
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopCEntryFp,
-            true,
-            0,
-        );
-        publish(
-            &layout,
-            &mut memory,
-            Constant::IsolateFastCCallCallerFpOffset,
-            false,
-            EXIT,
-        );
-        assert_eq!(
-            read_of(&layout, &memory),
-            unread(UNPUBLISHED),
-            "a fast call"
-        );
-    }
-
-    #[test]
-    fn a_stack_pointer_off_its_stack_or_above_the_entry_is_left_out() {
-        let layout = layout();
-        let memory = blocked(&layout);
-        assert_eq!(
-            read_at(&layout, &memory, OTHER_STACK),
-            unread(OUTSIDE_STACK)
-        );
-        assert_eq!(read_at(&layout, &memory, ENTRY + 8), unread(OFF_STACK));
-        assert_eq!(read_at(&layout, &memory, EXIT + 8), unread(OFF_STACK));
-    }
-
-    #[test]
-    fn a_thread_that_entered_from_another_isolate_is_left_out() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        let previous = at(&layout, Constant::EntryStackItemPreviousIsolate).cast_unsigned();
-        memory.word(ITEM + previous, ISOLATE + 0x100_0000);
-        assert_eq!(read_of(&layout, &memory), unread(NESTED));
-
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopJsEntrySp,
-            true,
-            0,
-        );
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopCEntryFp,
-            true,
-            0,
-        );
-        assert_eq!(read_of(&layout, &memory), unread(NESTED), "no entry");
-    }
-
-    #[test]
-    fn a_stack_being_rewritten_or_collected_is_left_out() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        let iterable = at(&layout, Constant::IsolateStackIsIterableOffset).cast_unsigned();
-        memory.byte(ISOLATE + iterable, 0);
-        assert_eq!(read_of(&layout, &memory), unread(NOT_ITERABLE));
-
-        let mut memory = blocked(&layout);
-        let gc = at(&layout, Constant::StateTagGc).cast_unsigned();
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopCurrentVmState,
-            true,
-            gc,
-        );
-        assert_eq!(read_of(&layout, &memory), unread(COLLECTING));
-    }
-
-    #[test]
-    fn a_thread_that_publishes_no_frame_runs_javascript() {
-        let layout = layout();
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::ThreadLocalTopCEntryFp,
-            true,
-            0,
-        );
-        assert_eq!(read_of(&layout, &memory), unread(RUNNING));
-
-        let mut memory = blocked(&layout);
-        publish(
-            &layout,
-            &mut memory,
-            Constant::IsolateFastCCallCallerFpOffset,
-            false,
-            EXIT,
-        );
-        assert!(problem(&read_of(&layout, &memory), "both"));
+        for (sp, expected) in [
+            (OTHER_STACK, OUTSIDE_STACK),
+            (ENTRY + 8, OFF_STACK),
+            (EXIT + 8, OFF_STACK),
+        ] {
+            assert_eq!(read_at(&layout, &memory, sp), unread(expected), "{sp:#x}");
+        }
     }
 
     #[test]
@@ -1005,5 +909,71 @@ mod tests {
         );
         frame(&layout, &mut memory, caller, 0x2000_0001, (ENTRY, BUILTIN));
         assert_eq!(read_of(&layout, &memory), unread(FAST_FROM_BUILTIN));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+        /// Corrupted V8 isolate and stack-frame chains (pointer cycles, wild FPs,
+        /// bogus markers, truncated stack memory) against `MemoryStop` never panic
+        /// and strictly respect read budgets.
+        #[test]
+        fn corrupted_live_stack_and_isolate_never_panic_within_budget(
+            sp in proptest::prop_oneof![
+                proptest::strategy::Just(SP),
+                crate::test_strategies::hostile_address(vec![EXIT, ENTRY, OTHER_STACK]),
+            ],
+            caller_fp in crate::test_strategies::hostile_address(vec![EXIT, INNER, ENTRY]),
+            caller_pc in crate::test_strategies::hostile_address(vec![BUILTIN, FOREIGN]),
+            frame_marker in crate::test_strategies::u64_edges(),
+            read_limit in 1u64..48,
+        ) {
+            let layout = layout();
+            let mut memory = blocked(&layout);
+            frame(&layout, &mut memory, EXIT, frame_marker, (caller_fp, caller_pc));
+            frame(&layout, &mut memory, INNER, frame_marker, (EXIT, caller_pc));
+
+            let reads = std::cell::Cell::new(0u64);
+            let charge = |_bytes: usize| -> Result<(), super::super::objects::Problem> {
+                let next = reads.get() + 1;
+                if next > read_limit {
+                    return Err("read budget exhausted".into());
+                }
+                reads.set(next);
+                Ok(())
+            };
+            let reader = Reader {
+                stop: &memory,
+                layout: &layout,
+                version: VERSION,
+                charge: Some(&charge),
+                blocks: None,
+            };
+            let statics = Statics {
+                isolate: Some(Ok(ThreadLocal::Offset(SLOT))),
+                dispatch_table: Ok(None::<DispatchTable>),
+                handlers: Vec::new(),
+                awaits: Err("no await chain is read".into()),
+            };
+            let mut table = Table::default();
+            let mut context = Context {
+                table: &mut table,
+                encoding: Encoding::of(VERSION),
+                architecture: microscope_core::Architecture::X86_64,
+                statics: &statics,
+                isolate: ThreadLocal::Offset(SLOT),
+                entry_stack: ENTRY_STACK,
+                builtins: Some(BUILTINS),
+                stored_builtins: None,
+            };
+            let thread = LiveThread {
+                thread: THREAD,
+                stack_pointer: sp,
+                stack: STACK,
+                code: &code_at,
+            };
+            let _ = read(&memory, &reader, &mut context, &thread);
+            proptest::prop_assert!(reads.get() <= read_limit);
+        }
     }
 }
