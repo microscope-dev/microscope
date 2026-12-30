@@ -19,7 +19,7 @@ import {
   type Team,
 } from "../orgs/api";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { TypedConfirmDialog } from "../ui/ConfirmDialog";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
 import { Select } from "../ui/Select";
@@ -98,8 +98,6 @@ export function ProjectSettings(props: { projectId: number }) {
   const ctx = useProject();
   const navigate = useNavigate();
   const [deleting, setDeleting] = createSignal(false);
-  const [typed, setTyped] = createSignal("");
-  const matches = () => typed() === ctx.project().name;
   const saved = useSavedFlash();
 
   const rename = useAction(async (name: string) => {
@@ -151,7 +149,6 @@ export function ProjectSettings(props: { projectId: number }) {
           <Button
             variant="danger"
             onClick={() => {
-              setTyped("");
               remove.setError(null);
               setDeleting(true);
             }}
@@ -159,33 +156,22 @@ export function ProjectSettings(props: { projectId: number }) {
             Delete project
           </Button>
         </div>
-        <Dialog open={deleting()} title="Delete project?" onClose={() => setDeleting(false)}>
-          <form
-            class={styles.formStack}
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (matches()) void remove.start();
-            }}
-          >
-            <p class={styles.muted}>
-              This permanently deletes the project, its routing rules and its upload tokens.
-            </p>
-            <Field
-              label={`Type ${ctx.project().name} to confirm`}
-              name="confirm"
-              value={typed()}
-              onInput={setTyped}
-              autofocus
-            />
-            <FormError error={remove.error()} />
-            <div class={styles.actions}>
-              <Button type="submit" variant="danger" disabled={!matches() || remove.busy()}>
-                Delete
-              </Button>
-              <Button onClick={() => setDeleting(false)}>Cancel</Button>
-            </div>
-          </form>
-        </Dialog>
+        <TypedConfirmDialog
+          open={deleting()}
+          onClose={() => setDeleting(false)}
+          title="Delete project?"
+          expected={ctx.project().name}
+          confirmLabel="Delete"
+          busy={remove.busy()}
+          error={remove.error()}
+          formClass={styles.formStack}
+          actionsClass={styles.actions}
+          onConfirm={() => void remove.start()}
+        >
+          <p class={styles.muted}>
+            This permanently deletes the project, its routing rules and its upload tokens.
+          </p>
+        </TypedConfirmDialog>
       </Section>
     </>
   );

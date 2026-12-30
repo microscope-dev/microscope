@@ -4,7 +4,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
-import { FormError, useAction } from "../auth/forms";
+import { useAction } from "../auth/forms";
 import { SignedIn } from "../auth/SignedIn";
 import { ALL, resourceOwner, sections } from "../home/sections";
 import { dashboardAt } from "../links";
@@ -13,8 +13,7 @@ import { createLoad, type Loaded, shown } from "../profiler/async";
 import { usePageCommands } from "../shell/pageCommands";
 import { Button } from "../ui/Button";
 import type { Command } from "../ui/commands";
-import { Dialog } from "../ui/Dialog";
-import { aria } from "../ui/focus";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Page } from "../ui/PageFrame";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { copy } from "../ui/Toast";
@@ -432,29 +431,22 @@ function Revoke(props: { detail: Detail; onRevoked: () => void }) {
       <Button variant="danger" onClick={() => setAsking(true)}>
         Revoke
       </Button>
-      <Dialog
+      <ConfirmDialog
         open={asking()}
         onClose={() => setAsking(false)}
         title={`Revoke ${props.detail.hostname}?`}
+        confirmLabel="Revoke machine"
+        busy={revoke.busy()}
+        error={revoke.error()}
+        focusCancel
+        actionsClass={styles.actions}
+        onConfirm={() => void revoke.start()}
       >
         <p class={styles.muted}>
           Its agent is refused from its next report on and stops recording. To bring the machine
           back, enroll it again with a key.
         </p>
-        <FormError error={revoke.error()} />
-        <div class={styles.actions}>
-          <Button
-            variant="danger"
-            aria-disabled={aria(revoke.busy())}
-            onClick={() => void revoke.start()}
-          >
-            Revoke machine
-          </Button>
-          <Button onClick={() => setAsking(false)} data-autofocus>
-            Cancel
-          </Button>
-        </div>
-      </Dialog>
+      </ConfirmDialog>
     </>
   );
 }

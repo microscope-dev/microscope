@@ -3,7 +3,7 @@ import { createSignal, Show, untrack } from "solid-js";
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues, Message } from "../auth/forms";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { aria, uniqueId } from "../ui/focus";
 import { Section } from "../ui/Section";
 import { EmptyState } from "../ui/States";
@@ -221,20 +221,19 @@ function TurnOff(props: { onOff: () => void }) {
           Turn off single sign-on
         </Button>
       </div>
-      <Dialog open={asking()} onClose={() => setAsking(false)} title="Turn off single sign-on?">
+      <ConfirmDialog
+        open={asking()}
+        onClose={() => setAsking(false)}
+        title="Turn off single sign-on?"
+        confirmLabel="Turn it off"
+        cancelLabel="Keep it on"
+        busy={off.busy()}
+        error={off.error()}
+        actionsClass={styles.actions}
+        onConfirm={() => void off.start()}
+      >
         <p class={styles.muted}>Turning it on again makes a new link.</p>
-        <FormError error={off.error()} />
-        <div class={styles.actions}>
-          <Button
-            variant="danger"
-            aria-disabled={aria(off.busy())}
-            onClick={() => void off.start()}
-          >
-            Turn it off
-          </Button>
-          <Button onClick={() => setAsking(false)}>Keep it on</Button>
-        </div>
-      </Dialog>
+      </ConfirmDialog>
     </Section>
   );
 }

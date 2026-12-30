@@ -2,11 +2,10 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
-import { FormError, useAction } from "../auth/forms";
+import { useAction } from "../auth/forms";
 import { createLoad, type Loaded, shown } from "../profiler/async";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
-import { aria } from "../ui/focus";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import { int } from "../url";
@@ -216,10 +215,16 @@ function RevokeKey(props: { keyInfo: EnrollmentKey; onRevoked: () => void }) {
       >
         Revoke
       </Button>
-      <Dialog
+      <ConfirmDialog
         open={asking()}
         onClose={() => setAsking(false)}
         title={`Revoke ${props.keyInfo.name}?`}
+        confirmLabel="Revoke key"
+        busy={revoke.busy()}
+        error={revoke.error()}
+        focusCancel
+        actionsClass={styles.actions}
+        onConfirm={() => void revoke.start()}
       >
         <p class={styles.muted}>
           No new machine can enroll with it. Machines it already enrolled keep running unless you
@@ -239,20 +244,7 @@ function RevokeKey(props: { keyInfo: EnrollmentKey; onRevoked: () => void }) {
             it enrolled
           </span>
         </label>
-        <FormError error={revoke.error()} />
-        <div class={styles.actions}>
-          <Button
-            variant="danger"
-            aria-disabled={aria(revoke.busy())}
-            onClick={() => void revoke.start()}
-          >
-            Revoke key
-          </Button>
-          <Button onClick={() => setAsking(false)} data-autofocus>
-            Cancel
-          </Button>
-        </div>
-      </Dialog>
+      </ConfirmDialog>
     </>
   );
 }

@@ -6,7 +6,7 @@ import { Field, FormError, formValues } from "../auth/forms";
 import { ConfirmDialog, SavedBadge, useSavedFlash } from "../data/parts";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { TypedConfirmDialog } from "../ui/ConfirmDialog";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
 import { Select } from "../ui/Select";
@@ -147,8 +147,6 @@ function Delete() {
   const view = useOrg();
   const navigate = useNavigate();
   const [asking, setAsking] = createSignal(false);
-  const [typed, setTyped] = createSignal("");
-  const matches = () => typed().trim() === view.org().name;
   const remove = useOrgAction(async () => {
     const name = view.org().name;
     await deleteOrg(view.org().id);
@@ -157,10 +155,6 @@ function Delete() {
     toast({ message: `Deleted ${name}.`, tone: "ok" });
     navigate("/app/orgs", { replace: true });
   });
-  const close = () => {
-    setAsking(false);
-    setTyped("");
-  };
   return (
     <Section title="Delete organization">
       <p class={styles.muted}>
@@ -171,36 +165,21 @@ function Delete() {
           Delete organization
         </Button>
       </div>
-      <Dialog open={asking()} onClose={close} title={`Delete ${view.org().name}?`}>
-        <form
-          class={styles.formStack}
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (matches()) {
-              void remove.start();
-            }
-          }}
-        >
-          <p class={styles.muted}>Everything in it goes too. This cannot be undone.</p>
-          <Field
-            label={`Type ${view.org().name} to confirm`}
-            name="confirm"
-            onInput={setTyped}
-            autofocus
-          />
-          <FormError error={remove.error()} />
-          <div class={styles.actions}>
-            <Button
-              type="submit"
-              variant="danger"
-              aria-disabled={aria(remove.busy() || !matches())}
-            >
-              Delete for good
-            </Button>
-            <Button onClick={close}>Keep it</Button>
-          </div>
-        </form>
-      </Dialog>
+      <TypedConfirmDialog
+        open={asking()}
+        onClose={() => setAsking(false)}
+        title={`Delete ${view.org().name}?`}
+        expected={view.org().name}
+        confirmLabel="Delete for good"
+        cancelLabel="Keep it"
+        busy={remove.busy()}
+        error={remove.error()}
+        formClass={styles.formStack}
+        actionsClass={styles.actions}
+        onConfirm={() => void remove.start()}
+      >
+        <p class={styles.muted}>Everything in it goes too. This cannot be undone.</p>
+      </TypedConfirmDialog>
     </Section>
   );
 }
