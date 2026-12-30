@@ -1,7 +1,6 @@
 //! Live macOS arm64 integration tests for `SyscallBreakerHandler`.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,36 +12,13 @@ use crate::syscalls::{Abi, CallSet, Outcome, SyscallEvent, SyscallId, TraceEvent
 
 use super::super::sys;
 use super::super::task::MacosTask;
+use super::super::test_util::{compile_c, sign_get_task_allow, temp_dir};
 use super::breakpoints::trace_running;
 use super::stubs::{StubKind, scan_process_stubs};
 use super::{Sink, TraceOptions};
 
 fn parse_filter(spec: &str) -> Filter {
     Filter::parse(&[spec.to_owned()], &|_| None).expect("parse syscall filter")
-}
-
-fn sign_get_task_allow(bin: &std::path::Path) {
-    let plist_path = bin.with_extension("entitlements.plist");
-    fs::write(
-        &plist_path,
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>com.apple.security.get-task-allow</key>
-    <true/>
-</dict>
-</plist>
-"#,
-    )
-    .expect("write entitlements plist");
-    let status = Command::new("rcodesign")
-        .args(["sign", "--entitlements-xml-file"])
-        .arg(&plist_path)
-        .arg(bin)
-        .status()
-        .expect("invoke rcodesign");
-    assert!(status.success(), "rcodesign get-task-allow failed");
 }
 
 fn recorded_calls(profile: &crate::profiler::Profile) -> Vec<SyscallEvent> {
@@ -58,21 +34,8 @@ fn recorded_calls(profile: &crate::profiler::Profile) -> Vec<SyscallEvent> {
 }
 
 fn compile_c_fixture(name: &str, src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("microscope-phase8-{}-{name}", std::process::id()));
-    fs::create_dir_all(&dir).expect("create temp dir");
-    let c_path = dir.join(format!("{name}.c"));
-    let bin_path = dir.join(name);
-    fs::write(&c_path, src).expect("write C fixture");
-
-    let status = Command::new("cc")
-        .args(["-O2", "-g", "-Wall", "-Wextra", "-pthread"])
-        .arg(&c_path)
-        .arg("-o")
-        .arg(&bin_path)
-        .status()
-        .expect("invoke cc");
-    assert!(status.success(), "cc failed for {name}");
-    bin_path
+    let dir = temp_dir("syscalls", name);
+    compile_c(&dir, name, src, &["-O2", "-Wall", "-Wextra", "-pthread"])
 }
 
 #[derive(Default)]

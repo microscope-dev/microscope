@@ -29,6 +29,8 @@ pub mod syscalls;
 pub(crate) mod task;
 #[cfg(test)]
 mod task_tests;
+#[cfg(test)]
+mod test_util;
 pub(crate) mod threads;
 pub(crate) mod tid_map;
 pub mod types;
