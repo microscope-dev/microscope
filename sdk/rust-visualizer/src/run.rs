@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use crate::context::Control;
 use crate::value::{HostContext, Value};
 use crate::wire::Writer;
+use crate::wire_spec::{answer_tag, control_tag};
 use crate::{Context, Drawing, Input, Result};
 
 static INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -42,7 +43,8 @@ pub fn answer(all: &[Draw], which: usize) -> u64 {
     });
     let input = hold(&INPUT);
     let mut output = hold(&OUTPUT);
-    *output = draw(all, which, &input).unwrap_or_else(|why| [&[1], why.as_bytes()].concat());
+    *output = draw(all, which, &input)
+        .unwrap_or_else(|why| [&[answer_tag::ERROR], why.as_bytes()].concat());
     (output.as_ptr() as u64) << 32 | output.len() as u64
 }
 
@@ -83,21 +85,21 @@ pub fn run(
         return picture;
     }
 
-    let mut w = Writer(vec![2]);
+    let mut w = Writer(vec![answer_tag::CONTROLS]);
     w.count(asked.controls.len());
     for (name, control) in asked.controls {
         w.str(&name);
         match control {
             Control::Slider { least, most, now } => {
-                w.byte(0);
+                w.byte(control_tag::SLIDER);
                 w.floats(&[least, most, now]);
             }
             Control::Toggle { now } => {
-                w.byte(1);
+                w.byte(control_tag::TOGGLE);
                 w.byte(u8::from(now));
             }
             Control::Choice { options, now } => {
-                w.byte(2);
+                w.byte(control_tag::CHOICE);
                 w.count(now);
                 w.count(options.len());
                 for option in options {
@@ -106,6 +108,6 @@ pub fn run(
             }
         }
     }
-    w.0.extend(picture.unwrap_or_else(|why| [&[1], why.as_bytes()].concat()));
+    w.0.extend(picture.unwrap_or_else(|why| [&[answer_tag::ERROR], why.as_bytes()].concat()));
     Ok(w.0)
 }

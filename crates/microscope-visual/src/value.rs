@@ -5,54 +5,10 @@
 //! and first-class maps (`Tag::Map = 12`).
 
 use crate::Error;
+use crate::decode::Reader;
+use crate::wire_spec::{MAX_VALUE_DEPTH, column_tag, value_tag};
 
-const MAX_VALUE_DEPTH: usize = 64;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum ArrayKind {
-    U8 = 0,
-    U8Clamped = 1,
-    I8 = 2,
-    U16 = 3,
-    I16 = 4,
-    U32 = 5,
-    I32 = 6,
-    U64 = 7,
-    I64 = 8,
-    F32 = 9,
-    F64 = 10,
-}
-
-impl ArrayKind {
-    #[must_use]
-    pub const fn from_tag(tag: u8) -> Option<Self> {
-        match tag {
-            0 => Some(Self::U8),
-            1 => Some(Self::U8Clamped),
-            2 => Some(Self::I8),
-            3 => Some(Self::U16),
-            4 => Some(Self::I16),
-            5 => Some(Self::U32),
-            6 => Some(Self::I32),
-            7 => Some(Self::U64),
-            8 => Some(Self::I64),
-            9 => Some(Self::F32),
-            10 => Some(Self::F64),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn element_size(self) -> usize {
-        match self {
-            Self::U8 | Self::U8Clamped | Self::I8 => 1,
-            Self::U16 | Self::I16 => 2,
-            Self::U32 | Self::I32 | Self::F32 => 4,
-            Self::U64 | Self::I64 | Self::F64 => 8,
-        }
-    }
-}
+pub use crate::wire_spec::ArrayKind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ColumnData {
@@ -149,34 +105,34 @@ fn write_validity(out: &mut Vec<u8>, valid: Option<&[bool]>) {
 
 fn write_value(out: &mut Vec<u8>, value: &HostValue) {
     match value {
-        HostValue::Null => out.push(0),
-        HostValue::Bool(false) => out.push(1),
-        HostValue::Bool(true) => out.push(2),
+        HostValue::Null => out.push(value_tag::NULL),
+        HostValue::Bool(false) => out.push(value_tag::FALSE),
+        HostValue::Bool(true) => out.push(value_tag::TRUE),
         HostValue::Num(v) => {
-            out.push(3);
+            out.push(value_tag::NUM);
             out.extend_from_slice(&v.to_le_bytes());
         }
         HostValue::Int(v) => {
-            out.push(4);
+            out.push(value_tag::INT);
             out.extend_from_slice(&v.to_le_bytes());
         }
         HostValue::Wide(v) => {
-            out.push(5);
+            out.push(value_tag::WIDE);
             out.extend_from_slice(&v.to_le_bytes());
         }
         HostValue::Str(s) => {
-            out.push(6);
+            out.push(value_tag::STR);
             write_str(out, s);
         }
         HostValue::List(items) => {
-            out.push(7);
+            out.push(value_tag::LIST);
             write_u32(out, items.len());
             for item in items {
                 write_value(out, item);
             }
         }
         HostValue::Record(members) => {
-            out.push(8);
+            out.push(value_tag::RECORD);
             write_u32(out, members.len());
             for (name, member) in members {
                 write_str(out, name);
@@ -184,13 +140,13 @@ fn write_value(out: &mut Vec<u8>, value: &HostValue) {
             }
         }
         HostValue::Array { kind, bytes } => {
-            out.push(9);
+            out.push(value_tag::ARRAY);
             out.push(*kind as u8);
             write_u32(out, bytes.len());
             out.extend_from_slice(bytes);
         }
         HostValue::Table(table) => {
-            out.push(10);
+            out.push(value_tag::TABLE);
             write_u32(out, table.row_count);
             write_u32(out, table.columns.len());
             for col in &table.columns {
@@ -199,7 +155,7 @@ fn write_value(out: &mut Vec<u8>, value: &HostValue) {
             }
         }
         HostValue::Enum { name, value } => {
-            out.push(11);
+            out.push(value_tag::ENUM);
             if let Some(name) = name {
                 out.push(1);
                 write_str(out, name);
@@ -209,7 +165,7 @@ fn write_value(out: &mut Vec<u8>, value: &HostValue) {
             write_value(out, value);
         }
         HostValue::Map(entries) => {
-            out.push(12);
+            out.push(value_tag::MAP);
             write_u32(out, entries.len());
             for (k, v) in entries {
                 write_value(out, k);
@@ -221,28 +177,28 @@ fn write_value(out: &mut Vec<u8>, value: &HostValue) {
 
 fn write_column(out: &mut Vec<u8>, data: &ColumnData) {
     match data {
-        ColumnData::Nulls => out.push(0),
+        ColumnData::Nulls => out.push(column_tag::NULLS),
         ColumnData::F64 { values, valid } => {
-            out.push(1);
+            out.push(column_tag::F64);
             write_validity(out, valid.as_deref());
             for v in values {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
         ColumnData::I128 { values, valid } => {
-            out.push(2);
+            out.push(column_tag::I128);
             write_validity(out, valid.as_deref());
             for v in values {
                 out.extend_from_slice(&v.to_le_bytes());
             }
         }
         ColumnData::Bool { values, valid } => {
-            out.push(3);
+            out.push(column_tag::BOOL);
             write_validity(out, valid.as_deref());
             write_bitmap(out, values);
         }
         ColumnData::Str { values, valid } => {
-            out.push(4);
+            out.push(column_tag::STR);
             write_validity(out, valid.as_deref());
             let mut total = 0_usize;
             write_u32(out, 0);
@@ -255,7 +211,7 @@ fn write_column(out: &mut Vec<u8>, data: &ColumnData) {
             }
         }
         ColumnData::Any(values) => {
-            out.push(5);
+            out.push(column_tag::ANY);
             for v in values {
                 write_value(out, v);
             }
@@ -265,231 +221,199 @@ fn write_column(out: &mut Vec<u8>, data: &ColumnData) {
 
 /// Decodes a `microscope_visual_v1` binary value back into a [`HostValue`].
 pub fn decode_value(bytes: &[u8]) -> Result<HostValue, Error> {
-    let mut reader = ValueReader { bytes, at: 0 };
-    let value = reader.read_value(0)?;
-    if reader.at != bytes.len() {
+    let mut reader = Reader::new(bytes, "value ends early");
+    let value = read_value(&mut reader, 0)?;
+    if reader.remaining() != 0 {
         return Err(Error::Invalid(format!(
             "{} trailing byte(s) after value",
-            bytes.len() - reader.at
+            reader.remaining()
         )));
     }
     Ok(value)
 }
 
-struct ValueReader<'a> {
-    bytes: &'a [u8],
-    at: usize,
+fn read_count(r: &mut Reader<'_>) -> Result<usize, Error> {
+    usize::try_from(r.u32()?).map_err(|_| Error::Invalid("count overflows usize".to_owned()))
 }
 
-impl<'a> ValueReader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        let end = self
-            .at
-            .checked_add(n)
-            .filter(|&end| end <= self.bytes.len())
-            .ok_or_else(|| Error::Invalid("value ends early".to_owned()))?;
-        let slice = self
-            .bytes
-            .get(self.at..end)
-            .ok_or_else(|| Error::Invalid("value ends early".to_owned()))?;
-        self.at = end;
-        Ok(slice)
-    }
+fn read_string(r: &mut Reader<'_>) -> Result<String, Error> {
+    let len = read_count(r)?;
+    let raw = r.take(len)?;
+    std::str::from_utf8(raw)
+        .map(str::to_owned)
+        .map_err(|_| Error::Invalid("string is not valid UTF-8".to_owned()))
+}
 
-    fn fixed<const N: usize>(&mut self) -> Result<[u8; N], Error> {
-        self.take(N)?
-            .try_into()
-            .map_err(|_| Error::Invalid("value ends early".to_owned()))
+fn read_bitmap(r: &mut Reader<'_>, bits: usize) -> Result<Vec<bool>, Error> {
+    let raw = r.take(bits.div_ceil(8))?;
+    let mut out = Vec::with_capacity(bits);
+    for i in 0..bits {
+        let byte = raw.get(i / 8).copied().unwrap_or(0);
+        out.push((byte >> (i % 8)) & 1 == 1);
     }
+    Ok(out)
+}
 
-    fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.fixed::<1>()?[0])
+fn read_validity(r: &mut Reader<'_>, row_count: usize) -> Result<Option<Vec<bool>>, Error> {
+    match r.byte()? {
+        0 => Ok(None),
+        1 => Ok(Some(read_bitmap(r, row_count)?)),
+        tag => Err(Error::Invalid(format!("invalid validity tag {tag}"))),
     }
+}
 
-    fn count(&mut self) -> Result<usize, Error> {
-        let n = u32::from_le_bytes(self.fixed()?);
-        usize::try_from(n).map_err(|_| Error::Invalid("count overflows usize".to_owned()))
+fn read_table(r: &mut Reader<'_>, depth: usize) -> Result<Table, Error> {
+    let row_count = read_count(r)?;
+    let col_count = read_count(r)?;
+    let mut columns = Vec::with_capacity(col_count.min(256));
+    for _ in 0..col_count {
+        let name = read_string(r)?;
+        let data = match r.byte()? {
+            column_tag::NULLS => ColumnData::Nulls,
+            column_tag::F64 => {
+                let valid = read_validity(r, row_count)?;
+                let byte_len = row_count
+                    .checked_mul(8)
+                    .ok_or_else(|| Error::Invalid("column length overflow".to_owned()))?;
+                let raw = r.take(byte_len)?;
+                let mut values = Vec::with_capacity(row_count);
+                for chunk in raw.as_chunks::<8>().0 {
+                    values.push(f64::from_le_bytes(*chunk));
+                }
+                ColumnData::F64 { values, valid }
+            }
+            column_tag::I128 => {
+                let valid = read_validity(r, row_count)?;
+                let byte_len = row_count
+                    .checked_mul(16)
+                    .ok_or_else(|| Error::Invalid("column length overflow".to_owned()))?;
+                let raw = r.take(byte_len)?;
+                let mut values = Vec::with_capacity(row_count);
+                for chunk in raw.as_chunks::<16>().0 {
+                    values.push(i128::from_le_bytes(*chunk));
+                }
+                ColumnData::I128 { values, valid }
+            }
+            column_tag::BOOL => {
+                let valid = read_validity(r, row_count)?;
+                let values = read_bitmap(r, row_count)?;
+                ColumnData::Bool { values, valid }
+            }
+            column_tag::STR => {
+                let valid = read_validity(r, row_count)?;
+                let offset_count = row_count
+                    .checked_add(1)
+                    .ok_or_else(|| Error::Invalid("offset count overflow".to_owned()))?;
+                let offset_bytes = offset_count
+                    .checked_mul(4)
+                    .ok_or_else(|| Error::Invalid("offset bytes overflow".to_owned()))?;
+                let raw_offsets = r.take(offset_bytes)?;
+                let mut offsets = Vec::with_capacity(offset_count);
+                let mut prev = 0_usize;
+                for chunk in raw_offsets.as_chunks::<4>().0 {
+                    let off = usize::try_from(u32::from_le_bytes(*chunk))
+                        .map_err(|_| Error::Invalid("offset overflows usize".to_owned()))?;
+                    if off < prev {
+                        return Err(Error::Invalid(
+                            "string offsets are not monotonic".to_owned(),
+                        ));
+                    }
+                    prev = off;
+                    offsets.push(off);
+                }
+                let data = r.take(prev)?;
+                let mut values = Vec::with_capacity(row_count);
+                for pair in offsets.windows(2) {
+                    let (start, end) = (pair[0], pair[1]);
+                    let slice = data
+                        .get(start..end)
+                        .ok_or_else(|| Error::Invalid("string offset out of bounds".to_owned()))?;
+                    let s = std::str::from_utf8(slice)
+                        .map_err(|_| Error::Invalid("string is not valid UTF-8".to_owned()))?;
+                    values.push(s.to_owned());
+                }
+                ColumnData::Str { values, valid }
+            }
+            column_tag::ANY => {
+                let mut values = Vec::with_capacity(row_count.min(1024));
+                for _ in 0..row_count {
+                    values.push(read_value(r, depth + 1)?);
+                }
+                ColumnData::Any(values)
+            }
+            tag => return Err(Error::Invalid(format!("unknown column kind {tag}"))),
+        };
+        columns.push(Column { name, data });
     }
+    Ok(Table { row_count, columns })
+}
 
-    fn string(&mut self) -> Result<String, Error> {
-        let len = self.count()?;
-        let raw = self.take(len)?;
-        std::str::from_utf8(raw)
-            .map(str::to_owned)
-            .map_err(|_| Error::Invalid("string is not valid UTF-8".to_owned()))
+fn read_value(r: &mut Reader<'_>, depth: usize) -> Result<HostValue, Error> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(Error::Invalid(format!(
+            "values nest more than {MAX_VALUE_DEPTH} deep"
+        )));
     }
-
-    fn bitmap(&mut self, bits: usize) -> Result<Vec<bool>, Error> {
-        let raw = self.take(bits.div_ceil(8))?;
-        let mut out = Vec::with_capacity(bits);
-        for i in 0..bits {
-            let byte = raw.get(i / 8).copied().unwrap_or(0);
-            out.push((byte >> (i % 8)) & 1 == 1);
+    match r.byte()? {
+        value_tag::NULL => Ok(HostValue::Null),
+        value_tag::FALSE => Ok(HostValue::Bool(false)),
+        value_tag::TRUE => Ok(HostValue::Bool(true)),
+        value_tag::NUM => Ok(HostValue::Num(r.f64()?)),
+        value_tag::INT => Ok(HostValue::Int(r.i128()?)),
+        value_tag::WIDE => Ok(HostValue::Wide(r.u128()?)),
+        value_tag::STR => Ok(HostValue::Str(read_string(r)?)),
+        value_tag::LIST => {
+            let count = read_count(r)?;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                items.push(read_value(r, depth + 1)?);
+            }
+            Ok(HostValue::List(items))
         }
-        Ok(out)
-    }
-
-    fn validity(&mut self, row_count: usize) -> Result<Option<Vec<bool>>, Error> {
-        match self.byte()? {
-            0 => Ok(None),
-            1 => Ok(Some(self.bitmap(row_count)?)),
-            tag => Err(Error::Invalid(format!("invalid validity tag {tag}"))),
+        value_tag::RECORD => {
+            let count = read_count(r)?;
+            let mut members = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let name = read_string(r)?;
+                let value = read_value(r, depth + 1)?;
+                members.push((name, value));
+            }
+            Ok(HostValue::Record(members))
         }
-    }
-
-    fn read_table(&mut self, depth: usize) -> Result<Table, Error> {
-        let row_count = self.count()?;
-        let col_count = self.count()?;
-        let mut columns = Vec::with_capacity(col_count.min(256));
-        for _ in 0..col_count {
-            let name = self.string()?;
-            let data = match self.byte()? {
-                0 => ColumnData::Nulls,
-                1 => {
-                    let valid = self.validity(row_count)?;
-                    let byte_len = row_count
-                        .checked_mul(8)
-                        .ok_or_else(|| Error::Invalid("column length overflow".to_owned()))?;
-                    let raw = self.take(byte_len)?;
-                    let mut values = Vec::with_capacity(row_count);
-                    for chunk in raw.as_chunks::<8>().0 {
-                        values.push(f64::from_le_bytes(*chunk));
-                    }
-                    ColumnData::F64 { values, valid }
-                }
-                2 => {
-                    let valid = self.validity(row_count)?;
-                    let byte_len = row_count
-                        .checked_mul(16)
-                        .ok_or_else(|| Error::Invalid("column length overflow".to_owned()))?;
-                    let raw = self.take(byte_len)?;
-                    let mut values = Vec::with_capacity(row_count);
-                    for chunk in raw.as_chunks::<16>().0 {
-                        values.push(i128::from_le_bytes(*chunk));
-                    }
-                    ColumnData::I128 { values, valid }
-                }
-                3 => {
-                    let valid = self.validity(row_count)?;
-                    let values = self.bitmap(row_count)?;
-                    ColumnData::Bool { values, valid }
-                }
-                4 => {
-                    let valid = self.validity(row_count)?;
-                    let offset_count = row_count
-                        .checked_add(1)
-                        .ok_or_else(|| Error::Invalid("offset count overflow".to_owned()))?;
-                    let offset_bytes = offset_count
-                        .checked_mul(4)
-                        .ok_or_else(|| Error::Invalid("offset bytes overflow".to_owned()))?;
-                    let raw_offsets = self.take(offset_bytes)?;
-                    let mut offsets = Vec::with_capacity(offset_count);
-                    let mut prev = 0_usize;
-                    for chunk in raw_offsets.as_chunks::<4>().0 {
-                        let off = usize::try_from(u32::from_le_bytes(*chunk))
-                            .map_err(|_| Error::Invalid("offset overflows usize".to_owned()))?;
-                        if off < prev {
-                            return Err(Error::Invalid(
-                                "string offsets are not monotonic".to_owned(),
-                            ));
-                        }
-                        prev = off;
-                        offsets.push(off);
-                    }
-                    let data = self.take(prev)?;
-                    let mut values = Vec::with_capacity(row_count);
-                    for pair in offsets.windows(2) {
-                        let (start, end) = (pair[0], pair[1]);
-                        let slice = data.get(start..end).ok_or_else(|| {
-                            Error::Invalid("string offset out of bounds".to_owned())
-                        })?;
-                        let s = std::str::from_utf8(slice)
-                            .map_err(|_| Error::Invalid("string is not valid UTF-8".to_owned()))?;
-                        values.push(s.to_owned());
-                    }
-                    ColumnData::Str { values, valid }
-                }
-                5 => {
-                    let mut values = Vec::with_capacity(row_count.min(1024));
-                    for _ in 0..row_count {
-                        values.push(self.read_value(depth + 1)?);
-                    }
-                    ColumnData::Any(values)
-                }
-                tag => return Err(Error::Invalid(format!("unknown column kind {tag}"))),
+        value_tag::ARRAY => {
+            let kind_tag = r.byte()?;
+            let kind = ArrayKind::from_tag(kind_tag)
+                .ok_or_else(|| Error::Invalid(format!("unknown array kind {kind_tag}")))?;
+            let byte_len = read_count(r)?;
+            if !byte_len.is_multiple_of(kind.element_size()) {
+                return Err(Error::Invalid(format!(
+                    "array byte length {byte_len} is not a multiple of {}",
+                    kind.element_size()
+                )));
+            }
+            let bytes = r.take(byte_len)?.to_vec();
+            Ok(HostValue::Array { kind, bytes })
+        }
+        value_tag::TABLE => Ok(HostValue::Table(read_table(r, depth)?)),
+        value_tag::ENUM => {
+            let name = match r.byte()? {
+                0 => None,
+                1 => Some(read_string(r)?),
+                tag => return Err(Error::Invalid(format!("invalid enum flag {tag}"))),
             };
-            columns.push(Column { name, data });
+            let value = Box::new(read_value(r, depth + 1)?);
+            Ok(HostValue::Enum { name, value })
         }
-        Ok(Table { row_count, columns })
-    }
-
-    fn read_value(&mut self, depth: usize) -> Result<HostValue, Error> {
-        if depth > MAX_VALUE_DEPTH {
-            return Err(Error::Invalid(format!(
-                "values nest more than {MAX_VALUE_DEPTH} deep"
-            )));
+        value_tag::MAP => {
+            let count = read_count(r)?;
+            let mut entries = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let k = read_value(r, depth + 1)?;
+                let v = read_value(r, depth + 1)?;
+                entries.push((k, v));
+            }
+            Ok(HostValue::Map(entries))
         }
-        match self.byte()? {
-            0 => Ok(HostValue::Null),
-            1 => Ok(HostValue::Bool(false)),
-            2 => Ok(HostValue::Bool(true)),
-            3 => Ok(HostValue::Num(f64::from_le_bytes(self.fixed()?))),
-            4 => Ok(HostValue::Int(i128::from_le_bytes(self.fixed()?))),
-            5 => Ok(HostValue::Wide(u128::from_le_bytes(self.fixed()?))),
-            6 => Ok(HostValue::Str(self.string()?)),
-            7 => {
-                let count = self.count()?;
-                let mut items = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    items.push(self.read_value(depth + 1)?);
-                }
-                Ok(HostValue::List(items))
-            }
-            8 => {
-                let count = self.count()?;
-                let mut members = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    let name = self.string()?;
-                    let value = self.read_value(depth + 1)?;
-                    members.push((name, value));
-                }
-                Ok(HostValue::Record(members))
-            }
-            9 => {
-                let kind_tag = self.byte()?;
-                let kind = ArrayKind::from_tag(kind_tag)
-                    .ok_or_else(|| Error::Invalid(format!("unknown array kind {kind_tag}")))?;
-                let byte_len = self.count()?;
-                if !byte_len.is_multiple_of(kind.element_size()) {
-                    return Err(Error::Invalid(format!(
-                        "array byte length {byte_len} is not a multiple of {}",
-                        kind.element_size()
-                    )));
-                }
-                let bytes = self.take(byte_len)?.to_vec();
-                Ok(HostValue::Array { kind, bytes })
-            }
-            10 => Ok(HostValue::Table(self.read_table(depth)?)),
-            11 => {
-                let name = match self.byte()? {
-                    0 => None,
-                    1 => Some(self.string()?),
-                    tag => return Err(Error::Invalid(format!("invalid enum flag {tag}"))),
-                };
-                let value = Box::new(self.read_value(depth + 1)?);
-                Ok(HostValue::Enum { name, value })
-            }
-            12 => {
-                let count = self.count()?;
-                let mut entries = Vec::with_capacity(count.min(1024));
-                for _ in 0..count {
-                    let k = self.read_value(depth + 1)?;
-                    let v = self.read_value(depth + 1)?;
-                    entries.push((k, v));
-                }
-                Ok(HostValue::Map(entries))
-            }
-            tag => Err(Error::Invalid(format!("unknown value tag {tag}"))),
-        }
+        tag => Err(Error::Invalid(format!("unknown value tag {tag}"))),
     }
 }

@@ -4,9 +4,8 @@ use crate::{
     Color, Drawing, Rect, Result,
     look::{Look, Meaning},
     shapes::{Anchor, Kind, PathData, Step},
+    wire_spec::{MAX_SIDE_U32, answer_tag, meaning_tag, shape_tag},
 };
-
-const MOST_SIDE: u32 = 32_768;
 
 impl Drawing {
     pub(crate) fn encode(self) -> Result<Vec<u8>> {
@@ -21,14 +20,14 @@ impl Drawing {
         }
         if ![width, height]
             .iter()
-            .all(|side| (1..=MOST_SIDE).contains(side))
+            .all(|side| (1..=MAX_SIDE_U32).contains(side))
         {
             return Err(format!(
-                "the drawing is {width} × {height}, and each side must be 1 to {MOST_SIDE}"
+                "the drawing is {width} × {height}, and each side must be 1 to {MAX_SIDE_U32}"
             ));
         }
 
-        let mut w = Writer(vec![0]);
+        let mut w = Writer(vec![answer_tag::DRAWING]);
         w.floats(&[f64::from(width), f64::from(height)]);
         w.maybe(caption.as_deref(), |w, s| w.str(s));
         write_marks(&mut w, marks.all);
@@ -108,13 +107,13 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
     w.maybe(tooltip.as_deref(), |w, s| w.str(s));
 
     match meaning {
-        None | Some(Meaning::Value(None)) => w.byte(0),
+        None | Some(Meaning::Value(None)) => w.byte(meaning_tag::NONE),
         Some(Meaning::Value(Some(path))) => {
-            w.byte(1);
+            w.byte(meaning_tag::SHOWS);
             w.str(&path);
         }
         Some(Meaning::Time(range)) => {
-            w.byte(2);
+            w.byte(meaning_tag::TIME);
             w.i128(range.start);
             w.i128(range.end);
         }
@@ -122,7 +121,7 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
 
     match kind {
         Kind::Rect(r) => {
-            w.byte(0);
+            w.byte(shape_tag::RECT);
             w.floats(&[
                 r.x.start,
                 r.y.start,
@@ -132,31 +131,31 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
             ]);
         }
         Kind::Circle(c) => {
-            w.byte(1);
+            w.byte(shape_tag::CIRCLE);
             w.floats(&[c.center[0], c.center[1], c.radius]);
         }
         Kind::Dot(d) => {
-            w.byte(1);
+            w.byte(shape_tag::CIRCLE);
             w.floats(&[d.at[0], d.at[1], d.size / 2.0]);
         }
         Kind::Line(line) => match &line.points[..] {
             [a, b] => {
-                w.byte(2);
+                w.byte(shape_tag::LINE);
                 w.floats(&[a[0], a[1], b[0], b[1]]);
             }
             all => {
-                w.byte(3);
+                w.byte(shape_tag::POLYLINE);
                 let flat: Vec<f64> = all.iter().flat_map(|p| *p).collect();
                 w.points(&flat);
             }
         },
         Kind::Polygon(p) => {
-            w.byte(4);
+            w.byte(shape_tag::POLYGON);
             let flat: Vec<f64> = p.0.iter().flat_map(|p| *p).collect();
             w.points(&flat);
         }
         Kind::Path(p) => {
-            w.byte(5);
+            w.byte(shape_tag::PATH);
             let d = match p.0 {
                 PathData::Steps(steps) => path_string(&steps),
                 PathData::Raw(raw) => raw,
@@ -164,7 +163,7 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
             w.str(&d);
         }
         Kind::Text(t) => {
-            w.byte(6);
+            w.byte(shape_tag::TEXT);
             w.floats(&[t.at[0], t.at[1]]);
             w.str(&t.text);
             w.floats(&[t.size]);
@@ -179,13 +178,13 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
             w.byte(flags);
         }
         Kind::Group(group) => {
-            w.byte(7);
+            w.byte(shape_tag::GROUP);
             w.floats(&[group.at[0], group.at[1]]);
             write_marks(w, group.marks.all);
         }
         Kind::Image(img) => {
             let Rect { x, y, .. } = img.over;
-            w.byte(8);
+            w.byte(shape_tag::IMAGE);
             w.floats(&[x.start, y.start, x.end - x.start, y.end - y.start]);
             w.count(img.pixels.0.columns);
             w.count(img.pixels.rows());

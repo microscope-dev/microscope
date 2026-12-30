@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::wire_spec::{answer_tag, control_tag, meaning_tag, shape_tag};
 use crate::{
     Error, MAX_CHARACTERS, MAX_CHOICES, MAX_CONTROL_NAME, MAX_CONTROLS, MAX_DEPTH, MAX_PATH,
     MAX_PIXELS, MAX_POINTS, MAX_SELECT_PATH, MAX_SHAPES, MAX_SIDE, MAX_TEXT,
@@ -171,35 +172,40 @@ struct Totals {
     characters: usize,
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
+    eof_msg: &'static str,
 }
 
 impl<'a> Reader<'a> {
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+    pub(crate) const fn new(bytes: &'a [u8], eof_msg: &'static str) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            eof_msg,
+        }
     }
 
-    const fn remaining(&self) -> usize {
+    pub(crate) const fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.at)
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
         let end = self
             .at
             .checked_add(n)
             .filter(|&end| end <= self.bytes.len())
-            .ok_or_else(|| Error::Invalid("the answer ends early".to_owned()))?;
+            .ok_or_else(|| Error::Invalid(self.eof_msg.to_owned()))?;
         let slice = self
             .bytes
             .get(self.at..end)
-            .ok_or_else(|| Error::Invalid("the answer ends early".to_owned()))?;
+            .ok_or_else(|| Error::Invalid(self.eof_msg.to_owned()))?;
         self.at = end;
         Ok(slice)
     }
 
-    fn byte(&mut self) -> Result<u8, Error> {
+    pub(crate) fn byte(&mut self) -> Result<u8, Error> {
         Ok(self.take(1)?[0])
     }
 
@@ -211,21 +217,29 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn u32(&mut self) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self) -> Result<u32, Error> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn f64(&mut self) -> Result<f64, Error> {
+    pub(crate) fn f64(&mut self) -> Result<f64, Error> {
         let b = self.take(8)?;
         Ok(f64::from_le_bytes([
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
         ]))
     }
 
-    fn i128(&mut self) -> Result<i128, Error> {
+    pub(crate) fn i128(&mut self) -> Result<i128, Error> {
         let b = self.take(16)?;
         Ok(i128::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
+            b[14], b[15],
+        ]))
+    }
+
+    pub(crate) fn u128(&mut self) -> Result<u128, Error> {
+        let b = self.take(16)?;
+        Ok(u128::from_le_bytes([
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13],
             b[14], b[15],
         ]))
@@ -276,11 +290,11 @@ impl<'a> Reader<'a> {
 /// Pass `row_count = Some(n)` for dashboard panels so the host derives `bands`
 /// and `time_axis` from marks, or `None` for debugger drawings.
 pub fn decode_answer(bytes: &[u8], row_count: Option<usize>) -> Result<Answer, Error> {
-    let mut r = Reader::new(bytes);
+    let mut r = Reader::new(bytes, "the answer ends early");
     let mut controls = Vec::new();
 
     let mut tag = r.byte()?;
-    if tag == 2 {
+    if tag == answer_tag::CONTROLS {
         let count = r.u32()? as usize;
         if count > MAX_CONTROLS {
             return Err(Error::Invalid(format!(
@@ -296,7 +310,7 @@ pub fn decode_answer(bytes: &[u8], row_count: Option<usize>) -> Result<Answer, E
     }
 
     match tag {
-        1 => {
+        answer_tag::ERROR => {
             let rest = r.take(r.remaining())?;
             if rest.len() > MAX_TEXT {
                 return Err(Error::Invalid(format!(
@@ -312,7 +326,7 @@ pub fn decode_answer(bytes: &[u8], row_count: Option<usize>) -> Result<Answer, E
                 payload: Payload::Error(message),
             })
         }
-        0 => {
+        answer_tag::DRAWING => {
             let drawing = read_drawing(&mut r, row_count)?;
             if r.remaining() != 0 {
                 return Err(Error::Invalid(format!(
@@ -338,7 +352,7 @@ fn read_control(r: &mut Reader<'_>, seen: &mut BTreeSet<String>) -> Result<Contr
         return Err(Error::Invalid(format!("duplicate control `{name}`")));
     }
     match r.byte()? {
-        0 => {
+        control_tag::SLIDER => {
             let least = r.f64()?;
             let most = r.f64()?;
             let now = r.f64()?;
@@ -359,11 +373,11 @@ fn read_control(r: &mut Reader<'_>, seen: &mut BTreeSet<String>) -> Result<Contr
                 now,
             })
         }
-        1 => {
+        control_tag::TOGGLE => {
             let now = r.flag("toggle value")?;
             Ok(Control::Toggle { name, now })
         }
-        2 => {
+        control_tag::CHOICE => {
             let now = r.u32()? as usize;
             let count = r.u32()? as usize;
             if count == 0 || count > MAX_CHOICES {
@@ -528,8 +542,8 @@ fn read_mark(
     }
 
     let meaning = match r.byte()? {
-        0 => Meaning::None,
-        1 => {
+        meaning_tag::NONE => Meaning::None,
+        meaning_tag::SHOWS => {
             let path = r.text(MAX_SELECT_PATH, "select path")?;
             if !is_select_path(&path) {
                 return Err(Error::Invalid(format!("invalid select path `{path}`")));
@@ -537,7 +551,7 @@ fn read_mark(
             add_chars(totals, path.len())?;
             Meaning::Shows(path)
         }
-        2 => {
+        meaning_tag::TIME => {
             let from_ns = r.i128()?;
             let to_ns = r.i128()?;
             if from_ns >= to_ns {
@@ -552,7 +566,7 @@ fn read_mark(
 
     let shape_tag = r.byte()?;
     let body = match shape_tag {
-        0 => {
+        shape_tag::RECT => {
             let x = check_finite(r.f64()?, "rect x")?;
             let y = check_finite(r.f64()?, "rect y")?;
             let width = check_non_neg(r.f64()?, "rect width")?;
@@ -567,26 +581,26 @@ fn read_mark(
                 radius,
             }
         }
-        1 => ShapeBody::Circle {
+        shape_tag::CIRCLE => ShapeBody::Circle {
             x: check_finite(r.f64()?, "circle x")?,
             y: check_finite(r.f64()?, "circle y")?,
             r: check_non_neg(r.f64()?, "circle radius")?,
         },
-        2 => ShapeBody::Line {
+        shape_tag::LINE => ShapeBody::Line {
             x1: check_finite(r.f64()?, "line x1")?,
             y1: check_finite(r.f64()?, "line y1")?,
             x2: check_finite(r.f64()?, "line x2")?,
             y2: check_finite(r.f64()?, "line y2")?,
         },
-        3 => {
+        shape_tag::POLYLINE => {
             let points = read_points(r, 4, totals, "polyline")?;
             ShapeBody::Polyline { points }
         }
-        4 => {
+        shape_tag::POLYGON => {
             let points = read_points(r, 6, totals, "polygon")?;
             ShapeBody::Polygon { points }
         }
-        5 => {
+        shape_tag::PATH => {
             let d = r.text(MAX_PATH, "path data")?;
             if !is_path_data(&d) {
                 return Err(Error::Invalid("invalid SVG path data".to_owned()));
@@ -594,7 +608,7 @@ fn read_mark(
             add_chars(totals, d.len())?;
             ShapeBody::Path { d }
         }
-        6 => {
+        shape_tag::TEXT => {
             let x = check_finite(r.f64()?, "text x")?;
             let y = check_finite(r.f64()?, "text y")?;
             let text = r.text(MAX_TEXT, "text")?;
@@ -632,7 +646,7 @@ fn read_mark(
                 middle_baseline,
             }
         }
-        7 => {
+        shape_tag::GROUP => {
             let x = check_finite(r.f64()?, "group x")?;
             let y = check_finite(r.f64()?, "group y")?;
             let mut no_targets = None;
@@ -647,7 +661,7 @@ fn read_mark(
             )?;
             ShapeBody::Group { x, y, shapes }
         }
-        8 => {
+        shape_tag::IMAGE => {
             let x = check_finite(r.f64()?, "image x")?;
             let y = check_finite(r.f64()?, "image y")?;
             let width = check_non_neg(r.f64()?, "image width")?;

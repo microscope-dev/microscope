@@ -18,6 +18,7 @@ pub mod ticks;
 pub mod time;
 pub mod value;
 mod wire;
+pub(crate) mod wire_spec;
 
 pub use color::{Color, Mix, scale};
 pub use context::Context;

@@ -20,6 +20,9 @@ pub mod runtime;
 pub mod section;
 pub mod value;
 
+#[path = "../../../sdk/rust-visualizer/src/wire_spec.rs"]
+mod wire_spec;
+
 #[cfg(test)]
 mod tests;
 
@@ -41,7 +44,7 @@ pub const DEFAULT_FUEL: u64 = 2_000_000_000;
 
 pub const MAX_SHAPES: usize = 100_000;
 pub const MAX_DEPTH: usize = 32;
-pub const MAX_SIDE: f64 = 32_768.0;
+pub const MAX_SIDE: f64 = wire_spec::MAX_SIDE_U32 as f64;
 pub const MAX_TEXT: usize = 4_096;
 pub const MAX_PIXELS: usize = 16 * 1024 * 1024;
 pub const MAX_POINTS: usize = 4_000_000;
