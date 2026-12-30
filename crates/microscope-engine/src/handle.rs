@@ -25,6 +25,48 @@ use crate::{
     WatchpointId, WatchpointOptions, WatchpointSpec, execution_end, syscalls, view, view_files,
 };
 
+macro_rules! rpc_handle_methods {
+    (
+        $(
+            $(#[$meta:meta])*
+            $vis:vis fn $name:ident ( $( $param:ident : $pty:ty ),* $(,)? ) -> Result<$ret:ty>
+                => $cat:ident :: $req_ty:ident :: $variant:ident {
+                    $( $field:ident $( : $expr:expr )? ),* $(,)?
+                };
+        )*
+    ) => {
+        $(
+            $(#[$meta])*
+            $vis async fn $name(&self, $( $param: $pty ),*) -> Result<$ret> {
+                self.request(|reply| {
+                    Request::$cat(protocol::$req_ty::$variant {
+                        $( $field $( : $expr )?, )*
+                        reply,
+                    })
+                })
+                .await
+            }
+        )*
+    };
+}
+
+macro_rules! selected_handle_methods {
+    (
+        $(
+            $(#[$meta:meta])*
+            pub fn $name:ident ( $( $param:ident : $pty:ty ),* $(,)? ) -> Result<$ret:ty>
+                => $target:ident ( $( $arg:expr ),* $(,)? );
+        )*
+    ) => {
+        $(
+            $(#[$meta])*
+            pub async fn $name(&self, $( $param: $pty ),*) -> Result<$ret> {
+                self.selected().await?.$target($( $arg ),*).await
+            }
+        )*
+    };
+}
+
 #[derive(Clone)]
 pub struct DebuggerHandle {
     pub(crate) program: watch::Receiver<Arc<ModuleImage>>,
@@ -79,24 +121,143 @@ impl DebuggerHandle {
         self.events.subscribe()
     }
 
+    #[must_use]
+    pub fn watchpoint_capabilities(&self) -> WatchpointCapabilities {
+        backend::watchpoint_capabilities()
+    }
+
+    rpc_handle_methods! {
+        pub fn add_breakpoint_with(spec: BreakpointSpec, options: BreakpointOptions) -> Result<Breakpoint>
+            => Control::ControlRequest::AddBreakpoint { spec, options: Box::new(options) };
+        pub fn set_breakpoint_hit_condition(id: BreakpointId, hit_condition: Option<HitCondition>) -> Result<Breakpoint>
+            => Control::ControlRequest::SetBreakpointHitCondition { id, hit_condition };
+        pub fn set_breakpoint_condition(id: BreakpointId, condition: Option<Condition>) -> Result<Breakpoint>
+            => Control::ControlRequest::SetBreakpointCondition { id, condition };
+        pub fn set_breakpoint_log_message(id: BreakpointId, log_message: Option<LogMessage>) -> Result<Breakpoint>
+            => Control::ControlRequest::SetBreakpointLogMessage { id, log_message };
+        pub fn set_breakpoint_enabled(id: BreakpointId, enabled: bool) -> Result<Breakpoint>
+            => Control::ControlRequest::SetBreakpointEnabled { id, enabled };
+        pub fn remove_breakpoint(id: BreakpointId) -> Result<Breakpoint>
+            => Control::ControlRequest::RemoveBreakpoint { id };
+        pub fn remove_all_breakpoints() -> Result<Arc<[Breakpoint]>>
+            => Control::ControlRequest::RemoveAllBreakpoints {};
+
+        pub fn add_watchpoint_with(spec: WatchpointSpec, access: WatchAccess, options: WatchpointOptions) -> Result<Watchpoint>
+            => Control::ControlRequest::AddWatchpoint { spec, access, options };
+        pub fn set_watchpoint_hit_condition(id: WatchpointId, hit_condition: Option<HitCondition>) -> Result<Watchpoint>
+            => Control::ControlRequest::SetWatchpointHitCondition { id, hit_condition };
+        pub fn set_watchpoint_condition(id: WatchpointId, condition: Option<Condition>) -> Result<Watchpoint>
+            => Control::ControlRequest::SetWatchpointCondition { id, condition };
+        pub fn set_watchpoint_enabled(id: WatchpointId, enabled: bool) -> Result<Watchpoint>
+            => Control::ControlRequest::SetWatchpointEnabled { id, enabled };
+        pub fn remove_watchpoint(id: WatchpointId) -> Result<Watchpoint>
+            => Control::ControlRequest::RemoveWatchpoint { id };
+        pub fn remove_all_watchpoints() -> Result<Arc<[Watchpoint]>>
+            => Control::ControlRequest::RemoveAllWatchpoints {};
+
+        pub fn add_catchpoint(calls: Arc<[syscalls::SyscallId]>, phase: CatchPhase, condition: Option<Condition>) -> Result<Catchpoint>
+            => Control::ControlRequest::AddCatchpoint { calls, phase, condition };
+        pub fn remove_catchpoint(id: CatchpointId) -> Result<Catchpoint>
+            => Control::ControlRequest::RemoveCatchpoint { id };
+
+        pub fn signal_policy(signal: u64) -> Result<SignalPolicy>
+            => Inspect::InspectRequest::SignalPolicy { signal };
+        pub fn set_signal_policy(signal: u64, policy: SignalPolicy) -> Result<SignalPolicy>
+            => SessionConfig::ConfigRequest::SetSignalPolicy { signal, policy };
+        pub fn set_exception_stops(stops: ExceptionStops) -> Result<ExceptionStops>
+            => SessionConfig::ConfigRequest::SetExceptionStops { stops };
+        pub fn set_exec_stops(stops: bool) -> Result<bool>
+            => SessionConfig::ConfigRequest::SetExecStops { stops };
+
+        pub fn kill() -> Result<()>
+            => Control::ControlRequest::Kill {};
+        pub fn terminate() -> Result<()>
+            => Control::ControlRequest::Terminate {};
+        pub fn launch_with(options: LaunchOptions) -> Result<ExecutionId>
+            => Control::ControlRequest::Launch { options: Box::new(options) };
+        pub fn launch_by_exec(process_id: ProcessId, stop_at_entry: bool, release: impl FnOnce() + Send + 'static) -> Result<ExecutionId>
+            => Control::ControlRequest::LaunchByExec { process_id, stop_at_entry, release: Box::new(release) };
+        pub fn attach_process(process_id: ProcessId) -> Result<StopId>
+            => Control::ControlRequest::Attach { process_id, observe: false };
+        pub fn observe_process(process_id: ProcessId) -> Result<StopId>
+            => Control::ControlRequest::Attach { process_id, observe: true };
+        pub fn release_on_shutdown() -> Result<()>
+            => Control::ControlRequest::ReleaseOnShutdown {};
+
+        pub fn program_tasks_at(stop: StopId, from: Option<TaskCursor>, limit: usize) -> Result<TaskPage>
+            => Inspect::InspectRequest::Tasks { stop_id: stop, from, limit, program_only: true };
+        pub fn explain_type(name: &str) -> Result<Vec<TypeViews>>
+            => Inspect::InspectRequest::ExplainType { name: name.to_owned() };
+        pub fn check_views() -> Result<ViewCheck>
+            => Inspect::InspectRequest::CheckViews {};
+        pub fn enable_views(enabled: bool) -> Result<()>
+            => SessionConfig::ConfigRequest::EnableViews { enabled };
+        /// Returns what it was before.
+        pub fn set_step_runtime(runtime: crate::StepRuntime) -> Result<crate::StepRuntime>
+            => SessionConfig::ConfigRequest::SetStepRuntime { runtime };
+        pub fn set_step_skips(skips: StepSkips) -> Result<()>
+            => SessionConfig::ConfigRequest::SetStepSkips { skips };
+
+        pub fn dereference_with_limits(reference: Box<DereferenceReference>, limits: InspectionLimits) -> Result<DereferencedValue>
+            => Inspect::InspectRequest::Dereference { reference, limits };
+        pub fn value_children_with_limits(reference: Arc<ValueChildrenReference>, query: ValueChildQuery, limits: InspectionLimits) -> Result<ValueChildPage>
+            => Inspect::InspectRequest::ValueChildren { reference, query, limits };
+        pub fn visualizer_inputs(reference: Arc<VisualizerReference>, limits: InspectionLimits) -> Result<VisualizerInputs>
+            => Inspect::InspectRequest::VisualizerInputs { reference, limits };
+        pub fn numbers_range(reference: Arc<ValueChildrenReference>, start: u64, count: Option<u64>, most_bytes: u64) -> Result<Option<Numbers>>
+            => Inspect::InspectRequest::Numbers { reference, start, count, most_bytes };
+        pub fn renderers() -> Result<Arc<[Arc<Renderer>]>>
+            => Inspect::InspectRequest::Renderers {};
+        pub fn globals(query: GlobalVariableQuery) -> Result<GlobalVariablePage>
+            => Inspect::InspectRequest::Globals { query };
+        pub fn loaded_modules() -> Result<LoadedModuleSnapshot>
+            => Inspect::InspectRequest::LoadedModules {};
+        pub fn loaded_scripts() -> Result<Arc<[Arc<str>]>>
+            => Inspect::InspectRequest::LoadedScripts {};
+        pub fn loaded_module_image(module: ModuleId) -> Result<Arc<ModuleImage>>
+            => Inspect::InspectRequest::ModuleImage { module };
+        fn loaded_module() -> Result<LoadedModule>
+            => Inspect::InspectRequest::LoadedModule {};
+        fn stopped_selection() -> Result<StoppedSelection>
+            => Inspect::InspectRequest::StoppedSelection {};
+    }
+
+    selected_handle_methods! {
+        pub fn resolve_watch_target(expression: &Expression) -> Result<WatchTarget>
+            => resolve_watch_target(expression);
+        pub fn step_targets() -> Result<Arc<[StepTarget]>>
+            => step_targets();
+        pub fn disassemble(query: DisassemblyQuery) -> Result<Disassembly>
+            => disassemble(query);
+        pub fn current_location() -> Result<ExecutionLocation>
+            => location();
+        pub fn source_context(radius: u32) -> Result<SourceContext>
+            => source_context(radius);
+        pub fn backtrace() -> Result<Backtrace>
+            => backtrace();
+        pub fn registers() -> Result<RegisterSnapshot>
+            => registers();
+        pub fn variables_with_limits(limits: InspectionLimits) -> Result<VariableSnapshot>
+            => variables_with_limits(limits);
+        pub fn evaluate(expression: &Expression) -> Result<Evaluation>
+            => evaluate(expression);
+        pub fn evaluate_call(expression: &str) -> Result<crate::RuntimeEvalResult>
+            => evaluate_call(expression);
+        pub fn evaluate_with(expression: &Expression, mode: EvaluationMode, limits: InspectionLimits) -> Result<Evaluation>
+            => evaluate_with(expression, mode, limits);
+        pub fn expression_type(expression: &Expression) -> Result<TypeInfo>
+            => expression_type(expression);
+        pub fn explain_view(expression: &Expression) -> Result<ViewExplanation>
+            => explain_view(expression);
+        pub fn record_kernels(expression: &Expression) -> Result<Vec<String>>
+            => record_kernels(expression);
+        pub fn inspect_with_limits(expression: &Expression, limits: InspectionLimits) -> Result<InspectedValue>
+            => inspect_with_limits(expression, limits);
+    }
+
     pub async fn add_breakpoint(&self, spec: BreakpointSpec) -> Result<Breakpoint> {
         self.add_breakpoint_with(spec, BreakpointOptions::default())
             .await
-    }
-
-    pub async fn add_breakpoint_with(
-        &self,
-        spec: BreakpointSpec,
-        options: BreakpointOptions,
-    ) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::AddBreakpoint {
-                spec,
-                options: Box::new(options),
-                reply,
-            })
-        })
-        .await
     }
 
     pub async fn add_breakpoint_with_hit_condition(
@@ -114,88 +275,6 @@ impl DebuggerHandle {
         .await
     }
 
-    pub async fn set_breakpoint_hit_condition(
-        &self,
-        id: BreakpointId,
-        hit_condition: Option<HitCondition>,
-    ) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetBreakpointHitCondition {
-                id,
-                hit_condition,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_breakpoint_condition(
-        &self,
-        id: BreakpointId,
-        condition: Option<Condition>,
-    ) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetBreakpointCondition {
-                id,
-                condition,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_breakpoint_log_message(
-        &self,
-        id: BreakpointId,
-        log_message: Option<LogMessage>,
-    ) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetBreakpointLogMessage {
-                id,
-                log_message,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_breakpoint_enabled(
-        &self,
-        id: BreakpointId,
-        enabled: bool,
-    ) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetBreakpointEnabled { id, enabled, reply })
-        })
-        .await
-    }
-
-    pub async fn remove_breakpoint(&self, id: BreakpointId) -> Result<Breakpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::RemoveBreakpoint { id, reply })
-        })
-        .await
-    }
-
-    pub async fn remove_all_breakpoints(&self) -> Result<Arc<[Breakpoint]>> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::RemoveAllBreakpoints { reply })
-        })
-        .await
-    }
-
-    #[must_use]
-    pub fn watchpoint_capabilities(&self) -> WatchpointCapabilities {
-        backend::watchpoint_capabilities()
-    }
-
-    pub async fn resolve_watch_target(&self, expression: &Expression) -> Result<WatchTarget> {
-        self.selected()
-            .await?
-            .resolve_watch_target(expression)
-            .await
-    }
-
     pub async fn add_watchpoint(
         &self,
         spec: WatchpointSpec,
@@ -203,23 +282,6 @@ impl DebuggerHandle {
     ) -> Result<Watchpoint> {
         self.add_watchpoint_with(spec, access, WatchpointOptions::default())
             .await
-    }
-
-    pub async fn add_watchpoint_with(
-        &self,
-        spec: WatchpointSpec,
-        access: WatchAccess,
-        options: WatchpointOptions,
-    ) -> Result<Watchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::AddWatchpoint {
-                spec,
-                access,
-                options,
-                reply,
-            })
-        })
-        .await
     }
 
     pub async fn watch(&self, expression: &Expression, access: WatchAccess) -> Result<Watchpoint> {
@@ -238,182 +300,8 @@ impl DebuggerHandle {
             .await
     }
 
-    pub async fn set_watchpoint_hit_condition(
-        &self,
-        id: WatchpointId,
-        hit_condition: Option<HitCondition>,
-    ) -> Result<Watchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetWatchpointHitCondition {
-                id,
-                hit_condition,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_watchpoint_condition(
-        &self,
-        id: WatchpointId,
-        condition: Option<Condition>,
-    ) -> Result<Watchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetWatchpointCondition {
-                id,
-                condition,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_watchpoint_enabled(
-        &self,
-        id: WatchpointId,
-        enabled: bool,
-    ) -> Result<Watchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::SetWatchpointEnabled { id, enabled, reply })
-        })
-        .await
-    }
-
-    pub async fn remove_watchpoint(&self, id: WatchpointId) -> Result<Watchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::RemoveWatchpoint { id, reply })
-        })
-        .await
-    }
-
-    pub async fn add_catchpoint(
-        &self,
-        calls: Arc<[syscalls::SyscallId]>,
-        phase: CatchPhase,
-        condition: Option<Condition>,
-    ) -> Result<Catchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::AddCatchpoint {
-                calls,
-                phase,
-                condition,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn remove_catchpoint(&self, id: CatchpointId) -> Result<Catchpoint> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::RemoveCatchpoint { id, reply })
-        })
-        .await
-    }
-
-    pub async fn remove_all_watchpoints(&self) -> Result<Arc<[Watchpoint]>> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::RemoveAllWatchpoints { reply })
-        })
-        .await
-    }
-
-    pub async fn signal_policy(&self, signal: u64) -> Result<SignalPolicy> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::SignalPolicy { signal, reply })
-        })
-        .await
-    }
-
-    pub async fn set_signal_policy(
-        &self,
-        signal: u64,
-        policy: SignalPolicy,
-    ) -> Result<SignalPolicy> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetSignalPolicy {
-                signal,
-                policy,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_exception_stops(&self, stops: ExceptionStops) -> Result<ExceptionStops> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetExceptionStops { stops, reply })
-        })
-        .await
-    }
-
-    pub async fn set_exec_stops(&self, stops: bool) -> Result<bool> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetExecStops { stops, reply })
-        })
-        .await
-    }
-
-    pub async fn kill(&self) -> Result<()> {
-        self.request(|reply| Request::Control(protocol::ControlRequest::Kill { reply }))
-            .await
-    }
-
-    pub async fn terminate(&self) -> Result<()> {
-        self.request(|reply| Request::Control(protocol::ControlRequest::Terminate { reply }))
-            .await
-    }
-
     pub async fn launch(&self) -> Result<ExecutionId> {
         self.launch_with(LaunchOptions::default()).await
-    }
-
-    pub async fn launch_with(&self, options: LaunchOptions) -> Result<ExecutionId> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::Launch {
-                options: Box::new(options),
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn launch_by_exec(
-        &self,
-        process_id: ProcessId,
-        stop_at_entry: bool,
-        release: impl FnOnce() + Send + 'static,
-    ) -> Result<ExecutionId> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::LaunchByExec {
-                process_id,
-                stop_at_entry,
-                release: Box::new(release),
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn attach_process(&self, process_id: ProcessId) -> Result<StopId> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::Attach {
-                process_id,
-                observe: false,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn observe_process(&self, process_id: ProcessId) -> Result<StopId> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::Attach {
-                process_id,
-                observe: true,
-                reply,
-            })
-        })
-        .await
     }
 
     pub async fn run(&self) -> Result<StopReason> {
@@ -539,10 +427,6 @@ impl DebuggerHandle {
             )
             .await?;
         self.wait_for_execution(&mut events, execution).await
-    }
-
-    pub async fn step_targets(&self) -> Result<Arc<[StepTarget]>> {
-        self.selected().await?.step_targets().await
     }
 
     pub async fn step(&self, kind: StepKind) -> Result<StopReason> {
@@ -800,18 +684,6 @@ impl DebuggerHandle {
         .await
     }
 
-    pub async fn disassemble(&self, query: DisassemblyQuery) -> Result<Disassembly> {
-        self.selected().await?.disassemble(query).await
-    }
-
-    pub async fn current_location(&self) -> Result<ExecutionLocation> {
-        self.selected().await?.location().await
-    }
-
-    pub async fn source_context(&self, radius: u32) -> Result<SourceContext> {
-        self.selected().await?.source_context(radius).await
-    }
-
     pub(crate) async fn source_context_at(
         &self,
         module: ModuleId,
@@ -925,24 +797,6 @@ impl DebuggerHandle {
         self.task_page(from, limit, true).await
     }
 
-    pub async fn program_tasks_at(
-        &self,
-        stop: StopId,
-        from: Option<TaskCursor>,
-        limit: usize,
-    ) -> Result<TaskPage> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::Tasks {
-                stop_id: stop,
-                from,
-                limit,
-                program_only: true,
-                reply,
-            })
-        })
-        .await
-    }
-
     async fn task_page(
         &self,
         from: Option<TaskCursor>,
@@ -962,24 +816,9 @@ impl DebuggerHandle {
         .await
     }
 
-    pub async fn backtrace(&self) -> Result<Backtrace> {
-        self.selected().await?.backtrace().await
-    }
-
-    pub async fn registers(&self) -> Result<RegisterSnapshot> {
-        self.selected().await?.registers().await
-    }
-
     pub async fn variables(&self) -> Result<VariableSnapshot> {
         self.variables_with_limits(InspectionLimits::default())
             .await
-    }
-
-    pub async fn variables_with_limits(
-        &self,
-        limits: InspectionLimits,
-    ) -> Result<VariableSnapshot> {
-        self.selected().await?.variables_with_limits(limits).await
     }
 
     pub async fn variable(&self, name: impl Into<String>) -> Result<Variable> {
@@ -998,38 +837,6 @@ impl DebuggerHandle {
             .first()
             .cloned()
             .ok_or(Error::VariableNotFound(name))
-    }
-
-    pub async fn evaluate(&self, expression: &Expression) -> Result<Evaluation> {
-        self.selected().await?.evaluate(expression).await
-    }
-
-    pub async fn evaluate_call(&self, expression: &str) -> Result<crate::RuntimeEvalResult> {
-        self.selected().await?.evaluate_call(expression).await
-    }
-
-    pub async fn evaluate_with(
-        &self,
-        expression: &Expression,
-        mode: EvaluationMode,
-        limits: InspectionLimits,
-    ) -> Result<Evaluation> {
-        self.selected()
-            .await?
-            .evaluate_with(expression, mode, limits)
-            .await
-    }
-
-    pub async fn expression_type(&self, expression: &Expression) -> Result<TypeInfo> {
-        self.selected().await?.expression_type(expression).await
-    }
-
-    pub async fn explain_view(&self, expression: &Expression) -> Result<ViewExplanation> {
-        self.selected().await?.explain_view(expression).await
-    }
-
-    pub async fn record_kernels(&self, expression: &Expression) -> Result<Vec<String>> {
-        self.selected().await?.record_kernels(expression).await
     }
 
     pub async fn load_views(
@@ -1068,64 +875,8 @@ impl DebuggerHandle {
         Ok(errors)
     }
 
-    pub async fn explain_type(&self, name: &str) -> Result<Vec<TypeViews>> {
-        let name = name.to_owned();
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::ExplainType { name, reply })
-        })
-        .await
-    }
-
-    pub async fn check_views(&self) -> Result<ViewCheck> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::CheckViews { reply }))
-            .await
-    }
-
-    pub async fn enable_views(&self, enabled: bool) -> Result<()> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::EnableViews { enabled, reply })
-        })
-        .await
-    }
-
-    pub async fn release_on_shutdown(&self) -> Result<()> {
-        self.request(|reply| {
-            Request::Control(protocol::ControlRequest::ReleaseOnShutdown { reply })
-        })
-        .await
-    }
-
-    /// Returns what it was before.
-    pub async fn set_step_runtime(
-        &self,
-        runtime: crate::StepRuntime,
-    ) -> Result<crate::StepRuntime> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetStepRuntime { runtime, reply })
-        })
-        .await
-    }
-
-    pub async fn set_step_skips(&self, skips: StepSkips) -> Result<()> {
-        self.request(|reply| {
-            Request::SessionConfig(protocol::ConfigRequest::SetStepSkips { skips, reply })
-        })
-        .await
-    }
-
     pub async fn inspect(&self, expression: &Expression) -> Result<InspectedValue> {
         self.inspect_with_limits(expression, InspectionLimits::default())
-            .await
-    }
-
-    pub async fn inspect_with_limits(
-        &self,
-        expression: &Expression,
-        limits: InspectionLimits,
-    ) -> Result<InspectedValue> {
-        self.selected()
-            .await?
-            .inspect_with_limits(expression, limits)
             .await
     }
 
@@ -1155,21 +906,6 @@ impl DebuggerHandle {
             .await
     }
 
-    pub async fn dereference_with_limits(
-        &self,
-        reference: Box<DereferenceReference>,
-        limits: InspectionLimits,
-    ) -> Result<DereferencedValue> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::Dereference {
-                reference,
-                limits,
-                reply,
-            })
-        })
-        .await
-    }
-
     pub async fn value_children(
         &self,
         reference: Arc<ValueChildrenReference>,
@@ -1179,90 +915,12 @@ impl DebuggerHandle {
             .await
     }
 
-    pub async fn value_children_with_limits(
-        &self,
-        reference: Arc<ValueChildrenReference>,
-        query: ValueChildQuery,
-        limits: InspectionLimits,
-    ) -> Result<ValueChildPage> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::ValueChildren {
-                reference,
-                query,
-                limits,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn visualizer_inputs(
-        &self,
-        reference: Arc<VisualizerReference>,
-        limits: InspectionLimits,
-    ) -> Result<VisualizerInputs> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::VisualizerInputs {
-                reference,
-                limits,
-                reply,
-            })
-        })
-        .await
-    }
-
     pub async fn numbers(
         &self,
         reference: Arc<ValueChildrenReference>,
         most_bytes: u64,
     ) -> Result<Option<Numbers>> {
         self.numbers_range(reference, 0, None, most_bytes).await
-    }
-
-    pub async fn numbers_range(
-        &self,
-        reference: Arc<ValueChildrenReference>,
-        start: u64,
-        count: Option<u64>,
-        most_bytes: u64,
-    ) -> Result<Option<Numbers>> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::Numbers {
-                reference,
-                start,
-                count,
-                most_bytes,
-                reply,
-            })
-        })
-        .await
-    }
-
-    pub async fn renderers(&self) -> Result<Arc<[Arc<Renderer>]>> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::Renderers { reply }))
-            .await
-    }
-
-    pub async fn globals(&self, query: GlobalVariableQuery) -> Result<GlobalVariablePage> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::Globals { query, reply }))
-            .await
-    }
-
-    pub async fn loaded_modules(&self) -> Result<LoadedModuleSnapshot> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedModules { reply }))
-            .await
-    }
-
-    pub async fn loaded_scripts(&self) -> Result<Arc<[Arc<str>]>> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedScripts { reply }))
-            .await
-    }
-
-    pub async fn loaded_module_image(&self, module: ModuleId) -> Result<Arc<ModuleImage>> {
-        self.request(|reply| {
-            Request::Inspect(protocol::InspectRequest::ModuleImage { module, reply })
-        })
-        .await
     }
 
     pub async fn select_frame(&self, frame: StackFrameId) -> Result<StackFrame> {
@@ -1293,11 +951,6 @@ impl DebuggerHandle {
         .await
     }
 
-    async fn loaded_module(&self) -> Result<LoadedModule> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedModule { reply }))
-            .await
-    }
-
     async fn selected(&self) -> Result<StopView<'_>> {
         let selection = self.stopped_selection().await?;
         Ok(self.at(StopContext {
@@ -1313,11 +966,6 @@ impl DebuggerHandle {
             handle: self,
             context,
         }
-    }
-
-    async fn stopped_selection(&self) -> Result<StoppedSelection> {
-        self.request(|reply| Request::Inspect(protocol::InspectRequest::StoppedSelection { reply }))
-            .await
     }
 
     pub(crate) async fn ended(&self) {

@@ -26,12 +26,11 @@ use crate::inspect::presentation::Views;
 use crate::inspect::runtimes::RuntimeCache;
 use crate::inspect::{
     NEVER_INTERRUPTED, ProcessView, PublicStop, TargetView, ThreadSet, allocate_stop_id,
-    selected_frame,
 };
 use crate::protocol::{
     ConfigRequest, CoreDumpInfo, CoreDumpOptions, CoreModule, CoreModuleState, DebuggerEvent,
-    ExceptionInfo, InferiorState, ModuleIdentity, ProcessId, Request, StateSnapshot, StopReason,
-    ThreadSnapshot, ThreadState as ObservableThreadState,
+    ExceptionInfo, ExceptionStops, InferiorState, ModuleIdentity, ProcessId, Request,
+    SessionConfigSink, StateSnapshot, StopId, StopReason, ThreadSnapshot,
 };
 use crate::target::signals::{self, Signal, SignalPolicies};
 use crate::target::tls::{self, CLibrary, ProcessServices, TlsModule};
@@ -1194,113 +1193,36 @@ impl PostMortemDriver {
         let threads = self
             .threads
             .iter()
-            .map(|(&pid, thread)| ThreadSnapshot {
-                id: pid,
-                name: self.target.thread(pid).ok().and_then(|t| t.name.clone()),
-                activity: crate::inspect::runtimes::thread_activity(&view, &process, pid),
-                labels: crate::inspect::runtimes::thread_labels(&view, &process, pid),
-                state: ObservableThreadState::Stopped {
-                    reason: thread.reason.clone(),
-                },
+            .map(|(&pid, thread)| {
+                ThreadSnapshot::stopped(
+                    &view,
+                    Some(&process),
+                    pid,
+                    self.target.thread(pid).ok().and_then(|t| t.name.clone()),
+                    thread.reason.clone(),
+                )
             })
             .collect::<Vec<_>>()
             .into();
 
-        StateSnapshot {
-            revision: self.revision,
-            inferior: InferiorState::Stopped {
+        StateSnapshot::from_stop(
+            self.revision,
+            InferiorState::Stopped {
                 process_id: self.tgid,
                 stop_id: self.stop.id,
                 thread_id: self.stop.triggering_thread,
                 reason: self.stop.reason.clone(),
             },
-            stop_id: Some(self.stop.id),
-            selected: Some(self.stop.selected),
-            selected_frame: Some(selected_frame(&self.stop)),
+            Some(&self.stop),
             threads,
-            presentation: self
-                .stop
-                .selected_thread
-                .and_then(|pid| self.stop.presentations.get(&pid))
-                .cloned(),
-            breakpoints: Arc::from([]),
-            watchpoints: Arc::from([]),
-            catchpoints: Arc::from([]),
-        }
+            Arc::from([]),
+            Arc::from([]),
+            Arc::from([]),
+        )
     }
 
     fn handle_config(&mut self, config: ConfigRequest) {
-        match config {
-            ConfigRequest::SetViews { views, reply } => {
-                self.views.replace(views);
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::EnableViews { enabled, reply } => {
-                self.views.enabled = enabled;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SetStepRuntime { runtime, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.step_runtime, runtime)));
-            }
-            ConfigRequest::SetStepSkips { skips, reply } => {
-                self.step_skips = skips;
-                let _ = reply.send(Ok(()));
-            }
-            ConfigRequest::SelectContext {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let result = crate::inspect::frames::resolve_select_context(
-                    &self.target_view(),
-                    stop_id,
-                    context,
-                );
-                let result = result.map(|(thread, presentation)| {
-                    if let (Some(pid), Some(presentation)) = (thread, presentation) {
-                        self.stop.presentations.insert(pid, presentation);
-                    }
-                    self.stop.selected = context;
-                    self.stop.selected_thread = thread;
-                    self.bump_revision();
-                });
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SelectFrame {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = crate::inspect::frames::resolve_select_frame(
-                    &self.target_view(),
-                    stop_id,
-                    context,
-                    frame,
-                );
-                let result = result.inspect(|_| {
-                    self.stop.selected_frames.insert(context, frame);
-                    self.bump_revision();
-                });
-                let _ = reply.send(result);
-            }
-            ConfigRequest::SetSignalPolicy {
-                signal,
-                policy,
-                reply,
-            } => {
-                let _ = reply.send(match Signal::from_code_for(self.signals.os(), signal) {
-                    Some(signal) => Ok(self.signals.set(signal, policy)),
-                    None => Err(Error::UnknownSignal(signal)),
-                });
-            }
-            ConfigRequest::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
-            }
-            ConfigRequest::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-            }
-        }
+        config.apply(self);
     }
 
     fn handle_request(&mut self, request: Request) -> bool {
@@ -1332,6 +1254,65 @@ impl PostMortemDriver {
                 return;
             }
         }
+    }
+}
+
+impl SessionConfigSink for PostMortemDriver {
+    fn target_os(&self) -> crate::TargetOs {
+        self.signals.os()
+    }
+
+    fn views_mut(&mut self) -> &mut Views {
+        &mut self.views
+    }
+
+    fn step_runtime_mut(&mut self) -> &mut crate::StepRuntime {
+        &mut self.step_runtime
+    }
+
+    fn step_skips_mut(&mut self) -> &mut crate::StepSkips {
+        &mut self.step_skips
+    }
+
+    fn signals_mut(&mut self) -> &mut SignalPolicies {
+        &mut self.signals
+    }
+
+    fn exception_stops_mut(&mut self) -> &mut ExceptionStops {
+        &mut self.exception_stops
+    }
+
+    fn exec_stops_mut(&mut self) -> &mut bool {
+        &mut self.exec_stops
+    }
+
+    fn select_context(&mut self, stop_id: StopId, context: crate::ExecutionContext) -> Result<()> {
+        let (thread, presentation) =
+            crate::inspect::frames::resolve_select_context(&self.target_view(), stop_id, context)?;
+        if let (Some(pid), Some(presentation)) = (thread, presentation) {
+            self.stop.presentations.insert(pid, presentation);
+        }
+        self.stop.selected = context;
+        self.stop.selected_thread = thread;
+        self.bump_revision();
+        Ok(())
+    }
+
+    fn select_frame(
+        &mut self,
+        stop_id: StopId,
+        context: crate::ExecutionContext,
+        frame: crate::StackFrameId,
+    ) -> Result<crate::StackFrame> {
+        let selected = crate::inspect::frames::resolve_select_frame(
+            &self.target_view(),
+            stop_id,
+            context,
+            frame,
+        )?;
+        self.stop.selected_frames.insert(context, frame);
+        self.bump_revision();
+        Ok(selected)
     }
 }
 

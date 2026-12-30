@@ -10,6 +10,8 @@ use super::{
     ViewCheck, ViewExplanation, VisualizerInputs, WatchAccess, WatchTarget, Watchpoint,
     WatchpointId, WatchpointOptions, WatchpointSpec,
 };
+use crate::inspect::presentation::Views;
+use crate::target::signals::{Signal, SignalPolicies};
 use crate::{
     AddressDescription, Backtrace, Error, ExecutionContext, ExecutionLocation, GlobalVariablePage,
     LoadedModule, LoadedModuleSnapshot, RegisterSnapshot, Result, StackFrame, StackFrameId,
@@ -36,535 +38,514 @@ pub enum Request {
     Shutdown { reply: Reply<()> },
 }
 
-pub enum InspectRequest {
-    ReadMemory {
-        process_id: ProcessId,
-        stop_id: StopId,
-        address: VirtualAddress,
-        byte_count: u64,
-        reply: Reply<crate::MemoryRead>,
-    },
-    LoadedModule {
-        reply: Reply<LoadedModule>,
-    },
-    LoadedModules {
-        reply: Reply<LoadedModuleSnapshot>,
-    },
-    LoadedScripts {
-        reply: Reply<Arc<[Arc<str>]>>,
-    },
-    ModuleImage {
-        module: crate::ModuleId,
-        reply: Reply<Arc<crate::ModuleImage>>,
-    },
-    Disassemble {
-        query: crate::DisassemblyQuery,
-        stop_id: StopId,
-        context: ExecutionContext,
-        reply: Reply<crate::Disassembly>,
-    },
-    DescribeAddress {
-        stop_id: StopId,
-        address: VirtualAddress,
-        reply: Reply<AddressDescription>,
-    },
-    StoppedLocation {
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<ExecutionLocation>,
-    },
-    Tasks {
-        stop_id: StopId,
-        from: Option<crate::TaskCursor>,
-        limit: usize,
-        program_only: bool,
-        reply: Reply<crate::TaskPage>,
-    },
-    StoppedSelection {
-        reply: Reply<crate::StoppedSelection>,
-    },
-    Backtrace {
-        stop_id: StopId,
-        context: ExecutionContext,
-        reply: Reply<Backtrace>,
-    },
-    Registers {
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<RegisterSnapshot>,
-    },
-    StepTargets {
-        stop_id: StopId,
-        context: ExecutionContext,
-        reply: Reply<Arc<[StepTarget]>>,
-    },
-    Variables {
-        query: VariableQuery,
-        limits: crate::InspectionLimits,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<VariableSnapshot>,
-    },
-    /// Dual-mode evaluation: `EvaluationMode::Assign` is accepted on post-mortem targets
-    /// for pure expressions (e.g. DAP Debug Console `1 + 1`) and rejects actual mutations
-    /// with `ExpressionErrorKind::Mode`.
-    Evaluate {
-        expression: crate::Expression,
-        mode: crate::EvaluationMode,
-        limits: crate::InspectionLimits,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<crate::Evaluation>,
-    },
-    ExpressionType {
-        expression: crate::Expression,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<crate::TypeInfo>,
-    },
-    Dereference {
-        reference: Box<crate::DereferenceReference>,
-        limits: crate::InspectionLimits,
-        reply: Reply<crate::DereferencedValue>,
-    },
-    ValueChildren {
-        reference: Arc<ValueChildrenReference>,
-        query: ValueChildQuery,
-        limits: crate::InspectionLimits,
-        reply: Reply<ValueChildPage>,
-    },
-    VisualizerInputs {
-        reference: Arc<crate::VisualizerReference>,
-        limits: crate::InspectionLimits,
-        reply: Reply<VisualizerInputs>,
-    },
-    Numbers {
-        reference: Arc<ValueChildrenReference>,
-        start: u64,
-        count: Option<u64>,
-        most_bytes: u64,
-        reply: Reply<Option<Numbers>>,
-    },
-    Renderers {
-        reply: Reply<Arc<[Arc<Renderer>]>>,
-    },
-    Globals {
-        query: GlobalVariableQuery,
-        reply: Reply<GlobalVariablePage>,
-    },
-    ExplainView {
-        expression: crate::Expression,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<ViewExplanation>,
-    },
-    RecordKernels {
-        expression: crate::Expression,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<Vec<String>>,
-    },
-    ExplainType {
-        name: String,
-        reply: Reply<Vec<TypeViews>>,
-    },
-    CheckViews {
-        reply: Reply<ViewCheck>,
-    },
-    SignalPolicy {
-        signal: u64,
-        reply: Reply<SignalPolicy>,
-    },
+macro_rules! rpc_requests {
+    (
+        pub enum $name:ident {
+            $(
+                $(#[$meta:meta])*
+                $variant:ident {
+                    $( $field:ident : $ty:ty ),* $(,)?
+                } -> $reply:ty
+                => $describe_pat:pat => $describe_expr:expr
+            ),* $(,)?
+        }
+    ) => {
+        pub enum $name {
+            $(
+                $(#[$meta])*
+                $variant {
+                    $( $field: $ty, )*
+                    reply: Reply<$reply>,
+                },
+            )*
+        }
+
+        impl $name {
+            #[must_use]
+            pub fn describe(&self) -> String {
+                match self {
+                    $(
+                        $describe_pat => $describe_expr,
+                    )*
+                }
+            }
+        }
+    };
+
+    (
+        reject_post_mortem;
+        pub enum $name:ident {
+            $(
+                $(#[$meta:meta])*
+                $variant:ident {
+                    $( $field:ident : $ty:ty ),* $(,)?
+                } -> $reply:ty
+                => $describe_pat:pat => $describe_expr:expr
+            ),* $(,)?
+        }
+    ) => {
+        rpc_requests! {
+            pub enum $name {
+                $(
+                    $(#[$meta])*
+                    $variant { $( $field : $ty ),* } -> $reply
+                    => $describe_pat => $describe_expr,
+                )*
+            }
+        }
+
+        impl $name {
+            /// Exhaustively rejects every live-only control request on post-mortem targets.
+            pub fn reject_post_mortem(self) {
+                match self {
+                    $(
+                        Self::$variant { reply, .. } => reject(reply),
+                    )*
+                }
+            }
+        }
+    };
 }
 
-pub enum ConfigRequest {
-    SetViews {
-        views: Arc<crate::view::ViewSet>,
-        reply: Reply<()>,
-    },
-    EnableViews {
-        enabled: bool,
-        reply: Reply<()>,
-    },
-    SetStepRuntime {
-        runtime: crate::StepRuntime,
-        reply: Reply<crate::StepRuntime>,
-    },
-    SetStepSkips {
-        skips: crate::StepSkips,
-        reply: Reply<()>,
-    },
-    SelectContext {
-        stop_id: StopId,
-        context: ExecutionContext,
-        reply: Reply<()>,
-    },
-    SelectFrame {
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<StackFrame>,
-    },
-    SetSignalPolicy {
-        signal: u64,
-        policy: SignalPolicy,
-        reply: Reply<SignalPolicy>,
-    },
-    SetExceptionStops {
-        stops: ExceptionStops,
-        reply: Reply<ExceptionStops>,
-    },
-    SetExecStops {
-        stops: bool,
-        reply: Reply<bool>,
-    },
+rpc_requests! {
+    pub enum InspectRequest {
+        ReadMemory {
+            process_id: ProcessId,
+            stop_id: StopId,
+            address: VirtualAddress,
+            byte_count: u64,
+        } -> crate::MemoryRead
+            => Self::ReadMemory { .. } => "read memory".to_owned(),
+        LoadedModule {} -> LoadedModule
+            => Self::LoadedModule { .. } => "loaded module".to_owned(),
+        LoadedModules {} -> LoadedModuleSnapshot
+            => Self::LoadedModules { .. } => "loaded modules".to_owned(),
+        LoadedScripts {} -> Arc<[Arc<str>]>
+            => Self::LoadedScripts { .. } => "loaded scripts".to_owned(),
+        ModuleImage {
+            module: crate::ModuleId,
+        } -> Arc<crate::ModuleImage>
+            => Self::ModuleImage { .. } => "module image".to_owned(),
+        Disassemble {
+            query: crate::DisassemblyQuery,
+            stop_id: StopId,
+            context: ExecutionContext,
+        } -> crate::Disassembly
+            => Self::Disassemble { .. } => "disassemble".to_owned(),
+        DescribeAddress {
+            stop_id: StopId,
+            address: VirtualAddress,
+        } -> AddressDescription
+            => Self::DescribeAddress { .. } => "describe address".to_owned(),
+        StoppedLocation {
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> ExecutionLocation
+            => Self::StoppedLocation { .. } => "stopped location".to_owned(),
+        Tasks {
+            stop_id: StopId,
+            from: Option<crate::TaskCursor>,
+            limit: usize,
+            program_only: bool,
+        } -> crate::TaskPage
+            => Self::Tasks { stop_id, from, .. } => format!("tasks {stop_id:?} from {from:?}"),
+        StoppedSelection {} -> crate::StoppedSelection
+            => Self::StoppedSelection { .. } => "stopped selection".to_owned(),
+        Backtrace {
+            stop_id: StopId,
+            context: ExecutionContext,
+        } -> Backtrace
+            => Self::Backtrace { .. } => "backtrace".to_owned(),
+        Registers {
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> RegisterSnapshot
+            => Self::Registers { .. } => "registers".to_owned(),
+        StepTargets {
+            stop_id: StopId,
+            context: ExecutionContext,
+        } -> Arc<[StepTarget]>
+            => Self::StepTargets { .. } => "step targets".to_owned(),
+        Variables {
+            query: VariableQuery,
+            limits: crate::InspectionLimits,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> VariableSnapshot
+            => Self::Variables { .. } => "variables".to_owned(),
+        /// Dual-mode evaluation: `EvaluationMode::Assign` is accepted on post-mortem targets
+        /// for pure expressions (e.g. DAP Debug Console `1 + 1`) and rejects actual mutations
+        /// with `ExpressionErrorKind::Mode`.
+        Evaluate {
+            expression: crate::Expression,
+            mode: crate::EvaluationMode,
+            limits: crate::InspectionLimits,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> crate::Evaluation
+            => Self::Evaluate { expression, .. } => format!("evaluate `{}`", expression.text()),
+        ExpressionType {
+            expression: crate::Expression,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> crate::TypeInfo
+            => Self::ExpressionType { expression, .. } => format!("type of `{}`", expression.text()),
+        Dereference {
+            reference: Box<crate::DereferenceReference>,
+            limits: crate::InspectionLimits,
+        } -> crate::DereferencedValue
+            => Self::Dereference { .. } => "dereference".to_owned(),
+        ValueChildren {
+            reference: Arc<ValueChildrenReference>,
+            query: ValueChildQuery,
+            limits: crate::InspectionLimits,
+        } -> ValueChildPage
+            => Self::ValueChildren { .. } => "value children".to_owned(),
+        VisualizerInputs {
+            reference: Arc<crate::VisualizerReference>,
+            limits: crate::InspectionLimits,
+        } -> VisualizerInputs
+            => Self::VisualizerInputs { .. } => "visualizer inputs".to_owned(),
+        Numbers {
+            reference: Arc<ValueChildrenReference>,
+            start: u64,
+            count: Option<u64>,
+            most_bytes: u64,
+        } -> Option<Numbers>
+            => Self::Numbers { .. } => "numbers".to_owned(),
+        Renderers {} -> Arc<[Arc<Renderer>]>
+            => Self::Renderers { .. } => "renderers".to_owned(),
+        Globals {
+            query: GlobalVariableQuery,
+        } -> GlobalVariablePage
+            => Self::Globals { .. } => "globals".to_owned(),
+        ExplainView {
+            expression: crate::Expression,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> ViewExplanation
+            => Self::ExplainView { expression, .. } => format!("explain the view of `{}`", expression.text()),
+        RecordKernels {
+            expression: crate::Expression,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> Vec<String>
+            => Self::RecordKernels { expression, .. } => format!("record the kernels of `{}`", expression.text()),
+        ExplainType {
+            name: String,
+        } -> Vec<TypeViews>
+            => Self::ExplainType { name, .. } => format!("explain the views of `{name}`"),
+        CheckViews {} -> ViewCheck
+            => Self::CheckViews { .. } => "check views".to_owned(),
+        SignalPolicy {
+            signal: u64,
+        } -> SignalPolicy
+            => Self::SignalPolicy { .. } => "signal policy".to_owned(),
+    }
 }
 
-pub enum ControlRequest {
-    AddBreakpoint {
-        spec: BreakpointSpec,
-        options: Box<BreakpointOptions>,
-        reply: Reply<Breakpoint>,
-    },
-    SetBreakpointHitCondition {
-        id: BreakpointId,
-        hit_condition: Option<HitCondition>,
-        reply: Reply<Breakpoint>,
-    },
-    SetBreakpointCondition {
-        id: BreakpointId,
-        condition: Option<crate::Condition>,
-        reply: Reply<Breakpoint>,
-    },
-    SetBreakpointLogMessage {
-        id: BreakpointId,
-        log_message: Option<crate::LogMessage>,
-        reply: Reply<Breakpoint>,
-    },
-    SetBreakpointEnabled {
-        id: BreakpointId,
-        enabled: bool,
-        reply: Reply<Breakpoint>,
-    },
-    RemoveBreakpoint {
-        id: BreakpointId,
-        reply: Reply<Breakpoint>,
-    },
-    RemoveAllBreakpoints {
-        reply: Reply<Arc<[Breakpoint]>>,
-    },
-    ResolveWatchTarget {
-        expression: crate::Expression,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        reply: Reply<WatchTarget>,
-    },
-    AddWatchpoint {
-        spec: WatchpointSpec,
-        access: WatchAccess,
-        options: WatchpointOptions,
-        reply: Reply<Watchpoint>,
-    },
-    SetWatchpointHitCondition {
-        id: WatchpointId,
-        hit_condition: Option<HitCondition>,
-        reply: Reply<Watchpoint>,
-    },
-    SetWatchpointCondition {
-        id: WatchpointId,
-        condition: Option<crate::Condition>,
-        reply: Reply<Watchpoint>,
-    },
-    SetWatchpointEnabled {
-        id: WatchpointId,
-        enabled: bool,
-        reply: Reply<Watchpoint>,
-    },
-    RemoveWatchpoint {
-        id: WatchpointId,
-        reply: Reply<Watchpoint>,
-    },
-    RemoveAllWatchpoints {
-        reply: Reply<Arc<[Watchpoint]>>,
-    },
-    AddCatchpoint {
-        calls: Arc<[crate::syscalls::SyscallId]>,
-        phase: CatchPhase,
-        condition: Option<crate::Condition>,
-        reply: Reply<Catchpoint>,
-    },
-    RemoveCatchpoint {
-        id: CatchpointId,
-        reply: Reply<Catchpoint>,
-    },
-    Launch {
-        options: Box<LaunchOptions>,
-        reply: Reply<ExecutionId>,
-    },
-    Attach {
-        process_id: ProcessId,
-        observe: bool,
-        reply: Reply<StopId>,
-    },
-    LaunchByExec {
-        process_id: ProcessId,
-        stop_at_entry: bool,
-        release: Box<dyn FnOnce() + Send>,
-        reply: Reply<ExecutionId>,
-    },
-    Continue {
-        process_id: ProcessId,
-        stop_id: StopId,
-        scope: ResumeScope,
-        exception: ExceptionDisposition,
-        reply: Reply<ExecutionId>,
-    },
-    Step {
-        process_id: ProcessId,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        kind: StepKind,
-        call: Option<VirtualAddress>,
-        scope: ResumeScope,
-        exception: ExceptionDisposition,
-        reply: Reply<ExecutionId>,
-    },
-    Advance {
-        process_id: ProcessId,
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        spec: BreakpointSpec,
-        scope: ResumeScope,
-        exception: ExceptionDisposition,
-        reply: Reply<ExecutionId>,
-    },
-    Jump {
-        process_id: ProcessId,
-        stop_id: StopId,
-        context: ExecutionContext,
-        spec: BreakpointSpec,
-        reply: Reply<ExecutionId>,
-    },
-    Pause {
-        process_id: ProcessId,
-        reply: Reply<ExecutionId>,
-    },
-    WriteMemory {
-        process_id: ProcessId,
-        stop_id: StopId,
-        address: VirtualAddress,
-        bytes: Arc<[u8]>,
-        reply: Reply<u64>,
-    },
-    EvaluateCall {
-        stop_id: StopId,
-        context: ExecutionContext,
-        frame: StackFrameId,
-        expression: Arc<str>,
-        reply: Reply<crate::RuntimeEvalResult>,
-    },
-    Kill {
-        reply: Reply<()>,
-    },
-    Terminate {
-        reply: Reply<()>,
-    },
-    ReleaseOnShutdown {
-        reply: Reply<()>,
-    },
+rpc_requests! {
+    pub enum ConfigRequest {
+        SetViews {
+            views: Arc<crate::view::ViewSet>,
+        } -> ()
+            => Self::SetViews { .. } => "set views".to_owned(),
+        EnableViews {
+            enabled: bool,
+        } -> ()
+            => Self::EnableViews { enabled, .. } => format!("enable views {enabled}"),
+        SetStepRuntime {
+            runtime: crate::StepRuntime,
+        } -> crate::StepRuntime
+            => Self::SetStepRuntime { runtime, .. } => format!("step runtime {runtime:?}"),
+        SetStepSkips {
+            skips: crate::StepSkips,
+        } -> ()
+            => Self::SetStepSkips { skips, .. } => format!("step skips {:?}", skips.patterns()),
+        SelectContext {
+            stop_id: StopId,
+            context: ExecutionContext,
+        } -> ()
+            => Self::SelectContext { context, .. } => format!("select {context}"),
+        SelectFrame {
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> StackFrame
+            => Self::SelectFrame { .. } => "select frame".to_owned(),
+        SetSignalPolicy {
+            signal: u64,
+            policy: SignalPolicy,
+        } -> SignalPolicy
+            => Self::SetSignalPolicy { signal, policy, .. } => format!("set signal policy {signal} {policy:?}"),
+        SetExceptionStops {
+            stops: ExceptionStops,
+        } -> ExceptionStops
+            => Self::SetExceptionStops { stops, .. } => format!("set exception stops {stops:?}"),
+        SetExecStops {
+            stops: bool,
+        } -> bool
+            => Self::SetExecStops { stops, .. } => format!("set exec stops {stops}"),
+    }
+}
+
+rpc_requests! {
+    reject_post_mortem;
+    pub enum ControlRequest {
+        AddBreakpoint {
+            spec: BreakpointSpec,
+            options: Box<BreakpointOptions>,
+        } -> Breakpoint
+            => Self::AddBreakpoint { spec, .. } => format!("add breakpoint {spec:?}"),
+        SetBreakpointHitCondition {
+            id: BreakpointId,
+            hit_condition: Option<HitCondition>,
+        } -> Breakpoint
+            => Self::SetBreakpointHitCondition { id, .. } => format!("set hit condition of {id:?}"),
+        SetBreakpointCondition {
+            id: BreakpointId,
+            condition: Option<crate::Condition>,
+        } -> Breakpoint
+            => Self::SetBreakpointCondition { id, .. } => format!("set condition of {id:?}"),
+        SetBreakpointLogMessage {
+            id: BreakpointId,
+            log_message: Option<crate::LogMessage>,
+        } -> Breakpoint
+            => Self::SetBreakpointLogMessage { id, .. } => format!("set log message of {id:?}"),
+        SetBreakpointEnabled {
+            id: BreakpointId,
+            enabled: bool,
+        } -> Breakpoint
+            => Self::SetBreakpointEnabled { id, enabled, .. } => format!("set {id:?} enabled {enabled}"),
+        RemoveBreakpoint {
+            id: BreakpointId,
+        } -> Breakpoint
+            => Self::RemoveBreakpoint { id, .. } => format!("remove breakpoint {id:?}"),
+        RemoveAllBreakpoints {} -> Arc<[Breakpoint]>
+            => Self::RemoveAllBreakpoints { .. } => "remove all breakpoints".to_owned(),
+        ResolveWatchTarget {
+            expression: crate::Expression,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+        } -> WatchTarget
+            => Self::ResolveWatchTarget { .. } => "resolve watch target".to_owned(),
+        AddWatchpoint {
+            spec: WatchpointSpec,
+            access: WatchAccess,
+            options: WatchpointOptions,
+        } -> Watchpoint
+            => Self::AddWatchpoint { spec, access, .. } => format!("add watchpoint {spec:?} {access:?}"),
+        SetWatchpointHitCondition {
+            id: WatchpointId,
+            hit_condition: Option<HitCondition>,
+        } -> Watchpoint
+            => Self::SetWatchpointHitCondition { id, .. } => format!("set hit condition of {id:?}"),
+        SetWatchpointCondition {
+            id: WatchpointId,
+            condition: Option<crate::Condition>,
+        } -> Watchpoint
+            => Self::SetWatchpointCondition { id, .. } => format!("set condition of {id:?}"),
+        SetWatchpointEnabled {
+            id: WatchpointId,
+            enabled: bool,
+        } -> Watchpoint
+            => Self::SetWatchpointEnabled { id, enabled, .. } => format!("set {id:?} enabled {enabled}"),
+        RemoveWatchpoint {
+            id: WatchpointId,
+        } -> Watchpoint
+            => Self::RemoveWatchpoint { id, .. } => format!("remove watchpoint {id:?}"),
+        RemoveAllWatchpoints {} -> Arc<[Watchpoint]>
+            => Self::RemoveAllWatchpoints { .. } => "remove all watchpoints".to_owned(),
+        AddCatchpoint {
+            calls: Arc<[crate::syscalls::SyscallId]>,
+            phase: CatchPhase,
+            condition: Option<crate::Condition>,
+        } -> Catchpoint
+            => Self::AddCatchpoint { calls, phase, .. } => format!("add catchpoint {phase:?} {} calls", calls.len()),
+        RemoveCatchpoint {
+            id: CatchpointId,
+        } -> Catchpoint
+            => Self::RemoveCatchpoint { id, .. } => format!("remove catchpoint {id:?}"),
+        Launch {
+            options: Box<LaunchOptions>,
+        } -> ExecutionId
+            => Self::Launch { options, .. } => format!("launch {:?}", options.arguments),
+        Attach {
+            process_id: ProcessId,
+            observe: bool,
+        } -> StopId
+            => Self::Attach { process_id, .. } => format!("attach {process_id}"),
+        LaunchByExec {
+            process_id: ProcessId,
+            stop_at_entry: bool,
+            release: Box<dyn FnOnce() + Send>,
+        } -> ExecutionId
+            => Self::LaunchByExec { process_id, stop_at_entry, .. } => format!("launch by exec {process_id}, stop at entry {stop_at_entry}"),
+        Continue {
+            process_id: ProcessId,
+            stop_id: StopId,
+            scope: ResumeScope,
+            exception: ExceptionDisposition,
+        } -> ExecutionId
+            => Self::Continue { stop_id, scope, exception, .. } => format!("continue {stop_id:?} {scope:?} {exception:?}"),
+        Step {
+            process_id: ProcessId,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+            kind: StepKind,
+            call: Option<VirtualAddress>,
+            scope: ResumeScope,
+            exception: ExceptionDisposition,
+        } -> ExecutionId
+            => Self::Step { stop_id, context, frame, kind, call, scope, exception, .. } => format!(
+                "step {kind:?}{} {stop_id:?} {context:?} {frame:?} {scope:?} {exception:?}",
+                call.map(|call| format!(" into the call at {call}"))
+                    .unwrap_or_default()
+            ),
+        Advance {
+            process_id: ProcessId,
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+            spec: BreakpointSpec,
+            scope: ResumeScope,
+            exception: ExceptionDisposition,
+        } -> ExecutionId
+            => Self::Advance { stop_id, context, frame, spec, scope, exception, .. } => format!(
+                "advance to {spec:?} {stop_id:?} {context:?} {frame:?} {scope:?} {exception:?}"
+            ),
+        Jump {
+            process_id: ProcessId,
+            stop_id: StopId,
+            context: ExecutionContext,
+            spec: BreakpointSpec,
+        } -> ExecutionId
+            => Self::Jump { stop_id, context, spec, .. } => format!("jump to {spec:?} {stop_id:?} {context:?}"),
+        Pause {
+            process_id: ProcessId,
+        } -> ExecutionId
+            => Self::Pause { process_id, .. } => format!("pause {process_id}"),
+        WriteMemory {
+            process_id: ProcessId,
+            stop_id: StopId,
+            address: VirtualAddress,
+            bytes: Arc<[u8]>,
+        } -> u64
+            => Self::WriteMemory { stop_id, address, bytes, .. } => format!("write {} bytes at {address} {stop_id:?}", bytes.len()),
+        EvaluateCall {
+            stop_id: StopId,
+            context: ExecutionContext,
+            frame: StackFrameId,
+            expression: Arc<str>,
+        } -> crate::RuntimeEvalResult
+            => Self::EvaluateCall { expression, .. } => format!("evaluate call `{expression}`"),
+        Kill {} -> ()
+            => Self::Kill { .. } => "kill".to_owned(),
+        Terminate {} -> ()
+            => Self::Terminate { .. } => "terminate".to_owned(),
+        ReleaseOnShutdown {} -> ()
+            => Self::ReleaseOnShutdown { .. } => "release on shutdown".to_owned(),
+    }
 }
 
 fn reject<T>(reply: Reply<T>) {
     let _ = reply.send(Err(Error::PostMortemTarget));
 }
 
-impl ControlRequest {
-    /// Exhaustively rejects every live-only control request on post-mortem targets.
-    pub fn reject_post_mortem(self) {
-        match self {
-            Self::AddBreakpoint { reply, .. }
-            | Self::RemoveBreakpoint { reply, .. }
-            | Self::SetBreakpointEnabled { reply, .. }
-            | Self::SetBreakpointHitCondition { reply, .. }
-            | Self::SetBreakpointCondition { reply, .. }
-            | Self::SetBreakpointLogMessage { reply, .. } => reject(reply),
-            Self::RemoveAllBreakpoints { reply } => reject(reply),
-            Self::ResolveWatchTarget { reply, .. } => reject(reply),
-            Self::AddWatchpoint { reply, .. }
-            | Self::RemoveWatchpoint { reply, .. }
-            | Self::SetWatchpointEnabled { reply, .. }
-            | Self::SetWatchpointHitCondition { reply, .. }
-            | Self::SetWatchpointCondition { reply, .. } => reject(reply),
-            Self::RemoveAllWatchpoints { reply } => reject(reply),
-            Self::AddCatchpoint { reply, .. } | Self::RemoveCatchpoint { reply, .. } => {
-                reject(reply);
-            }
-            Self::Launch { reply, .. }
-            | Self::LaunchByExec { reply, .. }
-            | Self::Continue { reply, .. }
-            | Self::Step { reply, .. }
-            | Self::Advance { reply, .. }
-            | Self::Jump { reply, .. }
-            | Self::Pause { reply, .. } => reject(reply),
-            Self::Attach { reply, .. } => reject(reply),
-            Self::WriteMemory { reply, .. } => reject(reply),
-            Self::EvaluateCall { reply, .. } => reject(reply),
-            Self::Kill { reply }
-            | Self::Terminate { reply }
-            | Self::ReleaseOnShutdown { reply } => reject(reply),
-        }
-    }
+/// Shared session-configuration target implemented by both live `Controller`
+/// and post-mortem `PostMortemDriver`.
+pub trait SessionConfigSink {
+    fn target_os(&self) -> crate::TargetOs;
+    fn views_mut(&mut self) -> &mut Views;
+    fn step_runtime_mut(&mut self) -> &mut crate::StepRuntime;
+    fn step_skips_mut(&mut self) -> &mut crate::StepSkips;
+    fn signals_mut(&mut self) -> &mut SignalPolicies;
+    fn exception_stops_mut(&mut self) -> &mut ExceptionStops;
+    fn exec_stops_mut(&mut self) -> &mut bool;
+    fn select_context(&mut self, stop_id: StopId, context: ExecutionContext) -> Result<()>;
+    fn select_frame(
+        &mut self,
+        stop_id: StopId,
+        context: ExecutionContext,
+        frame: StackFrameId,
+    ) -> Result<StackFrame>;
 
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Launch { options, .. } => format!("launch {:?}", options.arguments),
-            Self::Attach { process_id, .. } => format!("attach {process_id}"),
-            Self::LaunchByExec {
-                process_id,
-                stop_at_entry,
-                ..
-            } => format!("launch by exec {process_id}, stop at entry {stop_at_entry}"),
-            Self::Continue {
-                stop_id,
-                scope,
-                exception,
-                ..
-            } => format!("continue {stop_id:?} {scope:?} {exception:?}"),
-            Self::Step {
-                stop_id,
-                context,
-                frame,
-                kind,
-                call,
-                scope,
-                exception,
-                ..
-            } => format!(
-                "step {kind:?}{} {stop_id:?} {context:?} {frame:?} {scope:?} {exception:?}",
-                call.map(|call| format!(" into the call at {call}"))
-                    .unwrap_or_default()
-            ),
-            Self::Advance {
-                stop_id,
-                context,
-                frame,
-                spec,
-                scope,
-                exception,
-                ..
-            } => format!(
-                "advance to {spec:?} {stop_id:?} {context:?} {frame:?} {scope:?} {exception:?}"
-            ),
-            Self::Jump {
-                stop_id,
-                context,
-                spec,
-                ..
-            } => format!("jump to {spec:?} {stop_id:?} {context:?}"),
-            Self::Pause { process_id, .. } => format!("pause {process_id}"),
-            Self::AddBreakpoint { spec, .. } => format!("add breakpoint {spec:?}"),
-            Self::SetBreakpointEnabled { id, enabled, .. } => {
-                format!("set {id:?} enabled {enabled}")
-            }
-            Self::RemoveBreakpoint { id, .. } => format!("remove breakpoint {id:?}"),
-            Self::SetBreakpointCondition { id, .. } => format!("set condition of {id:?}"),
-            Self::SetBreakpointHitCondition { id, .. } => format!("set hit condition of {id:?}"),
-            Self::SetBreakpointLogMessage { id, .. } => format!("set log message of {id:?}"),
-            Self::AddWatchpoint { spec, access, .. } => {
-                format!("add watchpoint {spec:?} {access:?}")
-            }
-            Self::SetWatchpointCondition { id, .. } => format!("set condition of {id:?}"),
-            Self::SetWatchpointHitCondition { id, .. } => format!("set hit condition of {id:?}"),
-            Self::SetWatchpointEnabled { id, enabled, .. } => {
-                format!("set {id:?} enabled {enabled}")
-            }
-            Self::RemoveWatchpoint { id, .. } => format!("remove watchpoint {id:?}"),
-            Self::WriteMemory {
-                stop_id,
-                address,
-                bytes,
-                ..
-            } => format!("write {} bytes at {address} {stop_id:?}", bytes.len()),
-            Self::ReleaseOnShutdown { .. } => "release on shutdown".to_owned(),
-            Self::RemoveAllBreakpoints { .. } => "remove all breakpoints".to_owned(),
-            Self::ResolveWatchTarget { .. } => "resolve watch target".to_owned(),
-            Self::RemoveAllWatchpoints { .. } => "remove all watchpoints".to_owned(),
-            Self::AddCatchpoint { calls, phase, .. } => {
-                format!("add catchpoint {phase:?} {} calls", calls.len())
-            }
-            Self::RemoveCatchpoint { id, .. } => format!("remove catchpoint {id:?}"),
-            Self::Kill { .. } => "kill".to_owned(),
-            Self::Terminate { .. } => "terminate".to_owned(),
-            Self::EvaluateCall { expression, .. } => format!("evaluate call `{expression}`"),
-        }
-    }
+    fn on_views_updated(&mut self, _views: &Arc<crate::view::ViewSet>) {}
+    fn on_views_enabled(&mut self, _enabled: bool) {}
+    fn on_step_runtime(&mut self, _runtime: crate::StepRuntime) {}
+    fn on_step_skips(&mut self, _skips: &crate::StepSkips) {}
+    fn on_signal_policy(&mut self, _signal: Signal, _policy: SignalPolicy) {}
 }
 
 impl ConfigRequest {
-    #[must_use]
-    pub fn describe(&self) -> String {
+    /// Applies a session-configuration request to any live or post-mortem driver.
+    pub(crate) fn apply(self, sink: &mut impl SessionConfigSink) {
         match self {
-            Self::SetViews { .. } => "set views".to_owned(),
-            Self::EnableViews { enabled, .. } => format!("enable views {enabled}"),
-            Self::SetStepRuntime { runtime, .. } => format!("step runtime {runtime:?}"),
-            Self::SetStepSkips { skips, .. } => format!("step skips {:?}", skips.patterns()),
-            Self::SelectContext { context, .. } => format!("select {context}"),
-            Self::SelectFrame { .. } => "select frame".to_owned(),
-            Self::SetSignalPolicy { signal, policy, .. } => {
-                format!("set signal policy {signal} {policy:?}")
+            Self::SetViews { views, reply } => {
+                sink.on_views_updated(&views);
+                sink.views_mut().replace(views);
+                let _ = reply.send(Ok(()));
             }
-            Self::SetExceptionStops { stops, .. } => format!("set exception stops {stops:?}"),
-            Self::SetExecStops { stops, .. } => format!("set exec stops {stops}"),
-        }
-    }
-}
-
-impl InspectRequest {
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::ReadMemory { .. } => "read memory".to_owned(),
-            Self::LoadedModule { .. } => "loaded module".to_owned(),
-            Self::LoadedModules { .. } => "loaded modules".to_owned(),
-            Self::LoadedScripts { .. } => "loaded scripts".to_owned(),
-            Self::ModuleImage { .. } => "module image".to_owned(),
-            Self::Disassemble { .. } => "disassemble".to_owned(),
-            Self::DescribeAddress { .. } => "describe address".to_owned(),
-            Self::StoppedLocation { .. } => "stopped location".to_owned(),
-            Self::Tasks { stop_id, from, .. } => format!("tasks {stop_id:?} from {from:?}"),
-            Self::StoppedSelection { .. } => "stopped selection".to_owned(),
-            Self::Backtrace { .. } => "backtrace".to_owned(),
-            Self::Registers { .. } => "registers".to_owned(),
-            Self::StepTargets { .. } => "step targets".to_owned(),
-            Self::Variables { .. } => "variables".to_owned(),
-            Self::Evaluate { expression, .. } => format!("evaluate `{}`", expression.text()),
-            Self::ExpressionType { expression, .. } => format!("type of `{}`", expression.text()),
-            Self::Dereference { .. } => "dereference".to_owned(),
-            Self::ValueChildren { .. } => "value children".to_owned(),
-            Self::VisualizerInputs { .. } => "visualizer inputs".to_owned(),
-            Self::Numbers { .. } => "numbers".to_owned(),
-            Self::Renderers { .. } => "renderers".to_owned(),
-            Self::Globals { .. } => "globals".to_owned(),
-            Self::ExplainView { expression, .. } => {
-                format!("explain the view of `{}`", expression.text())
+            Self::EnableViews { enabled, reply } => {
+                sink.on_views_enabled(enabled);
+                sink.views_mut().enabled = enabled;
+                let _ = reply.send(Ok(()));
             }
-            Self::RecordKernels { expression, .. } => {
-                format!("record the kernels of `{}`", expression.text())
+            Self::SetStepRuntime { runtime, reply } => {
+                sink.on_step_runtime(runtime);
+                let _ = reply.send(Ok(std::mem::replace(sink.step_runtime_mut(), runtime)));
             }
-            Self::ExplainType { name, .. } => format!("explain the views of `{name}`"),
-            Self::CheckViews { .. } => "check views".to_owned(),
-            Self::SignalPolicy { .. } => "signal policy".to_owned(),
+            Self::SetStepSkips { skips, reply } => {
+                sink.on_step_skips(&skips);
+                *sink.step_skips_mut() = skips;
+                let _ = reply.send(Ok(()));
+            }
+            Self::SelectContext {
+                stop_id,
+                context,
+                reply,
+            } => {
+                let result = sink.select_context(stop_id, context);
+                let _ = reply.send(result);
+            }
+            Self::SelectFrame {
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = sink.select_frame(stop_id, context, frame);
+                let _ = reply.send(result);
+            }
+            Self::SetSignalPolicy {
+                signal,
+                policy,
+                reply,
+            } => {
+                let os = sink.target_os();
+                let _ = reply.send(Signal::from_code_for(os, signal).map_or_else(
+                    || Err(Error::UnknownSignal(signal)),
+                    |signal| {
+                        sink.on_signal_policy(signal, policy);
+                        Ok(sink.signals_mut().set(signal, policy))
+                    },
+                ));
+            }
+            Self::SetExceptionStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(sink.exception_stops_mut(), stops)));
+            }
+            Self::SetExecStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(sink.exec_stops_mut(), stops)));
+            }
         }
     }
 }

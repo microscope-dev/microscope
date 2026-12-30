@@ -1097,6 +1097,56 @@ pub struct StateSnapshot {
     pub catchpoints: Arc<[Catchpoint]>,
 }
 
+impl ThreadSnapshot {
+    pub(crate) fn stopped<P: crate::target::traits::TargetRead>(
+        view: &crate::inspect::TargetView<'_, P>,
+        process: Option<&crate::inspect::ProcessView<'_>>,
+        id: ThreadId,
+        name: Option<Arc<str>>,
+        reason: Option<StopReason>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            activity: process.and_then(|p| crate::inspect::runtimes::thread_activity(view, p, id)),
+            labels: process.map_or_else(
+                || Arc::from([]),
+                |p| crate::inspect::runtimes::thread_labels(view, p, id),
+            ),
+            state: ThreadState::Stopped { reason },
+        }
+    }
+}
+
+impl StateSnapshot {
+    pub(crate) fn from_stop(
+        revision: u64,
+        inferior: InferiorState,
+        stop: Option<&crate::inspect::PublicStop>,
+        threads: Arc<[ThreadSnapshot]>,
+        breakpoints: Arc<[Breakpoint]>,
+        watchpoints: Arc<[Watchpoint]>,
+        catchpoints: Arc<[Catchpoint]>,
+    ) -> Self {
+        Self {
+            revision,
+            inferior,
+            stop_id: stop.map(|stop| stop.id),
+            selected: stop.map(|stop| stop.selected),
+            selected_frame: stop.map(crate::inspect::selected_frame),
+            threads,
+            presentation: stop.and_then(|stop| {
+                stop.selected_thread
+                    .and_then(|pid| stop.presentations.get(&pid))
+                    .cloned()
+            }),
+            breakpoints,
+            watchpoints,
+            catchpoints,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedProcess {
     pub process_id: ProcessId,
@@ -1274,6 +1324,7 @@ impl DebuggerEvent {
 }
 
 mod request;
+pub(crate) use request::SessionConfigSink;
 pub use request::{ConfigRequest, ControlRequest, InspectRequest, Reply, Request};
 
 #[cfg(test)]
