@@ -602,104 +602,64 @@ pub(super) fn select_matched_units<'data>(
 
 #[cfg(test)]
 mod tests {
-    use gimli::write::{
-        Address, AttributeValue, DebugInfoRef, Dwarf, EndianVec, LineProgram, Sections, Unit,
-    };
-    use gimli::{Encoding, EndianSlice, Format, LittleEndian, RunTimeEndian};
+    use gimli::{EndianSlice, RunTimeEndian};
 
+    use super::super::tests::DwarfBuilder;
     use super::*;
 
-    #[test]
-    fn targeted_bfs_does_not_pull_in_cold_transitive_units() {
-        // Construct a 3-CU ThinLTO-like DWARF graph:
-        // - CU0 has a sampled function `hot` at [0x1000, 0x1020) whose
-        //   DW_AT_abstract_origin points to `hot_origin` in CU1.
-        // - CU1 defines `hot_origin` AND an unrelated cold function `cold`
-        //   whose DW_AT_abstract_origin points to `cold_origin` in CU2.
-        // - CU2 defines `cold_origin`.
-        // Targeted BFS for PC 0x1008 must select {CU0, CU1} (primary={CU0})
-        // and MUST NOT pull in CU2.
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version: 4,
-            address_size: 8,
-        };
-        let mut dwarf = Dwarf::new();
-
-        // CU2: cold_origin
-        let cu2 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu2_unit = dwarf.units.get_mut(cu2);
-        let cu2_root = cu2_unit.root();
-        let cold_origin = cu2_unit.add(cu2_root, gimli::DW_TAG_subprogram);
-        cu2_unit.get_mut(cold_origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"cold_origin".to_vec()),
-        );
-
-        // CU1: hot_origin + unrelated cold -> CU2::cold_origin
-        let cu1 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu1_unit = dwarf.units.get_mut(cu1);
-        let cu1_root = cu1_unit.root();
-        let hot_origin = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(hot_origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"hot_origin".to_vec()),
-        );
-        let cold_fn = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(cold_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu2, cold_origin)),
-        );
-
-        // CU0: sampled hot [0x1000, 0x1020) -> CU1::hot_origin
-        let cu0 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu0_unit = dwarf.units.get_mut(cu0);
-        let cu0_root = cu0_unit.root();
-        cu0_unit.get_mut(cu0_root).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(cu0_root)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        let hot_fn = cu0_unit.add(cu0_root, gimli::DW_TAG_subprogram);
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(hot_fn)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu1, hot_origin)),
-        );
-
-        let mut sections = Sections::new(EndianVec::new(LittleEndian));
-        dwarf.write(&mut sections).expect("write DWARF");
-
-        let read_sections = gimli::DwarfSections::load(|id| {
-            Ok::<_, gimli::Error>(
-                sections
-                    .get(id)
-                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-            )
-        })
-        .expect("load sections");
-        let read_dwarf =
-            read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+    fn unit_headers<'a>(
+        dwarf: &'a gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+    ) -> Vec<gimli::UnitHeader<EndianSlice<'a, RunTimeEndian>>> {
         let mut headers = Vec::new();
-        let mut iter = read_dwarf.units();
+        let mut iter = dwarf.units();
         while let Some(header) = iter.next().expect("unit header") {
             headers.push(header);
         }
+        headers
+    }
+
+    #[test]
+    fn targeted_bfs_does_not_pull_in_cold_transitive_units() {
+        // 3-CU ThinLTO-like graph: CU0 (hot) -> CU1 (hot_origin + cold -> CU2::cold_origin).
+        // Targeted BFS for PC 0x1008 must select {CU0, CU1} and MUST NOT pull in CU2.
+        let mut builder = DwarfBuilder::new(4);
+        let cu2 = builder.add_unit(None, None);
+        let cold_origin = {
+            let mut u = builder.unit_mut(cu2);
+            let root = u.root();
+            u.subprogram(root, Some("cold_origin"), None)
+        };
+
+        let cu1 = builder.add_unit(None, None);
+        let hot_origin = {
+            let mut u = builder.unit_mut(cu1);
+            let root = u.root();
+            let hot_origin = u.subprogram(root, Some("hot_origin"), None);
+            let cold_fn = u.subprogram(root, None, None);
+            u.set_cross_cu_origin(cold_fn, cu2, cold_origin);
+            hot_origin
+        };
+
+        let cu0 = builder.add_unit(None, None);
+        {
+            let mut u = builder.unit_mut(cu0);
+            let root = u.root();
+            u.set_pc_range(root, 0x1000, 0x20);
+            let hot_fn = u.subprogram(root, None, Some((0x1000, 0x20)));
+            u.set_cross_cu_origin(hot_fn, cu1, hot_origin);
+        }
+
+        let read_sections = builder.read_sections();
+        let read_dwarf =
+            read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+        let headers = unit_headers(&read_dwarf);
         assert_eq!(headers.len(), 3);
 
         // CU0 is index 2 (added third: CU2=0, CU1=1, CU0=2).
         let wave0: BTreeSet<usize> = std::iter::once(2).collect();
-        let pcs = [ImageAddress::new(0x1008)];
         let (selected, primary, needs_sup) =
-            select_matched_units(&read_dwarf, &headers, wave0, &pcs).expect("select units");
+            select_matched_units(&read_dwarf, &headers, wave0, &[ImageAddress::new(0x1008)])
+                .expect("select units");
 
         let selected_indices: Vec<usize> = selected.into_iter().map(|(idx, _)| idx).collect();
         assert_eq!(
@@ -713,64 +673,27 @@ mod tests {
 
     #[test]
     fn plan_matched_units_detects_forward_cross_cu_ref_past_prefix() {
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version: 4,
-            address_size: 8,
+        let mut builder = DwarfBuilder::new(4);
+        let cu0 = builder.add_unit(None, None);
+        let cu1 = builder.add_unit(None, None);
+
+        let origin = {
+            let mut u = builder.unit_mut(cu1);
+            let root = u.root();
+            u.subprogram(root, Some("forward_origin"), None)
         };
-        let mut dwarf = Dwarf::new();
+        {
+            let mut u = builder.unit_mut(cu0);
+            let root = u.root();
+            u.set_pc_range(root, 0x1000, 0x20);
+            let hot_fn = u.subprogram(root, None, Some((0x1000, 0x20)));
+            u.set_cross_cu_origin(hot_fn, cu1, origin);
+        }
 
-        // CU0 (index 0) forward-references CU1 (index 1).
-        let cu0 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let cu1 = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-
-        let cu1_unit = dwarf.units.get_mut(cu1);
-        let cu1_root = cu1_unit.root();
-        let origin = cu1_unit.add(cu1_root, gimli::DW_TAG_subprogram);
-        cu1_unit.get_mut(origin).set(
-            gimli::DW_AT_name,
-            AttributeValue::String(b"forward_origin".to_vec()),
-        );
-
-        let cu0_unit = dwarf.units.get_mut(cu0);
-        let cu0_root = cu0_unit.root();
-        cu0_unit.get_mut(cu0_root).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(cu0_root)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        let hot_fn = cu0_unit.add(cu0_root, gimli::DW_TAG_subprogram);
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(0x1000)),
-        );
-        cu0_unit
-            .get_mut(hot_fn)
-            .set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x20));
-        cu0_unit.get_mut(hot_fn).set(
-            gimli::DW_AT_abstract_origin,
-            AttributeValue::DebugInfoRef(DebugInfoRef::Entry(cu1, origin)),
-        );
-
-        let mut sections = Sections::new(EndianVec::new(LittleEndian));
-        dwarf.write(&mut sections).expect("write DWARF");
-        let read_sections = gimli::DwarfSections::load(|id| {
-            Ok::<_, gimli::Error>(
-                sections
-                    .get(id)
-                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-            )
-        })
-        .expect("load sections");
+        let read_sections = builder.read_sections();
         let read_dwarf =
             read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
-        let mut headers = Vec::new();
-        let mut iter = read_dwarf.units();
-        while let Some(header) = iter.next().expect("unit header") {
-            headers.push(header);
-        }
+        let headers = unit_headers(&read_dwarf);
         assert_eq!(headers.len(), 2);
 
         let wave0: BTreeSet<usize> = std::iter::once(0).collect();

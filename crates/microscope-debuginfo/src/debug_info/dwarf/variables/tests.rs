@@ -1,13 +1,9 @@
 use std::collections::BTreeMap;
 
-use gimli::write::{
-    AttributeValue as WriteAttributeValue, Dwarf as WriteDwarf, EndianVec, LineProgram, Sections,
-    Unit,
-};
-
-use gimli::{Encoding, Format, LittleEndian};
+use gimli::write::AttributeValue as WriteAttributeValue;
 use gimli::{Location, Value};
 
+use crate::debug_info::dwarf::tests::{DwarfBuilder, UnitBuilder};
 use crate::debug_info::{EntryParameter, VariableRuntimeError};
 use crate::unwind::DwarfRegister;
 use microscope_core::{
@@ -48,12 +44,6 @@ use crate::model::{ArrayOrdering, ValueStorage};
 mod arrays;
 mod pieces;
 
-const DWARF5: Encoding = Encoding {
-    format: Format::Dwarf32,
-    version: 5,
-    address_size: 8,
-};
-
 #[test]
 fn array_indices_reject_wrong_rank_and_overflow() {
     let step = |dimensions: &[(i128, u64)], element_size| PathStep::ArrayIndex {
@@ -79,16 +69,12 @@ fn array_indices_reject_wrong_rank_and_overflow() {
 }
 
 fn resolve_test_variable_type(
-    written: &mut WriteDwarf,
+    builder: &mut DwarfBuilder,
 ) -> (TypeResolution, super::layered::Rows<TypeEntry>) {
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let dwarf = gimli::Dwarf::load(|id| {
-        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
-        Ok::<_, gimli::Error>(Reader::new(bytes, RunTimeEndian::Little))
-    })
-    .expect("read test DWARF");
-    let dwarf = crate::debug_info::dwarf::DwarfSet::from(dwarf);
+    let read_sections = builder.read_sections();
+    let dwarf = crate::debug_info::dwarf::DwarfSet::from(
+        read_sections.borrow(|s| Reader::new(s.as_slice(), RunTimeEndian::Little)),
+    );
     let mut headers = dwarf.units();
     let header = headers
         .next()
@@ -128,37 +114,26 @@ fn resolve_test_variable_type(
 }
 
 fn array_type_in(language: gimli::DwLang, lower_bound: Option<WriteAttributeValue>) -> TypeEntry {
-    let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-    let unit = written.units.get_mut(unit_id);
-    let root = unit.root();
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        WriteAttributeValue::Language(language),
-    );
-    let int = unit.add(root, gimli::DW_TAG_base_type);
-    unit.get_mut(int).set(
-        gimli::DW_AT_encoding,
-        WriteAttributeValue::Encoding(gimli::DW_ATE_signed),
-    );
-    unit.get_mut(int)
-        .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(4));
-    let array = unit.add(root, gimli::DW_TAG_array_type);
-    unit.get_mut(array)
-        .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(int));
-    let subrange = unit.add(array, gimli::DW_TAG_subrange_type);
-    unit.get_mut(subrange)
-        .set(gimli::DW_AT_upper_bound, WriteAttributeValue::Udata(3));
-    if let Some(lower_bound) = lower_bound {
-        unit.get_mut(subrange)
-            .set(gimli::DW_AT_lower_bound, lower_bound);
-    }
+    let mut builder = DwarfBuilder::single(5, language, None, |u| {
+        let root = u.root();
+        let int = u.base_type(root, None, gimli::DW_ATE_signed, 4);
+        let array = u.raw().add(root, gimli::DW_TAG_array_type);
+        u.raw()
+            .get_mut(array)
+            .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(int));
+        let subrange = u.raw().add(array, gimli::DW_TAG_subrange_type);
+        u.raw()
+            .get_mut(subrange)
+            .set(gimli::DW_AT_upper_bound, WriteAttributeValue::Udata(3));
+        if let Some(lower_bound) = lower_bound {
+            u.raw()
+                .get_mut(subrange)
+                .set(gimli::DW_AT_lower_bound, lower_bound);
+        }
+        u.variable(root, None, array, None, false, false);
+    });
 
-    let variable = unit.add(root, gimli::DW_TAG_variable);
-    unit.get_mut(variable)
-        .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(array));
-
-    let (TypeResolution::Resolved(id), entries) = resolve_test_variable_type(&mut written) else {
+    let (TypeResolution::Resolved(id), entries) = resolve_test_variable_type(&mut builder) else {
         panic!("the array type resolves");
     };
 
@@ -218,30 +193,47 @@ fn an_arrays_default_lower_bound_is_its_languages() {
 }
 
 #[test]
-fn declaration_canonicalization_cannot_launder_a_non_type_reference() {
-    let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-    let unit = written.units.get_mut(unit_id);
-    let root = unit.root();
-    let non_type = unit.add(root, gimli::DW_TAG_variable);
-    let definition = unit.add(root, gimli::DW_TAG_base_type);
-    unit.get_mut(definition).set(
-        gimli::DW_AT_specification,
-        WriteAttributeValue::UnitRef(non_type),
-    );
-    unit.get_mut(definition)
-        .set(gimli::DW_AT_encoding, WriteAttributeValue::Data1(5));
-    unit.get_mut(definition)
-        .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(4));
-    let variable = unit.add(root, gimli::DW_TAG_variable);
-    unit.get_mut(variable)
-        .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(non_type));
+fn malformed_type_dies_are_rejected_without_laundering() {
+    type BuildMalformed = fn(&mut UnitBuilder<'_>);
+    let cases: &[(&str, BuildMalformed, &str)] = &[
+        (
+            "non-type DW_AT_specification",
+            |u| {
+                let root = u.root();
+                let non_type = u.raw().add(root, gimli::DW_TAG_variable);
+                let def = u.base_type(root, None, gimli::DW_ATE_signed, 4);
+                u.raw().get_mut(def).set(
+                    gimli::DW_AT_specification,
+                    WriteAttributeValue::UnitRef(non_type),
+                );
+                u.variable(root, None, non_type, None, false, false);
+            },
+            "non-type tag",
+        ),
+        (
+            "missing base type encoding",
+            |u| {
+                let root = u.root();
+                let bad_base = u.raw().add(root, gimli::DW_TAG_base_type);
+                u.raw()
+                    .get_mut(bad_base)
+                    .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(4));
+                u.variable(root, None, bad_base, None, false, false);
+            },
+            "encoding",
+        ),
+    ];
 
-    assert!(matches!(
-        resolve_test_variable_type(&mut written).0,
-        TypeResolution::Malformed(description)
-            if description.contains("non-type tag")
-    ));
+    for &(case, build, expected) in cases {
+        let mut builder = DwarfBuilder::single(5, gimli::DW_LANG_C11, None, build);
+        assert!(
+            matches!(
+                resolve_test_variable_type(&mut builder).0,
+                TypeResolution::Malformed(ref description) if description.contains(expected)
+            ),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -1624,54 +1616,35 @@ fn bit_field_extraction_is_endian_aware_and_bounded() {
     assert!(extract_bit_field(&[0], 0, 0, ByteOrder::Little).is_err());
 }
 
-#[test]
-fn a_global_of_a_malformed_type_reports_a_malformed_type_graph() {
-    let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-    let unit = written.units.get_mut(unit_id);
-    let root = unit.root();
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        WriteAttributeValue::Language(gimli::DW_LANG_C11),
-    );
-    let empty = unit.add(root, gimli::DW_TAG_pointer_type);
-    unit.get_mut(empty)
-        .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(0));
-    let global = unit.add(root, gimli::DW_TAG_variable);
-    unit.get_mut(global).set(
-        gimli::DW_AT_name,
-        WriteAttributeValue::String(b"nothing".to_vec()),
-    );
-    unit.get_mut(global)
-        .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(empty));
-    unit.get_mut(global)
-        .set(gimli::DW_AT_external, WriteAttributeValue::Flag(true));
-    let mut location = gimli::write::Expression::new();
-    location.op_addr(gimli::write::Address::Constant(0x10));
-    unit.get_mut(global).set(
-        gimli::DW_AT_location,
-        WriteAttributeValue::Exprloc(location),
-    );
-    let debug_info = load_test_object(&mut written);
-    assert_eq!(debug_info.image.globals().count(), 1);
-
-    let mut runtime = Runtime::new([]);
-    runtime.memory = Some(Arc::from([0_u8; 0x20]));
-    let context = crate::debug_info::VariableContext {
+fn test_variable_context() -> crate::debug_info::VariableContext {
+    crate::debug_info::VariableContext {
         stop_id: microscope_core::StopId::new(1),
         context: microscope_core::ThreadId::new(1).into(),
         frame: microscope_core::StackFrameId::new(0),
         module: microscope_core::ModuleId::new(0),
         image: ModuleImageId::new(0),
         address: None,
-    };
+    }
+}
 
+#[test]
+fn a_global_of_a_malformed_type_reports_a_malformed_type_graph() {
+    let debug_info = DwarfBuilder::single(5, gimli::DW_LANG_C11, None, |u| {
+        let root = u.root();
+        let empty = u.pointer_type(root, None, None, 0);
+        u.variable(root, Some("nothing"), empty, Some(0x10), true, false);
+    })
+    .load_static();
+    assert_eq!(debug_info.image.globals().count(), 1);
+
+    let mut runtime = Runtime::new([]);
+    runtime.memory = Some(Arc::from([0_u8; 0x20]));
     let variable = debug_info
         .variables
         .inspect_global(
             GlobalVariableId::new(0),
             None,
-            context,
+            test_variable_context(),
             &mut runtime,
             &mut InspectionBudget::default(),
         )
@@ -1689,120 +1662,27 @@ fn a_global_of_a_malformed_type_reports_a_malformed_type_graph() {
     );
 }
 
-fn load_test_object(written: &mut WriteDwarf) -> crate::debug_info::DebugInfo {
-    use object::write::Object;
-
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let mut elf = Object::new(
-        object::BinaryFormat::Elf,
-        object::Architecture::X86_64,
-        object::Endianness::Little,
-    );
-    let data = elf.add_section(Vec::new(), b".data".to_vec(), object::SectionKind::Data);
-    elf.append_section_data(data, &[0; 0x20], 8);
-    let text = elf.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
-    elf.append_section_data(text, &[0xc3; 0x20], 16);
-    sections
-        .for_each(|id, section| -> std::result::Result<(), ()> {
-            if !section.slice().is_empty() {
-                let debug = elf.add_section(
-                    Vec::new(),
-                    id.name().as_bytes().to_vec(),
-                    object::SectionKind::Debug,
-                );
-                elf.append_section_data(debug, section.slice(), 1);
-            }
-
-            Ok(())
-        })
-        .expect("add the DWARF sections");
-    let bytes = elf.write().expect("write the test object");
-
-    crate::debug_info::load_program_static(
-        std::path::Path::new("test.o"),
-        &bytes,
-        &crate::debug_info::DebugFileSearch::default(),
-    )
-    .expect("load the test object")
-}
-
 #[test]
 fn a_nameless_artificial_variable_is_the_compilers_own() {
-    let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-    let unit = written.units.get_mut(unit_id);
-    let root = unit.root();
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        WriteAttributeValue::Language(gimli::DW_LANG_C11),
-    );
-    let int = unit.add(root, gimli::DW_TAG_base_type);
-    unit.get_mut(int).set(
-        gimli::DW_AT_name,
-        WriteAttributeValue::String(b"int".to_vec()),
-    );
-    unit.get_mut(int)
-        .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(4));
-    unit.get_mut(int).set(
-        gimli::DW_AT_encoding,
-        WriteAttributeValue::Encoding(gimli::DW_ATE_signed),
-    );
-    let function = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(function).set(
-        gimli::DW_AT_name,
-        WriteAttributeValue::String(b"work".to_vec()),
-    );
-    unit.get_mut(function).set(
-        gimli::DW_AT_low_pc,
-        WriteAttributeValue::Address(gimli::write::Address::Constant(0)),
-    );
-    unit.get_mut(function)
-        .set(gimli::DW_AT_high_pc, WriteAttributeValue::Udata(0x20));
-
-    for (name, artificial) in [(Some("named"), false), (None, true), (None, false)] {
-        let variable = unit.add(function, gimli::DW_TAG_variable);
-        let variable = unit.get_mut(variable);
-
-        if let Some(name) = name {
-            variable.set(
-                gimli::DW_AT_name,
-                WriteAttributeValue::String(name.as_bytes().to_vec()),
-            );
+    let debug_info = DwarfBuilder::single(5, gimli::DW_LANG_C11, None, |u| {
+        let root = u.root();
+        let int = u.base_type(root, Some("int"), gimli::DW_ATE_signed, 4);
+        let function = u.subprogram(root, Some("work"), Some((0, 0x20)));
+        for (name, artificial) in [(Some("named"), false), (None, true), (None, false)] {
+            u.variable(function, name, int, Some(0x10), false, artificial);
         }
-
-        if artificial {
-            variable.set(gimli::DW_AT_artificial, WriteAttributeValue::Flag(true));
-        }
-
-        variable.set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(int));
-        let mut location = gimli::write::Expression::new();
-        location.op_addr(gimli::write::Address::Constant(0x10));
-        variable.set(
-            gimli::DW_AT_location,
-            WriteAttributeValue::Exprloc(location),
-        );
-    }
-
-    let debug_info = load_test_object(&mut written);
+    })
+    .load_static();
 
     let mut runtime = Runtime::new([]);
     runtime.memory = Some(Arc::from([0_u8; 0x20]));
-    let address = ImageAddress::new(0x8);
     let variables = debug_info
         .variables
         .inspect(
-            address,
+            ImageAddress::new(0x8),
             None,
             &microscope_core::VariableQuery::All,
-            crate::debug_info::VariableContext {
-                stop_id: microscope_core::StopId::new(1),
-                context: microscope_core::ThreadId::new(1).into(),
-                frame: microscope_core::StackFrameId::new(0),
-                module: microscope_core::ModuleId::new(0),
-                image: ModuleImageId::new(0),
-                address: None,
-            },
+            test_variable_context(),
             &mut runtime,
             &mut InspectionBudget::default(),
         )
@@ -1827,49 +1707,13 @@ fn a_nameless_artificial_variable_is_the_compilers_own() {
 #[test]
 fn a_rust_typedef_is_a_synonym_of_its_target() {
     let relationship = |language| {
-        let mut written = WriteDwarf::new();
-        let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-        let unit = written.units.get_mut(unit_id);
-        let root = unit.root();
-        unit.get_mut(root).set(
-            gimli::DW_AT_language,
-            WriteAttributeValue::Language(language),
-        );
-        let word = unit.add(root, gimli::DW_TAG_base_type);
-        unit.get_mut(word).set(
-            gimli::DW_AT_name,
-            WriteAttributeValue::String(b"u64".to_vec()),
-        );
-        unit.get_mut(word)
-            .set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(8));
-        unit.get_mut(word).set(
-            gimli::DW_AT_encoding,
-            WriteAttributeValue::Encoding(gimli::DW_ATE_unsigned),
-        );
-        let usize = unit.add(root, gimli::DW_TAG_typedef);
-        unit.get_mut(usize).set(
-            gimli::DW_AT_name,
-            WriteAttributeValue::String(b"usize".to_vec()),
-        );
-        unit.get_mut(usize)
-            .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(word));
-        let global = unit.add(root, gimli::DW_TAG_variable);
-        unit.get_mut(global).set(
-            gimli::DW_AT_name,
-            WriteAttributeValue::String(b"length".to_vec()),
-        );
-        unit.get_mut(global)
-            .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(usize));
-        unit.get_mut(global)
-            .set(gimli::DW_AT_external, WriteAttributeValue::Flag(true));
-        let mut location = gimli::write::Expression::new();
-        location.op_addr(gimli::write::Address::Constant(0x10));
-        unit.get_mut(global).set(
-            gimli::DW_AT_location,
-            WriteAttributeValue::Exprloc(location),
-        );
-
-        let debug_info = load_test_object(&mut written);
+        let debug_info = DwarfBuilder::single(5, language, None, |u| {
+            let root = u.root();
+            let word = u.base_type(root, Some("u64"), gimli::DW_ATE_unsigned, 8);
+            let usize = u.typedef(root, "usize", word);
+            u.variable(root, Some("length"), usize, Some(0x10), true, false);
+        })
+        .load_static();
         let image = &debug_info.image;
         let usize = image.types_named("usize");
         let [usize] = usize.as_slice() else {
@@ -1901,63 +1745,23 @@ fn a_rust_typedef_is_a_synonym_of_its_target() {
 /// The names of a Go function's variables, from an abstract routine with
 /// `declared` and its one copy, which has `kept` of them.
 fn go_variables(declared: &[(&str, bool)], kept: &[usize]) -> Vec<String> {
-    let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
-    let unit = written.units.get_mut(unit_id);
-    let root = unit.root();
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        WriteAttributeValue::Language(gimli::DW_LANG_Go),
-    );
-    let text = |text: &str| WriteAttributeValue::String(text.as_bytes().to_vec());
+    let debug_info = DwarfBuilder::single(5, gimli::DW_LANG_Go, None, |u| {
+        let root = u.root();
+        let int = u.base_type(root, Some("int"), gimli::DW_ATE_signed, 8);
+        let routine = u.subprogram(root, Some("main.work"), None);
+        let variables: Vec<_> = declared
+            .iter()
+            .map(|&(name, result)| u.formal_param(routine, Some(name), Some(int), result))
+            .collect();
 
-    let int = unit.add(root, gimli::DW_TAG_base_type);
-    let entry = unit.get_mut(int);
-    entry.set(gimli::DW_AT_name, text("int"));
-    entry.set(gimli::DW_AT_byte_size, WriteAttributeValue::Udata(8));
-    entry.set(
-        gimli::DW_AT_encoding,
-        WriteAttributeValue::Encoding(gimli::DW_ATE_signed),
-    );
-
-    let routine = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(routine)
-        .set(gimli::DW_AT_name, text("main.work"));
-    let variables = declared
-        .iter()
-        .map(|(name, result)| {
-            let id = unit.add(routine, gimli::DW_TAG_formal_parameter);
-            let entry = unit.get_mut(id);
-            entry.set(gimli::DW_AT_name, text(name));
-            entry.set(
-                gimli::DW_AT_variable_parameter,
-                WriteAttributeValue::Flag(*result),
-            );
-            entry.set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(int));
-            id
-        })
-        .collect::<Vec<_>>();
-
-    let copy = unit.add(root, gimli::DW_TAG_subprogram);
-    let entry = unit.get_mut(copy);
-    entry.set(
-        gimli::DW_AT_abstract_origin,
-        WriteAttributeValue::UnitRef(routine),
-    );
-    entry.set(
-        gimli::DW_AT_low_pc,
-        WriteAttributeValue::Address(gimli::write::Address::Constant(0)),
-    );
-    entry.set(gimli::DW_AT_high_pc, WriteAttributeValue::Udata(0x20));
-    for index in kept {
-        let id = unit.add(copy, gimli::DW_TAG_formal_parameter);
-        unit.get_mut(id).set(
-            gimli::DW_AT_abstract_origin,
-            WriteAttributeValue::UnitRef(variables[*index]),
-        );
-    }
-
-    let debug_info = load_test_object(&mut written);
+        let copy = u.subprogram(root, None, Some((0, 0x20)));
+        u.set_abstract_origin(copy, routine);
+        for &index in kept {
+            let id = u.formal_param(copy, None, None, false);
+            u.set_abstract_origin(id, variables[index]);
+        }
+    })
+    .load_static();
     let function = debug_info
         .variables
         .function_at(ImageAddress::new(0x8))
@@ -1984,4 +1788,33 @@ fn a_go_result_described_twice_is_one_result() {
         go_variables(&declared, &[0, 1, 1, 2]),
         ["n", "total", "err"]
     );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn arbitrary_dwarf_expression_bytes_terminate_within_budget(
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..96),
+    ) {
+        let mut pool = Pool::new([(0x10, gimli::ValueType::U64)]);
+        let expr = pool.add(&bytes);
+        let mut runtime = Runtime {
+            memory: Some(Arc::from([0_u8; 64])),
+            ..Runtime::new([(0, 0x1000), (6, 0x2000), (7, 0x3000)])
+        };
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits {
+            memory_reads: 32,
+            ..microscope_core::InspectionLimits::default()
+        });
+        let _ = evaluate(
+            pool.get(expr),
+            RunTimeEndian::Little,
+            None,
+            &mut FrameBase::Unsupported,
+            &mut runtime,
+            &mut budget,
+        );
+        proptest::prop_assert!(runtime.memory_reads <= 32);
+    }
 }

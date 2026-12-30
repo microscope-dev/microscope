@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use foldhash::HashMap;
 
-use gimli::write::{
-    Address, Dwarf as WriteDwarf, EndianVec, LineProgram, LineString, Sections, Unit,
-};
+use gimli::write::{Address, EndianVec, LineProgram, LineString};
 
 use gimli::{Encoding, Format, LineEncoding, LittleEndian, Register};
 
@@ -12,93 +10,8 @@ use super::*;
 use microscope_core::{LineSequenceId, SourceFileId, StatementFlags, StatementRow};
 use std::fs;
 
-fn elf_with_dwarf(
-    address: u64,
-    size: usize,
-    sections: &Sections<EndianVec<LittleEndian>>,
-) -> Vec<u8> {
-    let mut debug = Vec::new();
-    sections
-        .for_each(|id, data| {
-            if !data.slice().is_empty() {
-                debug.push((id.name(), data.slice().to_vec(), 0));
-            }
-            Ok::<_, gimli::Error>(())
-        })
-        .expect("the sections");
-
-    elf_with_sections(address, size, &debug)
-}
-
-fn elf_with_sections(address: u64, size: usize, debug: &[(&str, Vec<u8>, u64)]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut writer = object::write::elf::Writer::new(object::Endianness::Little, true, &mut bytes);
-    let text = writer.add_section_name(b".text");
-    let names: Vec<_> = debug
-        .iter()
-        .map(|(name, ..)| writer.add_section_name(name.as_bytes()))
-        .collect();
-    writer.reserve_file_header();
-    writer.reserve_null_section_index();
-    writer.reserve_section_index();
-    for _ in debug {
-        writer.reserve_section_index();
-    }
-    let code = writer.reserve(size, 16);
-    let offsets: Vec<_> = debug
-        .iter()
-        .map(|(_, data, _)| writer.reserve(data.len(), 1))
-        .collect();
-    writer.reserve_shstrtab_section_index();
-    writer.reserve_shstrtab();
-    writer.reserve_section_headers();
-
-    writer
-        .write_file_header(&object::write::elf::FileHeader {
-            os_abi: 0,
-            abi_version: 0,
-            e_type: object::elf::ET_DYN,
-            e_machine: object::elf::EM_X86_64,
-            e_entry: 0,
-            e_flags: 0,
-        })
-        .expect("a header");
-    writer.write_align(16);
-    writer.write(&vec![0xc3; size]);
-    for (_, data, _) in debug {
-        writer.write(data);
-    }
-    writer.write_shstrtab();
-    writer.write_null_section_header();
-    writer.write_section_header(&object::write::elf::SectionHeader {
-        name: Some(text),
-        sh_type: object::elf::SHT_PROGBITS,
-        sh_flags: u64::from(object::elf::SHF_ALLOC | object::elf::SHF_EXECINSTR),
-        sh_addr: address,
-        sh_offset: code as u64,
-        sh_size: size as u64,
-        sh_link: 0,
-        sh_info: 0,
-        sh_addralign: 16,
-        sh_entsize: 0,
-    });
-    for ((name, (_, data, sh_flags)), offset) in names.into_iter().zip(debug).zip(offsets) {
-        writer.write_section_header(&object::write::elf::SectionHeader {
-            name: Some(name),
-            sh_type: object::elf::SHT_PROGBITS,
-            sh_flags: *sh_flags,
-            sh_addr: 0,
-            sh_offset: offset as u64,
-            sh_size: data.len() as u64,
-            sh_link: 0,
-            sh_info: 0,
-            sh_addralign: 1,
-            sh_entsize: 0,
-        });
-    }
-    writer.write_shstrtab_section_header();
-    bytes
-}
+mod builder;
+pub(super) use builder::{DwarfBuilder, UnitBuilder, elf_with_sections};
 
 #[test]
 fn a_compressed_section_is_read_only_within_its_claim_and_our_limits() {
@@ -273,39 +186,12 @@ fn a_runtime_function_sized_past_the_address_space_still_loads() {
 
 #[test]
 fn a_function_with_code_and_no_name_leaves_the_rest_loaded() {
-    use gimli::write::AttributeValue;
-
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 4,
-        address_size: 8,
-    };
-    let mut written = WriteDwarf::new();
-    let id = written.units.add(Unit::new(encoding, LineProgram::none()));
-    let unit = written.units.get_mut(id);
-    let root = unit.root();
-    unit.get_mut(root)
-        .set(gimli::DW_AT_name, AttributeValue::String(b"a.c".to_vec()));
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        AttributeValue::Language(gimli::DW_LANG_C99),
-    );
-    for (name, start) in [(None, 0x1000), (Some("named"), 0x1010)] {
-        let die = unit.add(root, gimli::DW_TAG_subprogram);
-        let entry = unit.get_mut(die);
-        if let Some(name) = name {
-            entry.set(gimli::DW_AT_name, AttributeValue::String(name.into()));
-        }
-        entry.set(
-            gimli::DW_AT_low_pc,
-            AttributeValue::Address(Address::Constant(start)),
-        );
-        entry.set(gimli::DW_AT_high_pc, AttributeValue::Udata(0x10));
-    }
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-
-    let elf = elf_with_dwarf(0x1000, 0x20, &sections);
+    let elf = DwarfBuilder::single(4, gimli::DW_LANG_C99, Some("a.c"), |u| {
+        let root = u.root();
+        u.subprogram(root, None, Some((0x1000, 0x10)));
+        u.subprogram(root, Some("named"), Some((0x1010, 0x10)));
+    })
+    .into_elf(0x1000, 0x20);
     let info = load_transient_bytes(
         Path::new("nameless"),
         &elf,
@@ -335,80 +221,22 @@ fn a_function_with_code_and_no_name_leaves_the_rest_loaded() {
 
 #[test]
 fn a_slice_of_a_type_reached_through_a_pointer_to_it_names_its_element() {
-    use gimli::write::{AttributeValue, Expression};
-
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 4,
-        address_size: 8,
-    };
-    let mut written = WriteDwarf::new();
-    let id = written.units.add(Unit::new(encoding, LineProgram::none()));
-    let unit = written.units.get_mut(id);
-    let root = unit.root();
-    unit.get_mut(root)
-        .set(gimli::DW_AT_name, AttributeValue::String(b"a.rs".to_vec()));
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        AttributeValue::Language(gimli::DW_LANG_Rust),
-    );
-
-    let pointer = unit.add(root, gimli::DW_TAG_pointer_type);
-    let remote = unit.add(root, gimli::DW_TAG_structure_type);
-    let slice = unit.add(root, gimli::DW_TAG_structure_type);
-    let usize = unit.add(root, gimli::DW_TAG_base_type);
-
-    let entry = unit.get_mut(pointer);
-    entry.set(
-        gimli::DW_AT_name,
-        AttributeValue::String(b"*const Remote".to_vec()),
-    );
-    entry.set(gimli::DW_AT_type, AttributeValue::UnitRef(remote));
-    entry.set(gimli::DW_AT_byte_size, AttributeValue::Udata(8));
-
-    let entry = unit.get_mut(usize);
-    entry.set(gimli::DW_AT_name, AttributeValue::String(b"usize".to_vec()));
-    entry.set(
-        gimli::DW_AT_encoding,
-        AttributeValue::Encoding(gimli::DW_ATE_unsigned),
-    );
-    entry.set(gimli::DW_AT_byte_size, AttributeValue::Udata(8));
-
-    for (record, name, members) in [
-        (remote, "Remote", &[("remotes", slice)][..]),
-        (
+    let elf = DwarfBuilder::single(4, gimli::DW_LANG_Rust, Some("a.rs"), |u| {
+        let root = u.root();
+        let remote = u.raw().add(root, gimli::DW_TAG_structure_type);
+        let slice = u.raw().add(root, gimli::DW_TAG_structure_type);
+        let pointer = u.pointer_type(root, Some("*const Remote"), Some(remote), 8);
+        let usize = u.base_type(root, Some("usize"), gimli::DW_ATE_unsigned, 8);
+        u.populate_struct(remote, "Remote", 16, &[("remotes", slice, 0)]);
+        u.populate_struct(
             slice,
             "&[Remote]",
-            &[("data_ptr", pointer), ("length", usize)][..],
-        ),
-    ] {
-        let entry = unit.get_mut(record);
-        entry.set(gimli::DW_AT_name, AttributeValue::String(name.into()));
-        entry.set(gimli::DW_AT_byte_size, AttributeValue::Udata(16));
-        for (offset, (member, ty)) in (0..).step_by(8).zip(members) {
-            let die = unit.add(record, gimli::DW_TAG_member);
-            let entry = unit.get_mut(die);
-            entry.set(gimli::DW_AT_name, AttributeValue::String((*member).into()));
-            entry.set(gimli::DW_AT_type, AttributeValue::UnitRef(*ty));
-            entry.set(
-                gimli::DW_AT_data_member_location,
-                AttributeValue::Udata(offset),
-            );
-        }
-    }
-
-    let global = unit.add(root, gimli::DW_TAG_variable);
-    let mut location = Expression::new();
-    location.op_addr(Address::Constant(0x1000));
-    let entry = unit.get_mut(global);
-    entry.set(gimli::DW_AT_name, AttributeValue::String(b"FIRST".to_vec()));
-    entry.set(gimli::DW_AT_type, AttributeValue::UnitRef(pointer));
-    entry.set(gimli::DW_AT_location, AttributeValue::Exprloc(location));
-
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-
-    let elf = elf_with_dwarf(0x1000, 0x20, &sections);
+            16,
+            &[("data_ptr", pointer, 0), ("length", usize, 8)],
+        );
+        u.variable(root, Some("FIRST"), pointer, Some(0x1000), false, false);
+    })
+    .into_elf(0x1000, 0x20);
     let info = load_transient_bytes(
         Path::new("remotes"),
         &elf,
@@ -523,16 +351,12 @@ fn line_loader_retains_unattributed_control_boundaries_and_equal_address_order()
     program.generate_row();
     program.end_sequence(4);
 
-    let mut written = WriteDwarf::new();
-    written.units.add(Unit::new(encoding, program));
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let dwarf = gimli::Dwarf::load(|id| {
-        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
-        Ok::<_, gimli::Error>(EndianSlice::new(bytes, RunTimeEndian::Little))
-    })
-    .expect("read test DWARF");
-    let dwarf = DwarfSet::from(dwarf);
+    let mut builder = DwarfBuilder::new(4);
+    builder.add_unit_with_lines(program);
+    let read_sections = builder.read_sections();
+    let dwarf = DwarfSet::from(
+        read_sections.borrow(|s| EndianSlice::new(s.as_slice(), RunTimeEndian::Little)),
+    );
     let mut headers = dwarf.units();
     let header = headers.next().unwrap().expect("one test unit");
     let unit = dwarf.unit(header).expect("read test unit");
@@ -645,16 +469,12 @@ fn load_model_lines(version: u16, sequences: &[ModelSequence]) -> LineTables {
         program.end_sequence(offset + sequence.tail);
     }
 
-    let mut written = WriteDwarf::new();
-    written.units.add(Unit::new(encoding, program));
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let dwarf = gimli::Dwarf::load(|id| {
-        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
-        Ok::<_, gimli::Error>(EndianSlice::new(bytes, RunTimeEndian::Little))
-    })
-    .expect("read test DWARF");
-    let dwarf = DwarfSet::from(dwarf);
+    let mut builder = DwarfBuilder::new(version);
+    builder.add_unit_with_lines(program);
+    let read_sections = builder.read_sections();
+    let dwarf = DwarfSet::from(
+        read_sections.borrow(|s| EndianSlice::new(s.as_slice(), RunTimeEndian::Little)),
+    );
     let header = dwarf.units().next().unwrap().expect("one test unit");
     let unit = dwarf.unit(header).expect("read test unit");
 
@@ -1758,135 +1578,29 @@ fn async_bodies_link_by_name_to_the_one_coroutine_they_run() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "constructs synthetic DWARF tree exercising DW_AT_sibling, nested lambdas, declarations, and cold inlines"
-)]
 fn sibling_skip_preserves_nested_lambdas_and_skips_cold_subtrees() {
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 4,
-        address_size: 8,
-    };
-    let mut dwarf = WriteDwarf::new();
-    let unit_id = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-    let unit = dwarf.units.get_mut(unit_id);
-    let root = unit.root();
-    unit.get_mut(root).set(
-        gimli::DW_AT_language,
-        gimli::write::AttributeValue::Language(gimli::DW_LANG_C_plus_plus),
-    );
+    let read_sections = DwarfBuilder::single(4, gimli::DW_LANG_C_plus_plus, None, |u| {
+        let root = u.root();
+        let enum_id = u.raw().add(root, gimli::DW_TAG_enumeration_type);
+        let enumerator = u.raw().add(enum_id, gimli::DW_TAG_enumerator);
+        u.set_name(enumerator, "E0");
 
-    // 1. Cold enumeration with children and DW_AT_sibling.
-    let enum_id = unit.add(root, gimli::DW_TAG_enumeration_type);
-    let enumerator = unit.add(enum_id, gimli::DW_TAG_enumerator);
-    unit.get_mut(enumerator).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"E0".to_vec()),
-    );
+        let cold_fn = u.subprogram(root, Some("cold_fn"), Some((0x1000, 0x20)));
+        u.subprogram(cold_fn, Some("nested_lambda"), Some((0x2000, 0x20)));
+        u.subprogram(root, Some("decl_only"), None);
 
-    // 2. Cold outer subprogram with DW_AT_sibling AND a hot nested lambda child
-    //    at a disjoint address range (must NOT be skipped!).
-    let cold_fn = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(cold_fn).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"cold_fn".to_vec()),
-    );
-    unit.get_mut(cold_fn).set(
-        gimli::DW_AT_low_pc,
-        gimli::write::AttributeValue::Address(Address::Constant(0x1000)),
-    );
-    unit.get_mut(cold_fn).set(
-        gimli::DW_AT_high_pc,
-        gimli::write::AttributeValue::Udata(0x20),
-    );
-    let nested_lambda = unit.add(cold_fn, gimli::DW_TAG_subprogram);
-    unit.get_mut(nested_lambda).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"nested_lambda".to_vec()),
-    );
-    unit.get_mut(nested_lambda).set(
-        gimli::DW_AT_low_pc,
-        gimli::write::AttributeValue::Address(Address::Constant(0x2000)),
-    );
-    unit.get_mut(nested_lambda).set(
-        gimli::DW_AT_high_pc,
-        gimli::write::AttributeValue::Udata(0x20),
-    );
+        let hot_fn = u.subprogram(root, Some("hot_fn"), Some((0x3000, 0x40)));
+        let cold_inline = u.inlined(hot_fn, "cold_inline", 0x3000, 0x10);
+        u.formal_param(cold_inline, Some("x"), None, false);
+        u.inlined(hot_fn, "hot_inline", 0x3020, 0x10);
 
-    // 3. Declaration-only subprogram (no low_pc/ranges) to exercise pre-decode skip.
-    let decl_fn = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(decl_fn).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"decl_only".to_vec()),
-    );
-
-    // 4. Hot subprogram containing a cold inlined_subroutine (with DW_AT_sibling)
-    //    followed by a hot inlined_subroutine.
-    let hot_fn = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(hot_fn).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"hot_fn".to_vec()),
-    );
-    unit.get_mut(hot_fn).set(
-        gimli::DW_AT_low_pc,
-        gimli::write::AttributeValue::Address(Address::Constant(0x3000)),
-    );
-    unit.get_mut(hot_fn).set(
-        gimli::DW_AT_high_pc,
-        gimli::write::AttributeValue::Udata(0x40),
-    );
-
-    let cold_inline = unit.add(hot_fn, gimli::DW_TAG_inlined_subroutine);
-    unit.get_mut(cold_inline).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"cold_inline".to_vec()),
-    );
-    unit.get_mut(cold_inline).set(
-        gimli::DW_AT_low_pc,
-        gimli::write::AttributeValue::Address(Address::Constant(0x3000)),
-    );
-    unit.get_mut(cold_inline).set(
-        gimli::DW_AT_high_pc,
-        gimli::write::AttributeValue::Udata(0x10),
-    );
-    let param = unit.add(cold_inline, gimli::DW_TAG_formal_parameter);
-    unit.get_mut(param).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"x".to_vec()),
-    );
-
-    let hot_inline = unit.add(hot_fn, gimli::DW_TAG_inlined_subroutine);
-    unit.get_mut(hot_inline).set(
-        gimli::DW_AT_name,
-        gimli::write::AttributeValue::String(b"hot_inline".to_vec()),
-    );
-    unit.get_mut(hot_inline).set(
-        gimli::DW_AT_low_pc,
-        gimli::write::AttributeValue::Address(Address::Constant(0x3020)),
-    );
-    unit.get_mut(hot_inline).set(
-        gimli::DW_AT_high_pc,
-        gimli::write::AttributeValue::Udata(0x10),
-    );
-
-    // Wire DW_AT_sibling links.
-    unit.get_mut(enum_id).set_sibling(true);
-    unit.get_mut(cold_fn).set_sibling(true);
-    unit.get_mut(cold_inline).set_sibling(true);
-
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    dwarf.write(&mut sections).expect("write dwarf");
-
-    let read_sections = gimli::DwarfSections::load(|id| {
-        Ok::<_, DwarfError>(
-            sections
-                .get(id)
-                .map_or(Cow::Borrowed(&[][..]), |s| Cow::Borrowed(s.slice())),
-        )
+        u.set_sibling(enum_id);
+        u.set_sibling(cold_fn);
+        u.set_sibling(cold_inline);
     })
-    .expect("load sections");
-    let read_dwarf = read_sections.borrow(|s| EndianSlice::new(s, RunTimeEndian::Little));
+    .read_sections();
+    let read_dwarf =
+        read_sections.borrow(|s| EndianSlice::new(s.as_slice(), RunTimeEndian::Little));
     let mut headers = read_dwarf.units();
     let header = headers.next().expect("next").expect("header");
     let parsed_unit = read_dwarf.unit(header).expect("unit");
@@ -1913,4 +1627,44 @@ fn sibling_skip_preserves_nested_lambdas_and_skips_cold_subtrees() {
     // Verify hot_inline's parent is hot_fn (depth tracking stayed exact across DW_AT_sibling jumps).
     let hot_fn_key = found.functions[1].key;
     assert_eq!(found.functions[2].parent, Some(hot_fn_key));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn malformed_or_truncated_dwarf_elf_loads_without_panicking(
+        edits in proptest::collection::vec((0usize..4096, proptest::prelude::any::<u8>()), 1..12),
+        truncate_to in proptest::option::of(0usize..2048),
+    ) {
+        let mut elf = DwarfBuilder::single(5, gimli::DW_LANG_Rust, Some("prop.rs"), |u| {
+            let root = u.root();
+            let int = u.base_type(root, Some("i32"), gimli::DW_ATE_signed, 4);
+            let f = u.subprogram(root, Some("work"), Some((0x1000, 0x20)));
+            u.variable(f, Some("x"), int, Some(0x2000), false, false);
+            u.variable(root, Some("G"), int, Some(0x2004), true, false);
+        })
+        .into_elf(0x1000, 0x20);
+        for (idx, byte) in edits {
+            if !elf.is_empty() {
+                let pos = idx % elf.len();
+                elf[pos] = byte;
+            }
+        }
+        if let Some(len) = truncate_to {
+            elf.truncate(len.min(elf.len()));
+        }
+        let limits = LoadLimits {
+            most_decompressed: 256 << 10,
+            ..LoadLimits::default()
+        };
+        let _ = load_debug_info(
+            Path::new("mutated.elf"),
+            &elf,
+            microscope_core::ModuleImageId::new(0),
+            &super::super::DebugFileSearch::default(),
+            limits,
+            None,
+        );
+    }
 }

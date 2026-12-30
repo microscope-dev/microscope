@@ -100,42 +100,23 @@ fn lazy_symbolization_matches_full_image_across_fixtures() {
 
 #[test]
 fn cu_header_filter_handles_raw_sec_offset_ranges_in_dwarf4_and_dwarf5() {
-    use gimli::write::{
-        Address, AttributeValue, Dwarf, EndianVec, LineProgram, Range, RangeList, Sections, Unit,
-    };
-    use gimli::{Encoding, Format, LittleEndian};
+    use super::super::tests::DwarfBuilder;
+    use gimli::write::AttributeValue;
 
     for version in [4u16, 5u16] {
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version,
-            address_size: 8,
-        };
-        let mut dwarf = Dwarf::new();
-        let cu = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-        let unit = dwarf.units.get_mut(cu);
-        let ranges = unit.ranges.add(RangeList(vec![Range::StartLength {
-            begin: Address::Constant(0x4000),
-            length: 0x100,
-        }]));
-        let root = unit.root();
-        unit.get_mut(root)
-            .set(gimli::DW_AT_ranges, AttributeValue::RangeListRef(ranges));
-
-        let mut sections = Sections::new(EndianVec::new(LittleEndian));
-        dwarf.write(&mut sections).expect("write DWARF");
-        let read_sections = gimli::DwarfSections::load(|id| {
-            Ok::<_, gimli::Error>(
-                sections
-                    .get(id)
-                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-            )
-        })
-        .expect("load sections");
+        let mut builder = DwarfBuilder::new(version);
+        let cu = builder.add_unit(None, None);
+        let mut u = builder.unit_mut(cu);
+        let root = u.root();
+        u.set_ranges(root, &[(0x4000, 0x100)]);
+        let read_sections = builder.read_sections();
         let read_dwarf =
             read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
-        let mut units = read_dwarf.units();
-        let header = units.next().expect("header").expect("one unit");
+        let header = read_dwarf
+            .units()
+            .next()
+            .expect("header")
+            .expect("one unit");
 
         assert!(
             cu_header_matches_pcs(&read_dwarf, &header, &[ImageAddress::new(0x4050)])
@@ -151,36 +132,22 @@ fn cu_header_filter_handles_raw_sec_offset_ranges_in_dwarf4_and_dwarf5() {
 
     // A code-less CU (has DW_AT_stmt_list and child DIEs, but no DW_AT_ranges
     // or DW_AT_low_pc/DW_AT_high_pc — common in ThinLTO/Rust) must NOT match wave 0.
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 5,
-        address_size: 8,
-    };
-    let mut dwarf = Dwarf::new();
-    let cu = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
-    let unit = dwarf.units.get_mut(cu);
-    let root = unit.root();
-    unit.get_mut(root)
+    let mut builder = DwarfBuilder::new(5);
+    let cu = builder.add_unit(None, None);
+    let mut u = builder.unit_mut(cu);
+    let root = u.root();
+    u.raw()
+        .get_mut(root)
         .set(gimli::DW_AT_stmt_list, AttributeValue::LineProgramRef);
-    let child = unit.add(root, gimli::DW_TAG_subprogram);
-    unit.get_mut(child).set(
-        gimli::DW_AT_name,
-        AttributeValue::String(b"abstract_only".to_vec()),
-    );
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    dwarf.write(&mut sections).expect("write DWARF");
-    let read_sections = gimli::DwarfSections::load(|id| {
-        Ok::<_, gimli::Error>(
-            sections
-                .get(id)
-                .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
-        )
-    })
-    .expect("load sections");
+    u.subprogram(root, Some("abstract_only"), None);
+    let read_sections = builder.read_sections();
     let read_dwarf =
         read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
-    let mut units = read_dwarf.units();
-    let header = units.next().expect("header").expect("one unit");
+    let header = read_dwarf
+        .units()
+        .next()
+        .expect("header")
+        .expect("one unit");
     assert!(
         !cu_header_matches_pcs(&read_dwarf, &header, &[ImageAddress::new(0x4050)])
             .expect("codeless cu"),
