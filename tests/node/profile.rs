@@ -516,7 +516,9 @@ fn perf_map_names_v8s_code_that_samples_unwind_through() {
             every: Duration::from_millis(100),
             publish: &mut |profile| {
                 let enough = profile.stacks().iter().filter(|stack| named(stack)).count();
-                if enough >= ENOUGH || started.elapsed() > READY_DEADLINE {
+                let main_reported = std::fs::read_to_string(&output)
+                    .is_ok_and(|text| spinners(&text).iter().any(|(name, _)| name == "main"));
+                if (enough >= ENOUGH && main_reported) || started.elapsed() > READY_DEADLINE {
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             },
@@ -525,9 +527,11 @@ fn perf_map_names_v8s_code_that_samples_unwind_through() {
         },
     );
     let text = std::fs::read_to_string(&output).unwrap_or_default();
+    let mut main_pid = None;
     let mut map = String::new();
     for (name, pid) in spinners(&text) {
         if name == "main" {
+            main_pid = Some(pid);
             let path = format!("/tmp/perf-{pid}.map");
             map = std::fs::read_to_string(&path).unwrap_or_default();
             let _ = std::fs::remove_file(&path);
@@ -543,7 +547,10 @@ fn perf_map_names_v8s_code_that_samples_unwind_through() {
         .collect();
     assert!(ordinary.is_empty(), "{ordinary:?}");
     let stacks = profile.stacks();
-    assert!(!map.is_empty(), "node wrote no perf map");
+    assert!(
+        !map.is_empty(),
+        "node wrote no perf map (main_pid={main_pid:?}, output={text:?})"
+    );
     let lost = known_by_address(&map, &stacks);
     assert!(
         lost.len() * 20 <= stacks.len(),
