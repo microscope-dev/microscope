@@ -1,15 +1,16 @@
-import { isRecord, sendJson } from "../api";
+import { sendJson } from "../api";
 import type { Owner } from "../home/api";
 import type { Org } from "../orgs/api";
 import {
   bool,
-  type Check,
   type Checked,
+  dict,
   get,
   list,
   nullable,
   num,
   oneOf,
+  optional,
   record,
   send,
   str,
@@ -49,14 +50,9 @@ export const CAPABILITY_USE: Record<Capability, string> = {
 export const ENVIRONMENT = "environment";
 
 const state = oneOf(...STATES);
-const tags: Check<Record<string, string>> = (value): value is Record<string, string> =>
-  isRecord(value) && Object.values(value).every((each) => typeof each === "string");
+const tags = dict(str);
 const keyRef = nullable(record({ id: num, name: str }));
 const capabilities = nullable(list(str));
-const optional =
-  <T>(check: Check<T>): Check<T | undefined> =>
-  (value): value is T | undefined =>
-    value === undefined || check(value);
 
 const overview = record({
   org_id: num,
@@ -76,8 +72,7 @@ const overview = record({
     }),
   ),
   environments: list(str),
-  tags: (value: unknown): value is Record<string, string[]> =>
-    isRecord(value) && Object.values(value).every((each) => list(str)(each)),
+  tags: dict(list(str)),
 });
 export type Overview = Checked<typeof overview>;
 

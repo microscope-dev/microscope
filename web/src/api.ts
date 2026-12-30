@@ -59,8 +59,13 @@ export function reportUnauthorized(): void {
 
 const QUIET_401 = new Set(["/api/users/me", "/api/logout"]);
 
-/** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
-export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
+/** Fetches from the server the page came from, checking 401 and non-2xx answers. */
+export async function fetchApi(
+  path: string,
+  init?: RequestInit,
+  label?: string,
+): Promise<Response> {
+  const tag = label ?? `${init?.method ?? "GET"} ${path}`;
   let response: Response;
   try {
     response = await fetch(path, {
@@ -72,15 +77,21 @@ export async function getJson(path: string, init?: RequestInit): Promise<unknown
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
     }
-    throw new ApiError(NO_ANSWER, `${init?.method ?? "GET"} ${path}: no answer`);
+    throw new ApiError(NO_ANSWER, `${tag}: no answer`);
   }
   // These answer 401 whenever nobody is signed in, and their callers handle that.
   if (response.status === 401 && !QUIET_401.has(path)) {
     reportUnauthorized();
   }
   if (!response.ok) {
-    throw await failure(response, `${init?.method ?? "GET"} ${path}`);
+    throw await failure(response, tag);
   }
+  return response;
+}
+
+/** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
+export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
+  const response = await fetchApi(path, init);
   const text = await response.text();
   return text === "" ? null : (JSON.parse(text) as unknown);
 }
