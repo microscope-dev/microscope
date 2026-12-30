@@ -3,6 +3,10 @@
 //!
 //! Compiled, unit-tested, Miri-tested, and fuzzed on both Linux and macOS.
 
+use microscope_primitives::encoding::{read_i32_le, read_i64_le, read_u32_le};
+use zerocopy::byteorder::little_endian::{I32, U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+
 use crate::arch::aarch64::Registers;
 
 pub const MACH_MSG_HEADER_SIZE: usize = 24;
@@ -57,6 +61,99 @@ pub const REPLY_2507_SIZE: usize = 44 + ARM_THREAD_STATE64_BYTES;
 pub const PRELOAD_HANDOFF_SIZE: usize =
     MACH_MSG_HEADER_SIZE + MACH_MSG_BODY_SIZE + MACH_MSG_PORT_DESC_SIZE + 8;
 
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct MachMsgHeaderWire {
+    bits: U32,
+    size: U32,
+    remote_port: U32,
+    local_port: U32,
+    voucher_port: U32,
+    id: I32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct RawArmThreadState64 {
+    x: [U64; 29],
+    fp: U64,
+    lr: U64,
+    sp: U64,
+    pc: U64,
+    cpsr: U32,
+    pad: U32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct MachExceptionPrefixWire {
+    header: MachMsgHeaderWire,
+    descriptor_count: U32,
+    thread_port: U32,
+    _thread_desc_rest: [u8; 8],
+    task_port: U32,
+    _task_desc_rest: [u8; 8],
+    ndr: [u8; 8],
+    exception: I32,
+    code_count: U32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct Reply2505Wire {
+    header: MachMsgHeaderWire,
+    ndr: [u8; 8],
+    ret_code: I32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct Reply2507Wire {
+    header: MachMsgHeaderWire,
+    ndr: [u8; 8],
+    ret_code: I32,
+    flavor: I32,
+    state_count: U32,
+    state: RawArmThreadState64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct PreloadHandoffWire {
+    header: MachMsgHeaderWire,
+    descriptor_count: U32,
+    task_port: U32,
+    _port_desc_rest: [u8; 8],
+    child_pid: U32,
+    parent_pid: U32,
+}
+
+const _: () = assert!(size_of::<MachMsgHeaderWire>() == MACH_MSG_HEADER_SIZE);
+const _: () = assert!(size_of::<RawArmThreadState64>() == ARM_THREAD_STATE64_BYTES);
+const _: () = assert!(size_of::<MachExceptionPrefixWire>() == 68);
+const _: () = assert!(size_of::<Reply2505Wire>() == REPLY_2505_SIZE);
+const _: () = assert!(size_of::<Reply2507Wire>() == REPLY_2507_SIZE);
+const _: () = assert!(size_of::<PreloadHandoffWire>() == PRELOAD_HANDOFF_SIZE);
+
+impl MachMsgHeaderWire {
+    fn reply(size: usize, reply_port: u32, msg_id: i32) -> Self {
+        Self {
+            bits: U32::new(MACH_MSG_TYPE_MOVE_SEND_ONCE),
+            size: U32::new(u32::try_from(size).unwrap_or(0)),
+            remote_port: U32::new(reply_port),
+            local_port: U32::new(0),
+            voucher_port: U32::new(0),
+            id: I32::new(msg_id),
+        }
+    }
+}
+
+fn to_fixed_bytes<const N: usize, T: IntoBytes + Immutable>(value: &T) -> [u8; N] {
+    let mut out = [0_u8; N];
+    out.copy_from_slice(value.as_bytes());
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireError {
     Truncated,
@@ -81,37 +178,40 @@ pub struct ArmThreadState64 {
 
 impl ArmThreadState64 {
     pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
-        if bytes.len() < ARM_THREAD_STATE64_BYTES {
-            return Err(WireError::Truncated);
-        }
-        let mut x = [0_u64; 29];
-        for (i, slot) in x.iter_mut().enumerate() {
-            *slot = read_u64_le(bytes, i * 8)?;
-        }
+        let (raw, _) =
+            RawArmThreadState64::read_from_prefix(bytes).map_err(|_| WireError::Truncated)?;
         Ok(Self {
-            x,
-            fp: read_u64_le(bytes, 29 * 8)?,
-            lr: read_u64_le(bytes, 30 * 8)?,
-            sp: read_u64_le(bytes, 31 * 8)?,
-            pc: read_u64_le(bytes, 32 * 8)?,
-            cpsr: read_u32_le(bytes, 33 * 8)?,
-            pad: read_u32_le(bytes, 33 * 8 + 4)?,
+            x: raw.x.map(U64::get),
+            fp: raw.fp.get(),
+            lr: raw.lr.get(),
+            sp: raw.sp.get(),
+            pc: raw.pc.get(),
+            cpsr: raw.cpsr.get(),
+            pad: raw.pad.get(),
         })
+    }
+
+    const fn as_raw(&self) -> RawArmThreadState64 {
+        let mut x = [U64::ZERO; 29];
+        let mut i = 0;
+        while i < 29 {
+            x[i] = U64::new(self.x[i]);
+            i += 1;
+        }
+        RawArmThreadState64 {
+            x,
+            fp: U64::new(self.fp),
+            lr: U64::new(self.lr),
+            sp: U64::new(self.sp),
+            pc: U64::new(self.pc),
+            cpsr: U32::new(self.cpsr),
+            pad: U32::new(self.pad),
+        }
     }
 
     #[must_use]
     pub fn encode(&self) -> [u8; ARM_THREAD_STATE64_BYTES] {
-        let mut out = [0_u8; ARM_THREAD_STATE64_BYTES];
-        for (i, &val) in self.x.iter().enumerate() {
-            write_u64_le(&mut out, i * 8, val);
-        }
-        write_u64_le(&mut out, 29 * 8, self.fp);
-        write_u64_le(&mut out, 30 * 8, self.lr);
-        write_u64_le(&mut out, 31 * 8, self.sp);
-        write_u64_le(&mut out, 32 * 8, self.pc);
-        write_u32_le(&mut out, 33 * 8, self.cpsr);
-        write_u32_le(&mut out, 33 * 8 + 4, self.pad);
-        out
+        to_fixed_bytes(&self.as_raw())
     }
 
     #[must_use]
@@ -176,11 +276,9 @@ pub enum DecodedMessage {
 
 /// Decodes either a MIG exception message (2405 / 2407) or a preload handoff message.
 pub fn decode_message(bytes: &[u8]) -> Result<DecodedMessage, WireError> {
-    if bytes.len() < MACH_MSG_HEADER_SIZE {
-        return Err(WireError::Truncated);
-    }
-    let id = read_i32_le(bytes, 20)?;
-    match id {
+    let (header, _) =
+        MachMsgHeaderWire::read_from_prefix(bytes).map_err(|_| WireError::Truncated)?;
+    match header.id.get() {
         MSG_ID_EXCEPTION_RAISE | MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY => {
             decode_exception(bytes).map(DecodedMessage::Exception)
         }
@@ -194,28 +292,20 @@ pub fn decode_message(bytes: &[u8]) -> Result<DecodedMessage, WireError> {
 /// Decodes a Mach MIG 2405 (`mach_exception_raise`) or 2407
 /// (`mach_exception_raise_state_identity`) request buffer.
 pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
-    if bytes.len() < 68 {
-        return Err(WireError::Truncated);
-    }
-    let bits = read_u32_le(bytes, 0)?;
-    if (bits & MACH_MSGH_BITS_COMPLEX) == 0 {
+    let (prefix, _) =
+        MachExceptionPrefixWire::read_from_prefix(bytes).map_err(|_| WireError::Truncated)?;
+    if (prefix.header.bits.get() & MACH_MSGH_BITS_COMPLEX) == 0 {
         return Err(WireError::InvalidComplexHeader);
     }
-    let reply_port = read_u32_le(bytes, 8)?;
-    let msg_id = read_i32_le(bytes, 20)?;
+    let msg_id = prefix.header.id.get();
     if msg_id != MSG_ID_EXCEPTION_RAISE && msg_id != MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY {
         return Err(WireError::UnknownMessageId(msg_id));
     }
-
-    let descriptor_count = read_u32_le(bytes, 24)?;
-    if descriptor_count < 2 {
+    if prefix.descriptor_count.get() < 2 {
         return Err(WireError::InvalidComplexHeader);
     }
-    let thread_port = read_u32_le(bytes, 28)?;
-    let task_port = read_u32_le(bytes, 40)?;
-    // Skip 8-byte NDR_record at 52..60.
-    let exception = read_i32_le(bytes, 60)?;
-    let code_i64_count = read_u32_le(bytes, 64)?;
+
+    let code_i64_count = prefix.code_count.get();
     // `mach_exc.defs`: `type mach_exception_data_t = array[*:2] of int64_t;`
     // `codeCnt` counts 64-bit subcodes (0..=2), each 8 bytes starting at offset 68.
     if code_i64_count > 2 {
@@ -224,7 +314,7 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
     let code_count =
         usize::try_from(code_i64_count).map_err(|_| WireError::InvalidCodeCount(code_i64_count))?;
     let code_bytes = code_count.checked_mul(8).ok_or(WireError::Truncated)?;
-    let after_codes = 68_usize
+    let after_codes = size_of::<MachExceptionPrefixWire>()
         .checked_add(code_bytes)
         .ok_or(WireError::Truncated)?;
     if bytes.len() < after_codes {
@@ -233,18 +323,18 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
 
     let mut code = [0_i64; 2];
     if code_count >= 1 {
-        code[0] = read_i64_le(bytes, 68)?;
+        code[0] = read_i64_le(bytes, 68).ok_or(WireError::Truncated)?;
     }
     if code_count >= 2 {
-        code[1] = read_i64_le(bytes, 76)?;
+        code[1] = read_i64_le(bytes, 76).ok_or(WireError::Truncated)?;
     }
 
     let inline_state = if msg_id == MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY {
-        let flavor = read_i32_le(bytes, after_codes)?;
+        let flavor = read_i32_le(bytes, after_codes).ok_or(WireError::Truncated)?;
         if flavor != ARM_THREAD_STATE64_FLAVOR {
             return Err(WireError::UnsupportedStateFlavor(flavor));
         }
-        let state_count = read_u32_le(bytes, after_codes + 4)?;
+        let state_count = read_u32_le(bytes, after_codes + 4).ok_or(WireError::Truncated)?;
         if state_count != ARM_THREAD_STATE64_COUNT {
             return Err(WireError::InvalidStateCount(state_count));
         }
@@ -258,10 +348,10 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
 
     Ok(DecodedException {
         msg_id,
-        reply_port,
-        thread_port,
-        task_port,
-        exception,
+        reply_port: prefix.header.remote_port.get(),
+        thread_port: prefix.thread_port.get(),
+        task_port: prefix.task_port.get(),
+        exception: prefix.exception.get(),
         code,
         code_count,
         inline_state,
@@ -271,16 +361,12 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
 /// Encodes a MIG 2505 reply for `mach_exception_raise`.
 #[must_use]
 pub fn encode_reply_2505(reply_port: u32, ret_code: i32) -> [u8; REPLY_2505_SIZE] {
-    let mut out = [0_u8; REPLY_2505_SIZE];
-    write_u32_le(&mut out, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
-    write_u32_le(&mut out, 4, u32::try_from(REPLY_2505_SIZE).unwrap_or(36));
-    write_u32_le(&mut out, 8, reply_port);
-    write_u32_le(&mut out, 12, 0);
-    write_u32_le(&mut out, 16, 0);
-    write_i32_le(&mut out, 20, MSG_ID_EXCEPTION_RAISE_REPLY);
-    out[24..32].copy_from_slice(&NDR_RECORD);
-    write_i32_le(&mut out, 32, ret_code);
-    out
+    let wire = Reply2505Wire {
+        header: MachMsgHeaderWire::reply(REPLY_2505_SIZE, reply_port, MSG_ID_EXCEPTION_RAISE_REPLY),
+        ndr: NDR_RECORD,
+        ret_code: I32::new(ret_code),
+    };
+    to_fixed_bytes(&wire)
 }
 
 /// Encodes a MIG 2507 reply for `mach_exception_raise_state_identity` with updated
@@ -291,49 +377,42 @@ pub fn encode_reply_2507(
     ret_code: i32,
     state: &ArmThreadState64,
 ) -> [u8; REPLY_2507_SIZE] {
-    let mut out = [0_u8; REPLY_2507_SIZE];
-    write_u32_le(&mut out, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
-    write_u32_le(&mut out, 4, u32::try_from(REPLY_2507_SIZE).unwrap_or(316));
-    write_u32_le(&mut out, 8, reply_port);
-    write_u32_le(&mut out, 12, 0);
-    write_u32_le(&mut out, 16, 0);
-    write_i32_le(&mut out, 20, MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY_REPLY);
-    out[24..32].copy_from_slice(&NDR_RECORD);
-    write_i32_le(&mut out, 32, ret_code);
-    write_i32_le(&mut out, 36, ARM_THREAD_STATE64_FLAVOR);
-    write_u32_le(&mut out, 40, ARM_THREAD_STATE64_COUNT);
-    out[44..44 + ARM_THREAD_STATE64_BYTES].copy_from_slice(&state.encode());
-    out
+    let wire = Reply2507Wire {
+        header: MachMsgHeaderWire::reply(
+            REPLY_2507_SIZE,
+            reply_port,
+            MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY_REPLY,
+        ),
+        ndr: NDR_RECORD,
+        ret_code: I32::new(ret_code),
+        flavor: I32::new(ARM_THREAD_STATE64_FLAVOR),
+        state_count: U32::new(ARM_THREAD_STATE64_COUNT),
+        state: state.as_raw(),
+    };
+    to_fixed_bytes(&wire)
 }
 
 /// Decodes a `libmicroscope_preload.dylib` task-port handoff message.
 pub fn decode_preload_handoff(bytes: &[u8]) -> Result<PreloadHandoff, WireError> {
-    if bytes.len() < PRELOAD_HANDOFF_SIZE {
-        return Err(WireError::Truncated);
-    }
-    let bits = read_u32_le(bytes, 0)?;
-    if (bits & MACH_MSGH_BITS_COMPLEX) == 0 {
+    let (wire, _) =
+        PreloadHandoffWire::read_from_prefix(bytes).map_err(|_| WireError::Truncated)?;
+    if (wire.header.bits.get() & MACH_MSGH_BITS_COMPLEX) == 0 {
         return Err(WireError::InvalidComplexHeader);
     }
-    let reply_port = read_u32_le(bytes, 8)?;
-    let msg_id = read_i32_le(bytes, 20)?;
+    let msg_id = wire.header.id.get();
     let is_fork = match msg_id {
         MSG_ID_PRELOAD_HANDOFF => false,
         MSG_ID_PRELOAD_FORK_HANDOFF => true,
         _ => return Err(WireError::UnknownMessageId(msg_id)),
     };
-    let descriptor_count = read_u32_le(bytes, 24)?;
-    if descriptor_count < 1 {
+    if wire.descriptor_count.get() < 1 {
         return Err(WireError::InvalidComplexHeader);
     }
-    let task_port = read_u32_le(bytes, 28)?;
-    let child_pid = read_u32_le(bytes, 40)?;
-    let parent_pid = read_u32_le(bytes, 44)?;
     Ok(PreloadHandoff {
-        reply_port,
-        task_port,
-        pid: child_pid,
-        ppid: parent_pid,
+        reply_port: wire.header.remote_port.get(),
+        task_port: wire.task_port.get(),
+        pid: wire.child_pid.get(),
+        ppid: wire.parent_pid.get(),
         is_fork,
     })
 }
@@ -352,18 +431,11 @@ pub fn encode_preload_go_ahead_stop(reply_port: u32) -> [u8; MACH_MSG_HEADER_SIZ
 }
 
 fn encode_preload_reply(reply_port: u32, msg_id: i32) -> [u8; MACH_MSG_HEADER_SIZE] {
-    let mut out = [0_u8; MACH_MSG_HEADER_SIZE];
-    write_u32_le(&mut out, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
-    write_u32_le(
-        &mut out,
-        4,
-        u32::try_from(MACH_MSG_HEADER_SIZE).unwrap_or(24),
-    );
-    write_u32_le(&mut out, 8, reply_port);
-    write_u32_le(&mut out, 12, 0);
-    write_u32_le(&mut out, 16, 0);
-    write_i32_le(&mut out, 20, msg_id);
-    out
+    to_fixed_bytes(&MachMsgHeaderWire::reply(
+        MACH_MSG_HEADER_SIZE,
+        reply_port,
+        msg_id,
+    ))
 }
 
 /// Fuzz entrypoint for `fuzz/fuzz_targets/mach_exception.rs`.
@@ -377,45 +449,25 @@ pub fn fuzz_mach_exception(data: &[u8]) {
     }
 }
 
-fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, WireError> {
-    let slice = bytes.get(offset..offset + 4).ok_or(WireError::Truncated)?;
-    let arr: [u8; 4] = slice.try_into().map_err(|_| WireError::Truncated)?;
-    Ok(u32::from_le_bytes(arr))
-}
-
-fn read_i32_le(bytes: &[u8], offset: usize) -> Result<i32, WireError> {
-    read_u32_le(bytes, offset).map(u32::cast_signed)
-}
-
-fn read_u64_le(bytes: &[u8], offset: usize) -> Result<u64, WireError> {
-    let slice = bytes.get(offset..offset + 8).ok_or(WireError::Truncated)?;
-    let arr: [u8; 8] = slice.try_into().map_err(|_| WireError::Truncated)?;
-    Ok(u64::from_le_bytes(arr))
-}
-
-fn read_i64_le(bytes: &[u8], offset: usize) -> Result<i64, WireError> {
-    read_u64_le(bytes, offset).map(u64::cast_signed)
-}
-
-fn write_u32_le(buf: &mut [u8], offset: usize, value: u32) {
-    if let Some(dst) = buf.get_mut(offset..offset + 4) {
-        dst.copy_from_slice(&value.to_le_bytes());
-    }
-}
-
-fn write_i32_le(buf: &mut [u8], offset: usize, value: i32) {
-    write_u32_le(buf, offset, value.cast_unsigned());
-}
-
-fn write_u64_le(buf: &mut [u8], offset: usize, value: u64) {
-    if let Some(dst) = buf.get_mut(offset..offset + 8) {
-        dst.copy_from_slice(&value.to_le_bytes());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_u32_le(buf: &mut [u8], offset: usize, value: u32) {
+        if let Some(dst) = buf.get_mut(offset..offset + 4) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    fn write_i32_le(buf: &mut [u8], offset: usize, value: i32) {
+        write_u32_le(buf, offset, value.cast_unsigned());
+    }
+
+    fn write_u64_le(buf: &mut [u8], offset: usize, value: u64) {
+        if let Some(dst) = buf.get_mut(offset..offset + 8) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+    }
 
     fn build_request_2405(
         reply_port: u32,
