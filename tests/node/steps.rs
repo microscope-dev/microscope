@@ -6,18 +6,9 @@ use microscope::{
 
 use crate::oracle::{self, BatchCase, Command, Pause, Skipping};
 use crate::session::NodeSession;
-use crate::support::{ScratchDir, node};
+use crate::support::{ScratchDir, line_number, node};
 
 const FIXTURE: &str = "steps.js";
-
-fn line_of(marker: &str) -> u64 {
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.contains(&format!("// {marker}")))
-        .unwrap_or_else(|| panic!("no line marked {marker}"));
-    index as u64 + 1
-}
 
 struct Case {
     marker: &'static str,
@@ -200,7 +191,11 @@ async fn run_all(entry: &str, script: &Path, lines: &[u64]) -> Vec<Vec<Pause>> {
 async fn steps_end_where_v8_ends_them(entry: &str) {
     let scratch = ScratchDir::new("node-steps");
     let script = batched_script(&scratch);
-    let lines: Vec<u64> = CASES.iter().map(|case| line_of(case.marker)).collect();
+    let fixture = node::fixture(FIXTURE);
+    let lines: Vec<u64> = CASES
+        .iter()
+        .map(|case| line_number(&fixture, &format!("// {}", case.marker)).get())
+        .collect();
     let batch_cases: Vec<BatchCase<'_>> = CASES
         .iter()
         .zip(&lines)

@@ -7,7 +7,7 @@ use microscope::{BreakpointOptions, BreakpointSpec, ExitStatus, LineNumber, Step
 
 use crate::maps::where_stopped;
 use crate::session::{LINES, NodeSession, Pending};
-use crate::support::{ScratchDir, node};
+use crate::support::{ScratchDir, line_u32, node};
 
 const FIXTURE: &str = "loads.mjs";
 
@@ -25,15 +25,6 @@ const WAYS: [&str; 11] = [
     "script",
     "context",
 ];
-
-fn line_of(marker: &str) -> u32 {
-    let text = std::fs::read_to_string(node::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("// {marker}")))
-        .unwrap_or_else(|| panic!("no line marked {marker}"));
-    u32::try_from(index + 1).expect("a small line")
-}
 
 fn at(path: PathBuf, line: u32) -> (BreakpointSpec, BreakpointOptions) {
     let line = LineNumber::new(u64::from(line)).expect("a line");
@@ -166,7 +157,12 @@ async fn steps_come_back_from_a_load_of_mapped_scripts() {
     const OVER: Option<StepKind> = Some(StepKind::OverSource);
     const OUT: Option<StepKind> = Some(StepKind::Out);
     let main = node::fixture(FIXTURE);
-    let line = |marker: &str| (main.display().to_string(), line_of(marker));
+    let line = |marker: &str| {
+        (
+            main.display().to_string(),
+            line_u32(&main, &format!("// {marker}")),
+        )
+    };
     let mut lies = Vec::new();
     for entry in LINES {
         let scratch = ScratchDir::new("node-loads");
@@ -174,7 +170,7 @@ async fn steps_come_back_from_a_load_of_mapped_scripts() {
         let nested = |index, line| (source(index).display().to_string(), line);
         let (mut session, reason, _events) = loads(entry, scratch.path(), &["nested"; 3])
             .run_to_stop(vec![
-                at(main.clone(), line_of("REQUIRE")),
+                at(main.clone(), line_u32(&main, "// REQUIRE")),
                 at(source(0), 1),
                 // The innermost script has the name, so V8 pauses in the loader for it once more.
                 in_function("innermost"),

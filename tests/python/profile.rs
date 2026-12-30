@@ -4,11 +4,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use microscope::profiler::{
-    Granularity, Look, Profile, Query, RecordError, RecordOptions, Source, StackEnding, Walk,
-    record,
+    Look, Profile, Query, RecordError, RecordOptions, Source, StackEnding, Walk, record,
 };
 
-use crate::support::profile::Snapshotting;
+use crate::support::profile::{Snapshotting, paths};
 use crate::support::python;
 
 const PROFILED: [&str; 5] = ["3.12", "3.14", "3.14t", "3.15", "standalone-3.14"];
@@ -31,30 +30,6 @@ fn lines() -> BTreeMap<String, u32> {
 
 fn python_paths(profile: &Profile) -> BTreeMap<Vec<String>, u64> {
     paths(profile, Source::Waits, Look::Code)
-}
-
-fn paths(profile: &Profile, source: Source, look: Look) -> BTreeMap<Vec<String>, u64> {
-    let keys = profile.keys(Granularity::Line);
-    let tree = keys.aggregate(&Query {
-        source,
-        look,
-        ..Query::default()
-    });
-
-    (0..tree.len())
-        .filter(|node| tree.own[*node] > 0)
-        .map(|node| {
-            let mut path = Vec::new();
-            let mut at = u32::try_from(node).expect("a node");
-            while let Some(&key) = tree.key.get(at as usize) {
-                path.push(keys.name(key));
-                at = tree.parent[at as usize];
-            }
-
-            path.reverse();
-            (path, tree.own[node])
-        })
-        .collect()
 }
 
 const DATACLASS_METHODS: [&str; 2] = ["Point.__init__", "Line.__init__"];

@@ -7,7 +7,7 @@ use microscope::{
 };
 
 use crate::session::{LINES, NodeSession};
-use crate::support::{ScratchDir, node};
+use crate::support::{ScratchDir, line_number, line_u32, node};
 
 const SOURCE: &str = "maps/app.ts";
 
@@ -67,20 +67,11 @@ fn esbuild() -> PathBuf {
         .into()
 }
 
-fn line_of(marker: &str) -> u32 {
-    let text = std::fs::read_to_string(node::fixture(SOURCE)).expect("read the source");
-    let index = text
-        .lines()
-        .position(|line| line.contains(&format!("// {marker}")))
-        .expect("a marked line");
-    u32::try_from(index + 1).expect("a small line")
-}
-
 fn at(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
     (
         BreakpointSpec::Source {
             path: node::fixture(SOURCE),
-            line: LineNumber::new(u64::from(line_of(marker))).expect("a line"),
+            line: line_number(&node::fixture(SOURCE), &format!("// {marker}")),
         },
         BreakpointOptions {
             pending: true,
@@ -163,10 +154,11 @@ async fn typescript_stops_at_its_own_lines_through_every_compiler() {
                     Some(kind) => session.scenario.step_to_stop(kind).await,
                 };
             }
+            let source_path = node::fixture(SOURCE);
             let expected = vec![
                 (
                     source.clone(),
-                    line_of("TOP"),
+                    line_u32(&source_path, "// TOP"),
                     SourceLanguage::TypeScript,
                     match compiler {
                         Compiler::Tsx => "Unavailable(Unbound)",
@@ -177,13 +169,13 @@ async fn typescript_stops_at_its_own_lines_through_every_compiler() {
                 ),
                 (
                     source.clone(),
-                    line_of("NORM"),
+                    line_u32(&source_path, "// NORM"),
                     SourceLanguage::TypeScript,
                     "{ x: 3, y: 4 }".to_owned(),
                 ),
                 (
                     source.clone(),
-                    line_of("RETURN"),
+                    line_u32(&source_path, "// RETURN"),
                     SourceLanguage::TypeScript,
                     "25".to_owned(),
                 ),
@@ -227,7 +219,7 @@ async fn an_exception_stops_at_the_typescript_that_throws_it() {
         let stopped = where_stopped(&session, "reason").await;
         let expected = (
             source.clone(),
-            line_of("THROW"),
+            line_u32(&node::fixture(SOURCE), "// THROW"),
             SourceLanguage::TypeScript,
             "'mapped'".to_owned(),
         );

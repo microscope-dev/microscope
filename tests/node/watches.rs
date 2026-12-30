@@ -1,36 +1,24 @@
 use microscope::{
-    BreakpointOptions, BreakpointSpec, DebuggerEvent, Error, Expression, InferiorState, LineNumber,
-    StopReason, WatchAccess, WatchScope, Watchpoint, WatchpointInvalidation, WatchpointSpec,
+    BreakpointOptions, BreakpointSpec, DebuggerEvent, Error, Expression, InferiorState, StopReason,
+    WatchAccess, WatchScope, Watchpoint, WatchpointInvalidation, WatchpointSpec,
 };
 use tokio::sync::broadcast;
 
 use crate::session::{MATRIX, NodeSession, major};
-use crate::support::node;
+use crate::support::{line_number, line_u32, node};
 
 const FIXTURE: &str = "watches.js";
-
-fn line_of(marker: &str) -> LineNumber {
-    line_in(FIXTURE, marker)
-}
-
-fn line_in(fixture: &str, marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(node::fixture(fixture)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("// {marker}")))
-        .unwrap_or_else(|| panic!("no line marked {marker}"));
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
-}
 
 fn breakpoint(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
     breakpoint_in(FIXTURE, marker)
 }
 
 fn breakpoint_in(fixture: &str, marker: &str) -> (BreakpointSpec, BreakpointOptions) {
+    let path = node::fixture(fixture);
     (
         BreakpointSpec::Source {
-            path: node::fixture(fixture),
-            line: line_in(fixture, marker),
+            line: line_number(&path, &format!("// {marker}")),
+            path,
         },
         BreakpointOptions {
             pending: true,
@@ -82,7 +70,7 @@ async fn run_to(
     let context = session.context();
     let mut hits = Vec::new();
     let mut ended = Vec::new();
-    let line = u32::try_from(line_of(marker).get()).expect("a small line");
+    let line = line_u32(&node::fixture(FIXTURE), &format!("// {marker}"));
     loop {
         let reason = session.scenario.resume_to_stop().await;
         while let Ok(event) = events.try_recv() {
@@ -114,7 +102,7 @@ async fn run_to(
 }
 
 async fn remove_breakpoint_at(session: &mut NodeSession, marker: &str) {
-    let line = line_of(marker);
+    let line = line_number(&node::fixture(FIXTURE), &format!("// {marker}"));
     let snapshot = session.scenario.snapshot().await;
     let id = snapshot
         .breakpoints
@@ -157,7 +145,7 @@ pub async fn variables_are_watched_for_their_frames_life(entry: &str) {
     let context = session.context();
     assert!(
         matches!(reason, StopReason::Breakpoint { .. })
-            && stopped_line(session).await == u32::try_from(line_of("COUNTER").get()).ok(),
+            && stopped_line(session).await == Some(line_u32(&node::fixture(FIXTURE), "// COUNTER")),
         "{context}: {reason:?}\n{}",
         session.output()
     );

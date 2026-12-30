@@ -5,18 +5,13 @@ use microscope::{
 
 use crate::extension::extension_directory;
 use crate::session::PythonSession;
-use crate::support::python;
+use crate::support::{line_number, python};
 
 const FIXTURE: &str = "stepping.py";
 const NATIVE: &str = "stepping_native.py";
 
 fn line(fixture: &str, marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(python::fixture(fixture)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("# {marker}")))
-        .unwrap_or_else(|| panic!("no line is marked {marker}"));
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
+    line_number(&python::fixture(fixture), &format!("# {marker}"))
 }
 
 fn at(fixture: &str, marker: &str) -> (BreakpointSpec, BreakpointOptions) {
@@ -532,12 +527,7 @@ async fn check_extension_steps(session: &mut PythonSession) {
 }
 
 fn extension_line(text: &str) -> u64 {
-    let source = std::fs::read_to_string(python::fixture("extension.c")).expect("read the source");
-    let index = source
-        .lines()
-        .position(|line| line.contains(text))
-        .unwrap_or_else(|| panic!("no line of extension.c holds {text}"));
-    index as u64 + 1
+    line_number(&python::fixture("extension.c"), text).get()
 }
 
 async fn native_line(session: &mut PythonSession) -> (Option<String>, Option<u64>) {

@@ -4,7 +4,7 @@ use microscope::{
 };
 
 use crate::session::PythonSession;
-use crate::support::python;
+use crate::support::{line_u32, python};
 
 const FIXTURE: &str = "watches.py";
 
@@ -13,12 +13,7 @@ fn expression(text: &str) -> Expression {
 }
 
 fn line(marker: &str) -> u32 {
-    let text = std::fs::read_to_string(python::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("# {marker}")))
-        .unwrap_or_else(|| panic!("no line is marked {marker}"));
-    u32::try_from(index + 1).expect("a small line")
+    line_u32(&python::fixture(FIXTURE), &format!("# {marker}"))
 }
 
 async fn selected(session: &mut PythonSession) -> StackFrame {

@@ -1,28 +1,19 @@
 use microscope::{
     BreakpointOptions, BreakpointSpec, Error, Evaluation, EvaluationMode, Expression,
-    ExpressionErrorKind, InferiorState, InspectionLimits, LineNumber, StopContext, StopReason,
-    VariableState,
+    ExpressionErrorKind, InferiorState, InspectionLimits, StopContext, StopReason, VariableState,
 };
 
 use crate::session::PythonSession;
-use crate::support::python;
+use crate::support::{line_number, python};
 
 const FIXTURE: &str = "assignments.py";
 
-fn line_of(marker: &str) -> LineNumber {
-    let text = std::fs::read_to_string(python::fixture(FIXTURE)).expect("read the fixture");
-    let index = text
-        .lines()
-        .position(|line| line.ends_with(&format!("# {marker}")))
-        .unwrap_or_else(|| panic!("no line is marked {marker}"));
-    LineNumber::new(index as u64 + 1).expect("a one-based line")
-}
-
 fn breakpoint(marker: &str) -> (BreakpointSpec, BreakpointOptions) {
+    let path = python::fixture(FIXTURE);
     (
         BreakpointSpec::Source {
-            path: python::fixture(FIXTURE),
-            line: line_of(marker),
+            line: line_number(&path, &format!("# {marker}")),
+            path,
         },
         BreakpointOptions {
             pending: true,
