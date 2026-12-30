@@ -5,6 +5,7 @@
 //! `backend/linux -> profiler` reverse dependency.
 
 pub mod access;
+pub mod image_map;
 pub mod interpreted_walk;
 pub mod intervals;
 pub mod maps;
@@ -14,6 +15,7 @@ pub mod symbols;
 pub mod syscall_stacks;
 
 pub use access::{ProcessAccess, ProcessAccessTable};
+pub use image_map::{MappedEntry, SampleUnwinder, VdsoCache, cached_stored_code};
 
 pub use intervals::{IntervalMapped, uncover};
 pub use memory::{LiveProcessMemory, LiveStop};

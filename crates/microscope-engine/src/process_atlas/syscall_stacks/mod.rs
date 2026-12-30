@@ -1,4 +1,3 @@
-mod image;
 mod live;
 
 use std::collections::BTreeMap;
@@ -7,15 +6,17 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
-use self::image::{Deferred, Identity, Image, LoadedImage};
 use crate::capture::builder::{CaptureBuilder, InterpretedPlace, LineInput};
 use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
+use crate::process_atlas::image_map::{
+    ImageHandle as Image, ImageIdentity as Identity, MappedEntry, SampleUnwinder, VdsoCache,
+};
 use crate::process_atlas::sampler_wire::{self as sampler, RawPyLayout};
 use crate::process_atlas::{
-    InterpretedWait, LiveStop, NativeV8, Sampled, is_v8_entry_builtin, line_input, positions,
-    read_record, v8_unreadable_truncated,
+    InterpretedWait, IntervalMapped, LiveStop, NativeV8, Sampled, is_v8_entry_builtin, line_input,
+    positions, read_record, uncover, v8_unreadable_truncated,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -23,11 +24,9 @@ use crate::runtime_model::{
 use crate::syscalls::{CallStack, InterpretedCall};
 use crate::target::perf_decode as decode;
 use crate::target::perf_types;
-use crate::unwind::sample::{
-    FrameRules, SampledFrame, SampledState, StackEnd, unwind_memory, unwind_sample,
-};
+use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd, unwind_memory};
 
-use crate::unwind::{FramePointerRule, MemoryReader, UnwindModule};
+use crate::unwind::{MemoryReader, UnwindModule};
 use crate::{
     CodeRole, DebugFileOptions, ImageAddress, LoadBias, LoadedModule, ModuleId, ModuleImageId,
     VirtualAddress,
@@ -46,6 +45,27 @@ pub(super) struct Mapped {
     pub(super) generated: bool,
 
     pub(super) anonymous: bool,
+}
+
+impl IntervalMapped for Mapped {
+    fn start(&self) -> u64 {
+        self.start
+    }
+    fn end(&self) -> u64 {
+        self.end
+    }
+    fn set_start(&mut self, start: u64) {
+        self.start = start;
+    }
+    fn set_end(&mut self, end: u64) {
+        self.end = end;
+    }
+}
+
+impl MappedEntry for Mapped {
+    fn loaded(&self) -> LoadedModule {
+        self.loaded
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +99,7 @@ pub struct Stacks {
 
     pub(super) next_image: u32,
 
-    vdso: Vdso,
+    vdso: VdsoCache<Image>,
 
     pub(super) runtimes: HashMap<(Pid, ModuleId), Option<Arc<dyn RuntimeModel>>>,
 
@@ -105,20 +125,6 @@ impl std::fmt::Debug for Stacks {
     }
 }
 
-#[derive(Clone)]
-enum Vdso {
-    Unread,
-    Read((Image, u64)),
-    Unreadable,
-}
-
-const fn host_target() -> crate::TargetDescription {
-    match crate::backend::HOST_OS {
-        crate::TargetOs::Macos => crate::TargetDescription::AARCH64_MACOS,
-        crate::TargetOs::Linux => crate::TargetDescription::X86_64,
-    }
-}
-
 pub struct Unwinding {
     mapped: Arc<Vec<Mapped>>,
 }
@@ -129,73 +135,17 @@ impl Unwinding {
         rules: &mut FrameRules,
         sample: SampledState<'_>,
     ) -> (Vec<SampledFrame>, StackEnd) {
-        let is_aarch64 = sample
-            .registers
-            .iter()
-            .any(|&(r, _)| r == crate::unwind::aarch64::PC);
-        let pc_reg = if is_aarch64 {
-            crate::unwind::aarch64::PC
-        } else {
-            crate::unwind::program_counter(host_target().architecture)
-        };
-        if let Some(&(_, pc)) = sample.registers.iter().find(|&&(r, _)| r == pc_reg) {
-            live::ensure_loaded_at(&self.mapped, pc);
-        }
-        for &addr in sample.chain {
-            live::ensure_loaded_at(&self.mapped, addr);
-            live::ensure_loaded_at(&self.mapped, addr.wrapping_sub(1));
-        }
-
-        let max_passes = self.mapped.len().min(64) + 1;
-        let mut last_result = (Vec::new(), StackEnd::Complete);
-        for _ in 0..max_passes {
-            let modules: Vec<UnwindModule<'_>> = self
-                .mapped
-                .iter()
-                .filter_map(|mapped| {
-                    let info = mapped.image.info_if_loaded()?.as_ref();
-                    Some(UnwindModule {
-                        loaded: mapped.loaded,
-                        image: &info.image,
-                        unwind: info.unwind.as_ref(),
-                    })
-                })
-                .collect();
-            let target = is_aarch64
-                .then_some(host_target())
-                .or_else(|| modules.first().map(|m| m.image.target()))
-                .unwrap_or_else(host_target);
-            let (frames, mut end) =
-                unwind_sample(modules.as_slice(), target, rules, sample, MOST_FRAMES);
-            if let Some(last) = frames.last()
-                && last.module.is_none()
-                && (live::ensure_loaded_at(&self.mapped, last.address.get())
-                    || live::ensure_loaded_at(&self.mapped, last.address.get().wrapping_sub(1)))
-            {
-                continue;
-            }
-            if sample.stack.is_empty()
-                && matches!(end, StackEnd::Truncated(Truncation::StackCopyExhausted, _))
-                && let Some(frame) = frames.last()
-                && let Some(module) = frame.module.and_then(|index| modules.get(index))
-                && let Ok(address) = module.loaded.image_address(frame.address)
-            {
-                let index = frame.module;
-                end = match module.unwind.frame_pointer_rule(address) {
-                    FramePointerRule::NotKept => {
-                        StackEnd::Truncated(Truncation::FramePointerNotKept, index)
-                    }
-                    FramePointerRule::Kept => StackEnd::Truncated(Truncation::ChainEnded, index),
-                    FramePointerRule::NoUnwindInfo => {
-                        StackEnd::Truncated(Truncation::NoUnwindInfo, index)
-                    }
-                    FramePointerRule::Outermost => StackEnd::Complete,
-                };
-            }
-            last_result = (frames, end);
-            break;
-        }
-        last_result
+        SampleUnwinder::unwind_lazy_sample(
+            &self.mapped,
+            |mapped| {
+                let info = mapped.image.info_if_loaded()?;
+                Some((Arc::clone(&info.image), Arc::clone(&info.unwind)))
+            },
+            live::ensure_loaded_at,
+            rules,
+            sample,
+            MOST_FRAMES,
+        )
     }
 }
 
@@ -232,7 +182,7 @@ impl Stacks {
             names: HashMap::default(),
             next_module: 0,
             next_image: 0,
-            vdso: Vdso::Unread,
+            vdso: VdsoCache::Unread,
             runtimes: HashMap::default(),
             process_interpreters: HashMap::default(),
             stored_code: HashMap::default(),
@@ -258,7 +208,7 @@ impl Stacks {
             self.anonymous.insert(mmap.pid);
         }
         let process = Arc::make_mut(self.processes.entry(mmap.pid).or_default());
-        process.retain(|mapped| mapped.end <= mmap.start || mapped.start >= end);
+        uncover(process, mmap.start, end);
         if let Some(mapped) = self.module(mmap) {
             Arc::make_mut(self.processes.entry(mmap.pid).or_default()).push(mapped);
         }
@@ -314,27 +264,19 @@ impl Stacks {
     }
 
     fn vdso(&mut self) -> Option<(Image, u64)> {
-        match &self.vdso {
-            Vdso::Read(vdso) => return Some(vdso.clone()),
-            Vdso::Unreadable => return None,
-            Vdso::Unread => {}
-        }
-
-        let id = self.next_image_id();
-        let vdso = crate::backend::own_vdso().and_then(|(data, link)| {
+        let mut vdso = std::mem::take(&mut self.vdso);
+        let result = vdso.get_or_load(|data| {
+            let id = self.next_image_id();
             let path = std::path::Path::new("[vdso]");
             let info = crate::debug_info::load_module_bytes(path, &data, id, &self.search).ok()?;
-            let image = Image::new(
+            Some(Image::eager(
                 Some(Arc::new(info)),
-                Some(Arc::new(Identity::of(&data))),
+                Some(Arc::new(Identity::from_bytes(&data))),
                 None,
-            );
-
-            Some((image, link))
+            ))
         });
-        self.vdso = vdso.clone().map_or(Vdso::Unreadable, Vdso::Read);
-
-        vdso
+        self.vdso = vdso;
+        result
     }
 
     #[must_use]
@@ -406,12 +348,12 @@ impl Stacks {
             .iter()
             .any(|&(r, _)| r == crate::unwind::aarch64::PC)
         {
-            return host_target();
+            return SampleUnwinder::host_target();
         }
         self.processes
             .get(&process)
             .and_then(|m| m.iter().find_map(|e| e.image.info_if_loaded()))
-            .map_or_else(host_target, |info| info.image.target())
+            .map_or_else(SampleUnwinder::host_target, |info| info.image.target())
     }
 
     pub fn unwind_live(
@@ -507,25 +449,19 @@ impl Stacks {
                 MOST_FRAMES,
             );
         };
-        let max_passes = mapped.len().min(64) + 1;
-        for _ in 0..max_passes {
-            let (frames, end) = unwind_memory(
-                self.modules(process).as_slice(),
-                target,
-                registers,
-                &mut Live(read_access.clone()),
-                MOST_FRAMES,
-            );
-            if let Some(last) = frames.last()
-                && last.module.is_none()
-                && (live::ensure_loaded_at(mapped, last.address.get())
-                    || live::ensure_loaded_at(mapped, last.address.get().wrapping_sub(1)))
-            {
-                continue;
-            }
-            return (frames, end);
-        }
-        (Vec::new(), StackEnd::Complete)
+        let mut memory = Live(read_access.clone());
+        SampleUnwinder::unwind_lazy_live(
+            mapped,
+            |entry| {
+                let info = entry.image.info_if_loaded()?;
+                Some((Arc::clone(&info.image), Arc::clone(&info.unwind)))
+            },
+            live::ensure_loaded_at,
+            target,
+            registers,
+            &mut memory,
+            MOST_FRAMES,
+        )
     }
 
     fn interpreter(&mut self, process: Pid) -> Option<(Arc<dyn RuntimeModel>, LoadedModule)> {

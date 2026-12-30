@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::debug_info::{DebugFileSearch, runtime_code};
+use crate::debug_info::runtime_code;
 use crate::model::Pid;
-use crate::process_atlas::hex;
+use crate::process_atlas::image_map::{ImageHandle, cached_stored_code};
 use crate::target::perf_decode as decode;
 use crate::target::perf_types;
 use crate::{ImageAddress, LoadBias, LoadedModule, ModuleId, ModuleImageId, VirtualAddress};
 
-use super::{Deferred, Identity, Image, LoadedImage, Mapped, Stacks};
+use super::{Mapped, Stacks};
 
 pub(super) fn is_v8_candidate(path: &str, is_main_exec: bool) -> bool {
     if is_main_exec {
@@ -63,61 +63,6 @@ pub(super) fn ensure_loaded_at(mapped: &[Mapped], address: u64) -> bool {
     }
     let _ = entry.image.info();
     true
-}
-
-pub(super) fn load_file_image(
-    file: &std::path::Path,
-    id: ModuleImageId,
-    search: &DebugFileSearch,
-) -> LoadedImage {
-    if let Some(info) = crate::backend::load_system_cached_module(file, id) {
-        return LoadedImage::new(Some(Arc::new(info)), None, None);
-    }
-    let Ok((opened, len)) = crate::debug_info::elf_file::open_checked(file) else {
-        return LoadedImage::default();
-    };
-    let Ok(digest) = crate::debug_info::elf_file::streaming_digest(&opened, len) else {
-        return LoadedImage::default();
-    };
-    let header_cache = crate::debug_info::elf_file::read_cache(&opened, len);
-    let build_id = if let Some(meta) = crate::debug_info::elf::parse_elf_header_meta(&header_cache)
-    {
-        meta.build_id.as_deref().map(hex)
-    } else {
-        crate::debug_info::macho::parse_native_read_ref(&header_cache)
-            .ok()
-            .and_then(|obj| object::Object::build_id(&obj).ok().flatten().map(hex))
-    };
-    drop(header_cache);
-    let loaded =
-        crate::debug_info::load_profile_module_file(file, &opened, len, digest, id, search).ok();
-    let deferred = loaded
-        .as_ref()
-        .is_some_and(|(_, deferred)| *deferred)
-        .then(|| {
-            Arc::new(Deferred {
-                path: file.to_path_buf(),
-            })
-        });
-    LoadedImage::new(
-        loaded.map(|(info, _)| Arc::new(info)),
-        Some(Arc::new(Identity {
-            build_id,
-            digest,
-            size: len,
-        })),
-        deferred,
-    )
-}
-
-pub(super) fn header_runtime_flags_of(file: &std::path::Path) -> (bool, bool) {
-    let Ok((opened, len)) = crate::debug_info::elf_file::open_checked(file) else {
-        return (false, false);
-    };
-    let header_cache = crate::debug_info::elf_file::read_cache(&opened, len);
-    crate::debug_info::elf::parse_elf_header_meta(&header_cache).map_or((false, false), |meta| {
-        (meta.has_py_runtime, meta.has_gopclntab)
-    })
 }
 
 impl Stacks {
@@ -313,7 +258,7 @@ impl Stacks {
                 load_bias: LoadBias::new(0),
                 window: None,
             },
-            image: Image::new(Some(Arc::new(info)), None, None),
+            image: ImageHandle::eager(Some(Arc::new(info)), None, None),
             generated: true,
             anonymous: true,
         })
@@ -324,14 +269,7 @@ impl Stacks {
         key: (Pid, ModuleImageId, u64, u64, u64),
         load: impl FnOnce() -> Vec<(ImageAddress, ImageAddress)>,
     ) -> Vec<(ImageAddress, ImageAddress)> {
-        if let Some(cached) = self.stored_code.get(&key) {
-            return cached.clone();
-        }
-        let found = load();
-        if !found.is_empty() {
-            self.stored_code.insert(key, found.clone());
-        }
-        found
+        cached_stored_code(&mut self.stored_code, key, load).to_vec()
     }
 
     pub(super) const fn next_image_id(&mut self) -> ModuleImageId {
@@ -340,14 +278,14 @@ impl Stacks {
         id
     }
 
-    pub(super) fn image(&mut self, file: &std::path::Path, inode: u64) -> Image {
+    pub(super) fn image(&mut self, file: &std::path::Path, inode: u64) -> ImageHandle {
         let key = (file.to_path_buf(), inode);
         if let Some(image) = self.images.get(&key) {
             return image.clone();
         }
 
         let id = self.next_image_id();
-        let image = Image::lazy(file.to_path_buf(), id, self.search.clone());
+        let image = ImageHandle::lazy(file.to_path_buf(), id, self.search.clone());
         self.images.insert(key, image.clone());
         image
     }

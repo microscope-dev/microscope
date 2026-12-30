@@ -23,25 +23,8 @@ use super::{
     Processor, hex, image_of, image_of_mut, is_dynamic_linker, is_jsc_binary, load_pending_source,
     match_exited_v8_builtin_copy, record_at,
 };
+pub(super) use crate::process_atlas::cached_stored_code;
 use crate::process_atlas::uncover;
-
-pub(super) fn cached_stored_code<K: Copy + Eq + std::hash::Hash>(
-    cache: &mut foldhash::HashMap<K, Vec<(ImageAddress, ImageAddress)>>,
-    key: K,
-    load: impl FnOnce() -> Vec<(ImageAddress, ImageAddress)>,
-) -> &[(ImageAddress, ImageAddress)] {
-    match cache.entry(key) {
-        std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut().as_slice(),
-        std::collections::hash_map::Entry::Vacant(slot) => {
-            let found = load();
-            if found.is_empty() {
-                &[]
-            } else {
-                slot.insert(found).as_slice()
-            }
-        }
-    }
-}
 
 impl Processor {
     #[expect(
@@ -105,7 +88,7 @@ impl Processor {
             mapped.start < end && mmap.start < mapped.end && !image.anonymous && !image.generated
         });
 
-        uncover(state.mapped.edit(), mmap.start, end);
+        state.mapped.uncover(mmap.start, end);
         state.before_v8 = std::mem::take(&mut state.before_v8)
             .into_iter()
             .flat_map(|code| {
@@ -223,19 +206,11 @@ impl Processor {
     }
 
     pub(super) fn vdso(&mut self) -> Option<(usize, u64)> {
-        if self.modules.vdso_read {
-            return self.modules.vdso;
-        }
-
-        self.modules.vdso_read = true;
-        let vdso = crate::backend::own_vdso().map(|(data, link)| {
-            (
-                self.add_image(std::path::Path::new("[vdso]"), Some(data)),
-                link,
-            )
-        });
+        let mut vdso = std::mem::take(&mut self.modules.vdso);
+        let result = vdso
+            .get_or_load(|data| Some(self.add_image(std::path::Path::new("[vdso]"), Some(data))));
         self.modules.vdso = vdso;
-        vdso
+        result
     }
 
     pub(super) fn image(
@@ -359,7 +334,7 @@ impl Processor {
                 let parsed = crate::debug_info::macho::parse_native_object(data.as_slice()).ok();
                 let build_id = parsed
                     .as_ref()
-                    .and_then(|file| object::Object::build_id(file).ok().flatten().map(hex));
+                    .and_then(crate::process_atlas::image_map::object_build_id);
                 let probes = parsed.as_ref().map(probes::table);
                 let bun = parsed
                     .as_ref()
@@ -386,9 +361,9 @@ impl Processor {
                             );
                         }
                         let parsed = crate::debug_info::macho::parse_native_read_ref(&cache).ok();
-                        let build_id = parsed.as_ref().and_then(|file| {
-                            object::Object::build_id(file).ok().flatten().map(hex)
-                        });
+                        let build_id = parsed
+                            .as_ref()
+                            .and_then(crate::process_atlas::image_map::object_build_id);
                         let probes = parsed.as_ref().map(probes::table);
                         let bun = parsed
                             .as_ref()

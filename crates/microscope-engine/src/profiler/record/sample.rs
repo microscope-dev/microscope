@@ -13,7 +13,7 @@ use crate::CodeRole;
 use crate::capture::CaptureBuilder;
 use crate::model::Pid;
 use crate::unwind::Modules as _;
-use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd, unwind_sample_into};
+use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd};
 
 use super::moment;
 use super::state::{Mapped, PreUnwound, Share, classify_stack_end};
@@ -27,8 +27,8 @@ pub(super) fn unwind_with_modules(
     (limit, stack_bytes): (usize, u64),
     frames: &mut Vec<SampledFrame>,
 ) -> StackEnd {
-    let target = modules.target_for_sample(sampled.registers, sampled.chain);
-    let end = unwind_sample_into(&**modules, target, rules, sampled, limit, frames);
+    let end =
+        crate::process_atlas::SampleUnwinder::unwind_into(modules, rules, sampled, limit, frames);
     let stack = moment::Stack {
         bytes: sampled.stack,
         asked,

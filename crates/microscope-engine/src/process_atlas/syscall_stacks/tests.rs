@@ -366,16 +366,16 @@ impl crate::debug_info::UnwindInfo for SyntheticBoundaryUnwind {
         })
     }
 
-    fn frame_pointer_rule(&self, address: ImageAddress) -> FramePointerRule {
+    fn frame_pointer_rule(&self, address: ImageAddress) -> crate::unwind::FramePointerRule {
         let a = address.get();
         // 0x2000..0x2040: func_a (has FDE)
         // 0x2040..0x2080: func_b (adjacent after noreturn call, has FDE)
         // 0x2080..0x2100: int3 padding (NO FDE)
         // 0x2100..0x2140: Builtins_InterpreterEnterAtNextBytecode (has FDE)
         if (0x2000..0x2080).contains(&a) || (0x2100..0x2140).contains(&a) {
-            FramePointerRule::Kept
+            crate::unwind::FramePointerRule::Kept
         } else {
-            FramePointerRule::NoUnwindInfo
+            crate::unwind::FramePointerRule::NoUnwindInfo
         }
     }
 }
@@ -439,7 +439,7 @@ fn caller_frame_falls_back_from_pc_minus_1_only_when_pc_minus_1_lacks_unwind_inf
             load_bias: LoadBias::default(),
             window: None,
         },
-        image: Image::new(Some(info), None, None),
+        image: Image::eager(Some(info), None, None),
         generated: false,
         anonymous: false,
     };
