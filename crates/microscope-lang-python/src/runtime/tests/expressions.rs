@@ -4,6 +4,7 @@ use super::super::expressions::{hash_float, hash_int, hash_text};
 use super::super::values::Types;
 use super::values::{Kind, Table, with_secret};
 use super::{Process, layout};
+use microscope_core::ExpressionErrorKind as ErrorKind;
 use microscope_core::{
     InspectionLimit, InspectionLimits, VariableUnavailableReason, VirtualAddress,
 };
@@ -214,4 +215,86 @@ proptest! {
             values.step(VirtualAddress::new(dict), InterpretedStep::Item(&wanted))
         });
     }
+}
+
+fn secret_with_k0(process: &mut Process, k0: u64) -> VirtualAddress {
+    let secret = zero_secret(process);
+    process.memory.write(secret.get(), k0, 8);
+    secret
+}
+
+fn int_entry(process: &mut Process, types: &Types, value: i128, item: u64) -> (u64, u64, i64) {
+    (process.int(types.int, value), item, hash_int(value))
+}
+
+#[test]
+fn the_least_float_an_int_key_can_equal_finds_it() {
+    let mut process = Process::new(layout());
+    let types = process.builtin_types();
+    let item = process.str_object(types.str, "one");
+    let least = process.str_object(types.str, "least");
+    let entries = [
+        int_entry(&mut process, &types, 1, item),
+        int_entry(&mut process, &types, i128::MIN, least),
+    ];
+    let dict = process.hashed_dict(types.dict, Table::eight(Kind::General), &entries, &[]);
+
+    let key = InterpretedKey::Float(-(2.0_f64.powi(127)));
+    assert_eq!(
+        item_in(&process, types, None, dict, &key),
+        Ok(VirtualAddress::new(least))
+    );
+}
+
+#[test]
+fn a_str_key_is_found_by_scanning_when_the_secret_gives_other_hashes() {
+    let mut process = Process::new(layout());
+    let types = process.builtin_types();
+    let secret = secret_with_k0(&mut process, 1);
+    let item = process.int(types.int, 42);
+    let dict = text_dict(
+        &mut process,
+        &types,
+        Table::eight(Kind::Unicode),
+        &[("a", item)],
+    );
+
+    let (found, hashing) = with_secret(
+        &process,
+        types,
+        InspectionLimits::default(),
+        Some(secret),
+        |values| {
+            let found = values.step(
+                VirtualAddress::new(dict),
+                InterpretedStep::Item(&InterpretedKey::Text(b"a".to_vec())),
+            );
+            (found, values.hashing.get())
+        },
+    );
+    assert_eq!(found, Ok(VirtualAddress::new(item)));
+    assert_eq!(hashing, Some(false));
+}
+
+#[test]
+fn a_nan_key_finds_nothing_by_scanning() {
+    let mut process = Process::new(layout());
+    let types = process.builtin_types();
+    let item = process.int(types.int, 42);
+    let entries = [int_entry(&mut process, &types, 1, item)];
+    let dict = process.hashed_dict(types.dict, Table::eight(Kind::General), &entries, &[]);
+
+    assert!(
+        matches!(
+            item_in(
+                &process,
+                types,
+                None,
+                dict,
+                &InterpretedKey::Float(f64::NAN)
+            ),
+            Err(InterpretedFailure::Refused(ErrorKind::MissingKey, _))
+        ),
+        "a NaN finds no key"
+    );
 }

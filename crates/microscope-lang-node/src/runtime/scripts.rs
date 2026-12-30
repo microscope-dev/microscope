@@ -645,4 +645,340 @@ mod tests {
             prop_assert!(reads.get() <= read_limit);
         }
     }
+
+    mod deterministic_cache_tests {
+        use super::super::super::objects::{Object, Reader};
+        use super::super::Table;
+        use crate::layout::{Constant, Field, V8Layout, V8Version};
+        use microscope_core::{LoadBias, ThreadId, VirtualAddress};
+        use microscope_runtimes::runtime_model::RuntimeStop;
+        use std::collections::HashMap;
+        #[derive(Default)]
+        struct Heap(HashMap<u64, u8>);
+
+        impl Heap {
+            fn bytes(&mut self, address: u64, bytes: &[u8]) {
+                for (at, byte) in (address..).zip(bytes) {
+                    self.0.insert(at, *byte);
+                }
+            }
+
+            fn word(&mut self, address: u64, word: u64) {
+                self.bytes(address, &word.to_le_bytes());
+            }
+        }
+
+        impl RuntimeStop for Heap {
+            fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
+                for (at, byte) in (address.get()..).zip(bytes.iter_mut()) {
+                    let Some(read) = self.0.get(&at) else {
+                        return false;
+                    };
+                    *byte = *read;
+                }
+                true
+            }
+
+            fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
+                None
+            }
+
+            fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
+                None
+            }
+
+            fn load_bias(&self) -> LoadBias {
+                LoadBias::default()
+            }
+
+            fn threads(&self) -> Vec<ThreadId> {
+                Vec::new()
+            }
+        }
+
+        fn layout() -> V8Layout {
+            let mut layout = crate::extract::generated_layout(14, 6).expect("a layout");
+            for (constant, value) in [
+                (Constant::SmiTag, 0),
+                (Constant::SmiTagMask, 1),
+                (Constant::SmiShiftSize, 31),
+                (Constant::HeapObjectTag, 1),
+                (Constant::HeapObjectTagMask, 3),
+                (Constant::StringRepresentationMask, 7),
+                (Constant::SeqStringTag, 0),
+                (Constant::ExternalStringTag, 2),
+                (Constant::StringEncodingMask, 8),
+                (Constant::OneByteStringTag, 8),
+                (Constant::FirstNonstringType, 128),
+            ] {
+                layout.set_constant(constant, value);
+            }
+            layout
+        }
+
+        fn reader<'a>(heap: &'a Heap, layout: &'a V8Layout) -> Reader<'a> {
+            Reader {
+                stop: heap,
+                layout,
+                version: V8Version {
+                    major: 14,
+                    minor: 6,
+                    ..V8Version::default()
+                },
+                charge: None,
+                blocks: None,
+            }
+        }
+
+        const fn smi(value: u64) -> u64 {
+            value << 32
+        }
+
+        struct Writer<'a> {
+            heap: &'a mut Heap,
+            layout: &'a V8Layout,
+        }
+
+        impl Writer<'_> {
+            fn offset(&self, field: Field) -> u64 {
+                self.layout.field(field).expect("a field")
+            }
+
+            fn map(&mut self, at: u64, ty: u16) -> u64 {
+                let instance_type = self.offset(Field::MapInstanceType);
+                self.heap.word(at, at + 1);
+                self.heap.bytes(at + instance_type, &ty.to_le_bytes());
+                at + 1
+            }
+
+            fn field(&mut self, object: u64, field: Field, word: u64) {
+                let at = object - 1 + self.offset(field);
+                self.heap.word(at, word);
+            }
+
+            fn string(&mut self, at: u64, map: u64, text: &str) -> u64 {
+                let length = u32::try_from(text.len()).expect("a short string");
+                self.heap.word(at, map);
+                let length_at = at + self.offset(Field::StringLength);
+                self.heap.bytes(length_at, &length.to_le_bytes());
+                let chars = at + self.offset(Field::SeqOneByteStringChars);
+                self.heap.bytes(chars, text.as_bytes());
+                at + 1
+            }
+
+            fn string_units(&mut self, at: u64, map: u64, text: &[u16]) -> u64 {
+                self.heap.word(at, map);
+                let length_at = at + self.offset(Field::StringLength);
+                self.heap
+                    .bytes(length_at, &u32::try_from(text.len()).unwrap().to_le_bytes());
+                let chars = at + self.offset(Field::SeqTwoByteStringChars);
+                for (index, unit) in text.iter().enumerate() {
+                    self.heap
+                        .bytes(chars + index as u64 * 2, &unit.to_le_bytes());
+                }
+                at + 1
+            }
+
+            fn script(&mut self, at: u64, map: u64, (id, name, source): (u64, u64, u64)) -> u64 {
+                let script = at + 1;
+                self.heap.word(at, map);
+                self.field(script, Field::ScriptId, smi(id));
+                self.field(script, Field::ScriptName, name);
+                self.field(script, Field::ScriptSourceUrl, smi(0));
+                self.field(script, Field::ScriptSource, source);
+                self.field(script, Field::ScriptLineEnds, smi(0));
+                self.field(script, Field::ScriptLineOffset, smi(0));
+                self.field(script, Field::ScriptColumnOffset, smi(0));
+                script
+            }
+
+            fn shared(&mut self, at: u64, map: u64, script: u64, literal: u32, name: u64) -> u64 {
+                let shared = at + 1;
+                self.heap.word(at, map);
+                self.field(shared, Field::SharedFunctionInfoScript, script);
+                self.field(shared, Field::SharedFunctionInfoNameOrScopeInfo, name);
+                let literal_at = at + self.offset(Field::SharedFunctionInfoFunctionLiteralId);
+                self.heap.bytes(literal_at, &literal.to_le_bytes());
+                shared
+            }
+        }
+
+        #[test]
+        fn source_scanning_counts_every_javascript_line_terminator() {
+            let layout = layout();
+            for separator in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}"] {
+                let mut heap = Heap::default();
+                let mut writer = Writer {
+                    heap: &mut heap,
+                    layout: &layout,
+                };
+                let string_map = writer.map(0x1000, 0);
+                let source: Vec<_> = format!("a{separator}b").encode_utf16().collect();
+                let source = writer.string_units(0x2000, string_map, &source);
+                let name = writer.string_units(0x2100, string_map, &['s' as u16]);
+                let script = writer.script(0x3000, 0, (1, name, source));
+                let mut table = Table::default();
+                let reader = reader(&heap, &layout);
+                let at = 1 + separator.encode_utf16().count() as u64;
+                assert_eq!(
+                    table.line_column(&reader, Object(script), at).unwrap(),
+                    (2, 1),
+                    "{separator:?}"
+                );
+                assert_eq!(
+                    table.line_column(&reader, Object(script), 1).unwrap(),
+                    (1, 2),
+                    "{separator:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn scripts_of_one_path_share_line_ends_only_where_their_sources_match() {
+            let layout = layout();
+            let mut heap = Heap::default();
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            let map = writer.map(0x1000, 0);
+            let scan = usize::try_from(super::super::SCAN).unwrap();
+            let first: String = "a".repeat(scan - 1) + "\n";
+            let name = writer.string_units(0x2000, map, &['s' as u16]);
+            let mut script = |at: u64, rest: &str| {
+                let text: Vec<u16> = format!("{first}{rest}").encode_utf16().collect();
+                let source = writer.string_units(at << 20, map, &text);
+                Object(writer.script(0x3000 + at * 0x100, 0, (at, name, source)))
+            };
+            let (worker, other, again) = (script(1, "b\nc"), script(2, "bc\n"), script(3, "b\nc"));
+            let mut table = Table::default();
+            let reader = reader(&heap, &layout);
+            let at = super::super::SCAN + 2;
+
+            assert_eq!(table.line_column(&reader, worker, at).unwrap(), (3, 1));
+            assert_eq!(table.line_column(&reader, other, at).unwrap(), (2, 3));
+            assert_eq!(table.line_column(&reader, again, at).unwrap(), (3, 1));
+            let row = |script: Object| &table.scripts[&script.0].lines;
+            assert_eq!(
+                (row(worker).same, row(other).same, row(again).same),
+                (2, 1, 2)
+            );
+            assert_eq!(table.sources["s"].reads.len(), 2);
+        }
+
+        #[test]
+        fn function_rows_miss_when_the_script_source_changes_without_its_id() {
+            let layout = layout();
+            let mut heap = Heap::default();
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            let string_map = writer.map(0x1000, 8);
+            let script_map = writer.map(
+                0x1100,
+                u16::try_from(layout.constant(Constant::ScriptType).unwrap()).unwrap(),
+            );
+            let first = writer.string(0x2000, string_map, "first");
+            let second = writer.string(0x2100, string_map, "second");
+            let source_a = writer.string(0x2200, string_map, "a");
+            let source_b = writer.string(0x2300, string_map, "b");
+            let script = writer.script(0x3000, script_map, (7, first, source_a));
+            let shared = Object(writer.shared(0x4000, 0, script, 1, first));
+            let mut table = Table::default();
+            assert_eq!(
+                &*table
+                    .function_name(&reader(&heap, &layout), shared)
+                    .unwrap(),
+                "first"
+            );
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            writer.script(0x3000, script_map, (7, second, source_b));
+            writer.shared(0x4000, 0, script, 1, second);
+            assert_eq!(
+                &*table
+                    .function_name(&reader(&heap, &layout), shared)
+                    .unwrap(),
+                "second"
+            );
+        }
+
+        #[test]
+        fn a_row_misses_when_another_object_takes_its_address() {
+            let layout = layout();
+            let ty =
+                |constant| u16::try_from(layout.constant(constant).expect("a type")).expect("u16");
+            let mut heap = Heap::default();
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            let string_map = writer.map(0x1000, 8);
+            let script_map = writer.map(0x1100, ty(Constant::ScriptType));
+            let shared_map = writer.map(0x1200, ty(Constant::SharedFunctionInfoType));
+            let first = writer.string(0x2000, string_map, "first");
+            let second = writer.string(0x2100, string_map, "second");
+            let a = writer.string(0x2200, string_map, "/a.js");
+            let b = writer.string(0x2300, string_map, "/b.js");
+            let a_source = writer.string(0x3000, string_map, "x\nyy\nzzz\n");
+            let b_source = writer.string(0x3100, string_map, "one line, then\nanother");
+            let script = writer.script(0x4000, script_map, (7, a, a_source));
+            let shared = writer.shared(0x5000, shared_map, script, 1, first);
+
+            let version = V8Version {
+                major: 14,
+                minor: 6,
+                ..V8Version::default()
+            };
+            let mut table = Table::default();
+            let read = |heap: &Heap, table: &mut Table| {
+                let reader = Reader {
+                    stop: heap,
+                    layout: &layout,
+                    version,
+                    charge: None,
+                    blocks: None,
+                };
+                let (script, shared) = (Object(script), Object(shared));
+                (
+                    table
+                        .function_name(&reader, shared)
+                        .expect("a name")
+                        .to_string(),
+                    table.path(&reader, script).expect("a path").to_string(),
+                    table.line_column(&reader, script, 6).expect("a line"),
+                    table.line_column(&reader, script, 1).expect("a line"),
+                )
+            };
+            let expected =
+                |name: &str, path: &str, far, near| (name.to_owned(), path.to_owned(), far, near);
+            assert_eq!(
+                read(&heap, &mut table),
+                expected("first", "/a.js", (3, 2), (1, 2))
+            );
+
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            writer.shared(0x5000, shared_map, script, 2, second);
+            assert_eq!(
+                read(&heap, &mut table),
+                expected("second", "/a.js", (3, 2), (1, 2))
+            );
+
+            let mut writer = Writer {
+                heap: &mut heap,
+                layout: &layout,
+            };
+            writer.script(0x4000, script_map, (8, b, b_source));
+            assert_eq!(
+                read(&heap, &mut table),
+                expected("second", "/b.js", (1, 7), (1, 2))
+            );
+        }
+    }
 }
