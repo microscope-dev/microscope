@@ -135,6 +135,26 @@ test("until services answers, app pages keep the sidebar and sign-in pages do no
   await expect.element(nav()).not.toBeInTheDocument();
 });
 
+test("Ctrl+K collapses sidebar on standard pages and signed-out [ is a no-op", async () => {
+  await page.viewport(1440, 900);
+  mount("/app");
+  await expect.element(heading("Recent"), LOADS).toBeVisible();
+  await userEvent.keyboard("{Control>}k{/Control}");
+  const palette = page.getByRole("combobox", { name: "Search commands" });
+  await expect.element(palette).toHaveFocus();
+  await userEvent.fill(palette, "collapse sidebar");
+  await userEvent.click(page.getByRole("option", { name: /Collapse sidebar/u }));
+  await expect.poll(railed).toBe(true);
+
+  localStorage.clear();
+  mount("/app/login", { me: null });
+  await expect
+    .element(page.getByRole("link", { name: "Sign in", exact: true }), LOADS)
+    .toBeVisible();
+  await userEvent.keyboard("[[");
+  expect(localStorage.getItem("microscope-sidebar")).toBeNull();
+});
+
 test.each([
   ["a plain [", { key: "[" }, true],
   ["AltGr on Windows", { key: "[", ctrlKey: true, altKey: true }, true],

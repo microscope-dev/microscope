@@ -102,6 +102,25 @@ afterEach(() => {
 });
 
 describe("a product module", () => {
+  test("the local dashboard library opens starters without hosted routes", async () => {
+    const history = mount("/app/dashboards");
+    const starters = page.getByRole("region", { name: "Start a dashboard" });
+    await expect.element(starters).toBeVisible();
+    expect(shell()?.dataset.layout).toBe("page");
+    expect(
+      starters
+        .getByRole("link")
+        .elements()
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(
+      ["service-health", "profile-comparison", "blank"].map(
+        (id) => `/app/dashboards/local?starter=${id}`,
+      ),
+    );
+    await navigateTo(history, "/app/dashboards/live");
+    await expect.element(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  });
+
   test("adds its pages and a sidebar entry without touching the shell", async () => {
     await page.viewport(1440, 900);
     const history = mount("/app/mock");

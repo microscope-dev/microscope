@@ -82,6 +82,12 @@ describe("Dock", () => {
     expect(JSON.parse(localStorage.getItem("microscope-dock:test") ?? "{}").layout).toEqual(layout);
   });
 
+  test("corrupt stored layout falls back to the default preset", async () => {
+    await page.viewport(1440, 900);
+    localStorage.setItem("microscope-dock:test", '{"v":1,"layout":{"kind":"split"}}');
+    expect(mount(1200).layout()).toEqual(PRESETS[0]?.layout);
+  });
+
   test("keyboard: tabs switch with arrows, F6 cycles panes, Alt+Shift+Arrow moves, Delete closes", async () => {
     await page.viewport(1440, 900);
     const dock = mount(1200);

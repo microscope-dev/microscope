@@ -170,6 +170,15 @@ test("Live pauses where it is and picks up again", async () => {
   expect(range()).toEqual(hour);
 });
 
+test("Go live returns to the last live range", async () => {
+  const { range } = setup({ kind: "relative", seconds: 900 });
+  await button("Earlier").click();
+  await button("Earlier").click();
+  expect(range().kind).toBe("absolute");
+  await button("Go live").click();
+  expect(range()).toEqual({ kind: "relative", seconds: 900 });
+});
+
 test("Later stops at now", async () => {
   const { range } = setup();
   await expect.element(button("Later")).toBeDisabled();
