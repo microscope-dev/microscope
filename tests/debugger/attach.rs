@@ -139,7 +139,10 @@ async fn attach_stops_and_detaches_every_existing_native_thread() {
 
 #[tokio::test]
 async fn attach_traces_a_process_whose_main_thread_exited() {
-    let mut child = support::ExternalProcess::spawn(&Scenario::fixture("attach-exited-leader"));
+    let mut child = support::ExternalProcess::spawn_args(
+        &Scenario::fixture("c-threads"),
+        &["attach-exited-leader"],
+    );
 
     wait_for_zombie(child.process_id());
     let mut scenario = Scenario::attached("attach without a leader", child.attach().await);
@@ -163,7 +166,10 @@ async fn attach_traces_a_process_whose_main_thread_exited() {
 
 #[tokio::test]
 async fn detaching_waits_for_no_main_thread_that_exited_after_attaching() {
-    let mut child = support::ExternalProcess::spawn(&Scenario::fixture("attach-leader-exits"));
+    let mut child = support::ExternalProcess::spawn_args(
+        &Scenario::fixture("c-threads"),
+        &["attach-leader-exits"],
+    );
     let mut scenario = Scenario::attached("detach after the leader exits", child.attach().await);
     let _resumed = scenario.start_resuming().await;
     child.release();
@@ -178,7 +184,10 @@ const PF_EXITING: u64 = 0x4;
 
 #[tokio::test]
 async fn attaching_while_threads_are_created_traces_every_thread() {
-    let child = support::ExternalProcess::spawn_running(&Scenario::fixture("attach-clones"));
+    let child = support::ExternalProcess::spawn_running_args(
+        &Scenario::fixture("c-threads"),
+        &["attach-clones"],
+    );
     let tasks = format!("/proc/{}/task", child.process_id().get());
     support::wait_until("the fixture runs every worker", || {
         fs::read_dir(&tasks).is_ok_and(|entries| entries.count() > 128)

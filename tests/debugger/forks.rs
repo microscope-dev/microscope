@@ -44,7 +44,7 @@ async fn a_system_child_that_execs_under_a_breakpoint_is_not_killed() {
 
 #[tokio::test]
 async fn a_sibling_blocked_during_a_vfork_is_resumed_under_its_traps() {
-    let mut scenario = Scenario::launch("vfork-threads");
+    let mut scenario = Scenario::launch_mode("c-threads", "vfork-threads");
     scenario.add_breakpoint("child_work").await;
     scenario.add_breakpoint("thread_work").await;
     assert!(matches!(

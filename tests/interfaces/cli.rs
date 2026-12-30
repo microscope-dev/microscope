@@ -608,8 +608,10 @@ fn termination_signals_release_an_attached_process_unharmed() {
 
 #[test]
 fn a_cli_panic_releases_an_attached_process_unharmed() {
-    let mut target =
-        support::ExternalProcess::spawn(&fixture("build/test-programs/attach-sleepers"));
+    let mut target = support::ExternalProcess::spawn_args(
+        &fixture("build/test-programs/c-threads"),
+        &["attach-sleepers"],
+    );
     let process = target.process_id().get().to_string();
     let output = microscope_command()
         .env("MICROSCOPE_TEST_CLI_PANIC", "1")

@@ -632,7 +632,7 @@ async fn finish_worker_hits(scenario: &mut Scenario, breakpoint: microscope::Bre
 
 #[tokio::test]
 async fn repeated_thread_creation_and_exit_loses_no_breakpoint_events() {
-    let mut scenario = Scenario::launch("thread-stress");
+    let mut scenario = Scenario::launch_mode("c-threads", "stress");
     let mut lagging = scenario.handle().subscribe();
     scenario.run_to("churn_breakpoint").await;
 
@@ -1113,7 +1113,7 @@ async fn pause_during_launch_ends_the_launch_execution_in_a_coherent_stop() {
 
 #[tokio::test]
 async fn pause_stops_a_process_whose_main_thread_exited() {
-    let mut scenario = Scenario::launch("exited-leader");
+    let mut scenario = Scenario::launch_mode("c-threads", "exited-leader");
     let _run = scenario.start_running().await;
     let InferiorState::Running { process_id, .. } = scenario.snapshot().await.inferior else {
         panic!("the inferior is not running");
@@ -1134,7 +1134,12 @@ async fn pause_stops_a_process_whose_main_thread_exited() {
         .operation("read the worker's registers", scenario.handle().registers())
         .await;
 
-    let breakpoint = scenario.add_source_breakpoint("exited-leader.c", 9).await;
+    let breakpoint = scenario
+        .add_source_breakpoint(
+            "c-threads.c",
+            source_line("tests/fixtures/c/c-threads.c", "exited-leader: yield"),
+        )
+        .await;
     let reason = scenario.resume_to_stop().await;
     assert!(
         matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.iter().map(|hit| hit.breakpoint).eq([breakpoint.id])),

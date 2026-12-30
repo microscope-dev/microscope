@@ -508,7 +508,7 @@ async fn the_group_misses_no_member_event_however_far_it_falls_behind() {
     use microscope::DebuggerEvent;
     use tokio::sync::broadcast::error::TryRecvError;
 
-    let mut group = Group::new("thread-burst", FollowPolicy::default());
+    let mut group = Group::new("c-threads", FollowPolicy::default());
     group.break_at("burst_done").await;
     let mut probe = group.inner.root().subscribe();
 
@@ -518,7 +518,10 @@ async fn the_group_misses_no_member_event_however_far_it_falls_behind() {
             .enable_all()
             .build()
             .expect("a runtime")
-            .block_on(root.launch())
+            .block_on(root.launch_with(LaunchOptions {
+                arguments: vec!["burst".into()],
+                ..LaunchOptions::default()
+            }))
             .expect("launch the root")
     });
     let deadline = std::time::Instant::now() + DEADLINE;

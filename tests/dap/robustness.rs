@@ -227,8 +227,8 @@ fn missed_events_are_recovered_from_the_debuggers_state() {
     let mut dap = Dap::start_in("lagged threads", &[("MICROSCOPE_EVENT_CAPACITY", "1")]);
     let started = dap.launch(
         Profile::Helix,
-        &fixture("thread-stress"),
-        json!({}),
+        &fixture("c-threads"),
+        json!({"args": ["stress"]}),
         &Configuration {
             functions: vec!["churn_breakpoint".to_owned()],
             ..Configuration::default()

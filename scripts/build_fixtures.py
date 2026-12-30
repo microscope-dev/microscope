@@ -1177,7 +1177,7 @@ def _wave_a_c_fixtures(glibc_static: str) -> list[tuple]:
     wave_a: list[tuple] = []
     for name in ("basic", "attach", "signal-query-filter", "c-lifecycle", "spin", "process-environment", "output-streams", "line-sliding", "terminate", "c-signals", "fatal-signal", "fork", "reexec", "exec-target", "process-tree"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE))
-    for name in ("attach-threads", "attach-sleepers", "attach-clones", "attach-exited-leader", "attach-leader-exits", "syscalls", "exited-leader", "threads", "thread-burst", "vfork-threads", "thread-exec", "exec-other", "hot-calls", "thread-stress"):
+    for name in ("attach-threads", "c-threads", "syscalls", "threads", "thread-exec", "exec-other", "hot-calls"):
         wave_a.append(task(build_c, "gcc", C_DIR / f"{name}.c", OUT / name, *O0_PIE_PT))
     for src, pref in (("records.c", "records-c"), ("enums.c", "enums-c"), ("variables-parameters.c", "variables-parameters"), ("frames.c", "frames")):
         for comp in ("gcc", "clang"):
