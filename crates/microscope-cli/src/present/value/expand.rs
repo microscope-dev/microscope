@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use microscope_engine::{
     ArrayDimension, DebuggerHandle, InspectionLimit, InspectionLimits, IntegerValue, Presentation,
-    PresentedCount, PresentedShape, ScalarValue, TypeInfo, ValueChildPage, ValueChildQuery,
-    ValueChildRelationship, ValueChildren, ValueChildrenReference, VariableState, VariableValue,
+    PresentedCount, PresentedShape, ScalarValue, TypeInfo, ValueChild, ValueChildRelationship,
+    ValueChildren, ValueChildrenReference, VariableState, VariableValue,
 };
 
 use super::layout::{Builder, Layout, Lines, compact, pretty};
+use super::walk::{ChildPages, read_children_pages};
 use super::{
     BoundedOutput, OUTPUT_LIMIT, assignment, exhaustion, is_leaf, rendered_summary, state_summary,
     stored_text, value_summary, view_failure,
@@ -195,9 +196,9 @@ impl<'a> ExpandWalker<'a> {
             count.saturating_sub(page.as_ref().map_or(0, |page| page.children.len() as u64));
         let (opening, closing) =
             sequence_delimiters(type_info, presentation, shape, count, omitted);
-        let has_items = page.as_ref().is_some_and(|page| {
-            !page.children.is_empty() || page.completion.exhaustion().is_some()
-        });
+        let has_items = page
+            .as_ref()
+            .is_some_and(|page| !page.children.is_empty() || page.exhaustion.is_some());
         let short = type_info.name.rsplit('.').next().unwrap_or(&type_info.name);
         let is_namedtuple = shape == PresentedShape::Sequence
             && presentation.view.header.as_ref() == "Python objects"
@@ -295,9 +296,9 @@ impl<'a> ExpandWalker<'a> {
             let omitted = reference
                 .total()
                 .saturating_sub(page.as_ref().map_or(0, |page| page.children.len() as u64));
-            let has_items = page.as_ref().is_some_and(|page| {
-                !page.children.is_empty() || page.completion.exhaustion().is_some()
-            });
+            let has_items = page
+                .as_ref()
+                .is_some_and(|page| !page.children.is_empty() || page.exhaustion.is_some());
             self.work.push(Work::CloseSequence {
                 closing,
                 depth: depth + 1,
@@ -697,25 +698,15 @@ async fn first_children(
     count: u64,
     layout: Layout,
     remaining: &mut InspectionLimits,
-) -> microscope_engine::Result<Option<ValueChildPage>> {
+) -> microscope_engine::Result<Option<ChildPages>> {
     let requested = count.min(layout.max_elements).min(remaining.value_nodes);
     if requested == 0 {
         return Ok(None);
     }
 
-    let page = debugger
-        .value_children_with_limits(
-            reference.clone(),
-            ValueChildQuery {
-                offset: 0,
-                limit: u32::try_from(requested)
-                    .map_err(|_| microscope_engine::Error::InvalidValueChildPageLimit(u32::MAX))?,
-            },
-            *remaining,
-        )
-        .await?;
-    *remaining = remaining.remaining_after(page.usage);
-    Ok(Some(page))
+    Ok(Some(
+        read_children_pages(debugger, reference, 0, requested, remaining, true).await?,
+    ))
 }
 
 #[expect(
@@ -725,14 +716,14 @@ async fn first_children(
 fn schedule_children(
     work: &mut Vec<Work>,
     total: u64,
-    page: Option<&ValueChildPage>,
+    page: Option<&ChildPages>,
     depth: u64,
     raw: bool,
     dimensions: &[ArrayDimension],
     is_sequence: bool,
     compact_fields: bool,
 ) {
-    let children = page.map_or(&[][..], |page| page.children.as_ref());
+    let children: &[ValueChild] = page.map_or(&[], |page| page.children.as_slice());
     let omitted = if is_sequence {
         0
     } else {
@@ -825,7 +816,7 @@ fn schedule_children(
     let mut items = items
         .into_iter()
         .chain(
-            page.and_then(|page| page.completion.exhaustion())
+            page.and_then(|page| page.exhaustion)
                 .map(|marker| vec![Work::Text(exhaustion(marker))]),
         )
         .chain((omitted != 0).then(|| vec![Work::Text(format!("<{omitted} omitted>"))]))
