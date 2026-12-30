@@ -11,8 +11,8 @@ use nix::libc;
 use super::super::modules::{ModuleMapping, identify_mapped_module};
 
 use super::{
-    EventOptions, Events, OpenError, Queue, SamplingPrecision, Source, decode, jit, lease,
-    min_pages, precision, sys,
+    EventOptions, Events, LaunchError, LaunchOptions, OpenError, Queue, SamplingPrecision, Source,
+    decode, jit, lease, min_pages, precision, sys,
 };
 
 pub(super) struct StopReader<'a>(
@@ -950,15 +950,6 @@ impl AsFd for Killer {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaunchOptions {
-    pub no_address_randomization: bool,
-
-    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
-
-    pub cpus: Option<CpuList>,
-}
-
 pub fn launch(
     mut command: Command,
     options: &EventOptions,
@@ -1088,18 +1079,6 @@ fn reap(mut child: std::process::Child) -> std::io::Result<std::process::ExitSta
             waited
         }
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum LaunchError {
-    #[error("starting the program failed: {0}")]
-    Spawn(#[from] std::io::Error),
-
-    #[error(transparent)]
-    Events(OpenError),
-
-    #[error("{0}")]
-    Held(String),
 }
 
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {

@@ -27,6 +27,7 @@ mod executable;
 mod jit;
 pub(crate) mod process_names;
 pub mod syscall_engines;
+pub mod types;
 #[cfg(unix)]
 pub(crate) mod unix;
 

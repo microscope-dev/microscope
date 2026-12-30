@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub use crate::backend::types::{EventOptions, Hold, LaunchError, LaunchOptions, OpenError};
 pub use crate::target::perf_decode as decode;
 pub use crate::target::perf_types::{
     Blocks, Counts, CpuList, MapError, Mapped, PerfSource as Source, PmuCounts, PreciseLevel,
@@ -30,44 +31,6 @@ use super::{ProcessAccessTable, ProcessHandle, debug_modules};
 #[must_use]
 pub const fn registers_at() -> RegistersAt {
     RegistersAt::Interrupt
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventOptions {
-    pub source: Source,
-    pub extra_sources: Vec<Source>,
-    pub stack_bytes: u32,
-    pub bpf_stacks: bool,
-    pub kernel: bool,
-    pub ring_pages: usize,
-    pub switches: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaunchOptions {
-    pub no_address_randomization: bool,
-    pub syscall_filter: Option<crate::target::syscall_types::SyscallLaunchFilter>,
-    pub cpus: Option<CpuList>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum OpenError {
-    #[error("the process cannot be read: {0}")]
-    NoProcess(io::Error),
-    #[error("{0}")]
-    Unsupported(&'static str),
-    #[error("{0}")]
-    Denied(String),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum LaunchError {
-    #[error("starting the program failed: {0}")]
-    Spawn(#[from] io::Error),
-    #[error(transparent)]
-    Events(OpenError),
-    #[error("{0}")]
-    Held(String),
 }
 
 /// Opportunistic retired instruction & cycle counts from Darwin's unprivileged
@@ -145,25 +108,6 @@ impl PmuCounters {
             instructions: (instructions > 0).then_some(instructions),
             task_clock_ns: (cpu_ns > 0).then_some(cpu_ns),
             ..PmuCounts::default()
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hold {
-    Snapshot,
-    Behind,
-    Ended,
-    Budget,
-}
-
-impl Hold {
-    const fn bit(self) -> u32 {
-        match self {
-            Self::Snapshot => 1 << 0,
-            Self::Behind => 1 << 1,
-            Self::Ended => 1 << 2,
-            Self::Budget => 1 << 3,
         }
     }
 }
@@ -256,14 +200,16 @@ impl Events {
     }
 
     pub fn open(pid: u32, options: &EventOptions) -> Result<Self, OpenError> {
-        let task =
-            Arc::new(MacosTask::attach_pid(pid).map_err(|e| OpenError::Denied(e.to_string()))?);
+        let task = Arc::new(
+            MacosTask::attach_pid(pid).map_err(|e| OpenError::AccessDenied(e.to_string()))?,
+        );
         Self::from_tasks(vec![task], None, options, true, false)
     }
 
     pub fn attach(pid: u32, options: &EventOptions, _budget: usize) -> Result<Self, OpenError> {
-        let task =
-            Arc::new(MacosTask::attach_pid(pid).map_err(|e| OpenError::Denied(e.to_string()))?);
+        let task = Arc::new(
+            MacosTask::attach_pid(pid).map_err(|e| OpenError::AccessDenied(e.to_string()))?,
+        );
         let mut tasks = vec![task];
         let mut seen = BTreeSet::from([pid]);
         for kid in descendants_except(pid, &seen) {
@@ -288,8 +234,9 @@ impl Events {
             if !seen.insert(pid) {
                 continue;
             }
-            let task =
-                Arc::new(MacosTask::attach_pid(pid).map_err(|e| OpenError::Denied(e.to_string()))?);
+            let task = Arc::new(
+                MacosTask::attach_pid(pid).map_err(|e| OpenError::AccessDenied(e.to_string()))?,
+            );
             tasks.push(task);
         }
         if inherit {
@@ -597,7 +544,7 @@ pub fn launch(
         trace_env,
         false,
     )
-    .map_err(|e| LaunchError::Events(OpenError::Denied(e.to_string())))?;
+    .map_err(|e| LaunchError::Events(OpenError::AccessDenied(e.to_string())))?;
 
     let pid = task.pid();
     let task = Arc::new(task);

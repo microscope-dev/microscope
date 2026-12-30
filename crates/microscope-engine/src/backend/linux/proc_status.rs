@@ -241,49 +241,10 @@ pub fn hex_field(status: &[u8], key: &[u8]) -> Option<u64> {
     u64::from_str_radix(std::str::from_utf8(value).ok()?, 16).ok()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asleep {
-    pub number: u32,
-    pub args: [u64; 6],
-    pub stack_pointer: u64,
-    pub instruction: u64,
-    record: Vec<u8>,
-}
-
-#[cfg(test)]
-impl Asleep {
-    #[must_use]
-    pub fn from_record(record: &[u8]) -> Option<Self> {
-        asleep(record)
-    }
-}
+pub use crate::backend::types::Asleep;
 
 pub fn asleep(record: &[u8]) -> Option<Asleep> {
-    let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
-    let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
-        return None;
-    };
-    let hex = |field: &[u8]| {
-        let digits = field.strip_prefix(b"0x")?;
-        (!digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit))
-            .then(|| u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok())
-            .flatten()
-    };
-    let number = u32::try_from(decimal(number)?).ok()?;
-    if arguments.len() != 6 {
-        return None;
-    }
-    let mut args = [0u64; 6];
-    for (slot, field) in args.iter_mut().zip(arguments) {
-        *slot = hex(field)?;
-    }
-    Some(Asleep {
-        number,
-        args,
-        stack_pointer: hex(stack_pointer)?,
-        instruction: hex(instruction)?,
-        record: record.to_vec(),
-    })
+    Asleep::from_record(record)
 }
 
 pub fn context_switches(status: &[u8]) -> Option<(u64, u64)> {

@@ -20,18 +20,19 @@ use nix::libc;
 
 mod pmu;
 mod target;
+pub use crate::backend::types::{EventOptions, Hold, LaunchError, LaunchOptions, OpenError};
 pub use pmu::{PmuCounters, Source};
 #[cfg(test)]
 use pmu::{compute_amd_backend_l2, compute_intel_backend_l2};
 #[cfg(test)]
 use target::read_maps_bytes_in;
 pub use target::{
-    Attached, AttachedMany, Killer, LaunchError, LaunchGate, LaunchOptions, Launched, ProcessWatch,
-    affinity_cpus, attach, attach_many, attach_many_with_bpf, attach_with_bpf, can_sample_kernel,
-    code_keepers, copy_of, descendants, descendants_except, held_program_bias, identify, launch,
-    mapping_at, mappings, mappings_at, online_cpus, own_vdso, probe_hardware_cycles, program_bias,
-    read_memory, read_memory_each, stored_code, stored_code_of, tsc_anchor, tsc_is_the_clock,
-    unrandomized_bias, write_memory,
+    Attached, AttachedMany, Killer, LaunchGate, Launched, ProcessWatch, affinity_cpus, attach,
+    attach_many, attach_many_with_bpf, attach_with_bpf, can_sample_kernel, code_keepers, copy_of,
+    descendants, descendants_except, held_program_bias, identify, launch, mapping_at, mappings,
+    mappings_at, online_cpus, own_vdso, probe_hardware_cycles, program_bias, read_memory,
+    read_memory_each, stored_code, stored_code_of, tsc_anchor, tsc_is_the_clock, unrandomized_bias,
+    write_memory,
 };
 use target::{
     Leased, OpenedRings, READER_TICK, StopReader, affinity_cpus_many, attr, collection_buffer,
@@ -39,83 +40,6 @@ use target::{
     open_rings_with_precision, open_rings_with_precision_bpf, raise_descriptor_limit, reader_wait,
     sideband_attr, source_attr, threads,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventOptions {
-    pub source: Source,
-
-    /// Optional additional sampling sources multiplexed into the same per-CPU
-    /// rings (indexed 1, 2, ... in recorded `sample_events`).
-    pub extra_sources: Vec<Source>,
-
-    pub stack_bytes: u32,
-
-    /// Whether a BPF program copies the stacks, so that perf need not.
-    pub bpf_stacks: bool,
-
-    pub kernel: bool,
-
-    pub ring_pages: usize,
-
-    pub switches: bool,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum OpenError {
-    #[error(
-        "the kernel does not let this user sample the program (perf_event_paranoid is {paranoid}): {error}\n  \
-         Grant profiling capabilities once:\n    \
-         {}\n  \
-         Add cap_sys_ptrace if attaching to another user's process or using --snapshots.\n  \
-         Or lower kernel.perf_event_paranoid, or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON.",
-        super::syscalls::bpf::setcap_command()
-    )]
-    Denied {
-        paranoid: String,
-        error: std::io::Error,
-    },
-
-    #[error("opening a perf event on CPU {cpu} failed: {error}")]
-    Event { cpu: u32, error: std::io::Error },
-
-    #[error(
-        "hardware PMU counter is unavailable on this host/VM (try --event cpu-clock or --event page-faults): {error}"
-    )]
-    HardwareUnavailable { error: std::io::Error },
-
-    #[error("mapping a perf ring failed: {0}")]
-    Ring(std::io::Error),
-
-    #[error(
-        "this user's memory for perf rings is in use: {pages} pages per CPU, the fewest that hold two samples, do not fit"
-    )]
-    RingBudget { pages: usize },
-
-    #[error("creating the perf reader's wakeup failed: {0}")]
-    Handoff(std::io::Error),
-
-    #[error("reading the online CPUs failed: {0}")]
-    Cpus(std::io::Error),
-
-    #[error("invalid --cpu selection: {0}")]
-    CpuRequest(String),
-
-    #[error("pinning the target to CPUs {cpus} failed: {error}")]
-    Pin { cpus: String, error: std::io::Error },
-
-    #[error("the process cannot be read: {0}")]
-    NoProcess(std::io::Error),
-
-    #[error(
-        "sampling {threads} threads on {cpus} CPUs takes {events} events, more than the budget of {budget}"
-    )]
-    TooManyEvents {
-        threads: usize,
-        cpus: usize,
-        events: usize,
-        budget: usize,
-    },
-}
 
 #[derive(Debug)]
 pub struct Events {
@@ -250,24 +174,13 @@ impl Queue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hold {
-    Snapshot,
-
-    Behind,
-
-    Ended,
-
-    Budget,
-}
-
 /// Bitmask of active pause reasons (`Hold`); sampling stays disabled until all holders release.
 ///
 /// Tracks `[start, end]` intervals while `Hold::Behind` is set so profile analysis can account
 /// for backpressure pauses.
 #[derive(Debug, Default)]
 struct Gate {
-    held: u8,
+    held: u32,
 
     behind: Option<u64>,
     spans: Vec<(u64, u64)>,
@@ -285,7 +198,7 @@ impl Gate {
         );
 
         let was = self.held == 0;
-        self.held ^= 1 << who as u8;
+        self.held ^= who.bit();
         self.paused |= was && who != Hold::Ended;
         if who == Hold::Behind {
             if held {
@@ -300,7 +213,7 @@ impl Gate {
     }
 
     const fn holds(&self, who: Hold) -> bool {
-        self.held & 1 << who as u8 != 0
+        self.held & who.bit() != 0
     }
 
     fn take_spans(&mut self, until: Option<u64>) -> Vec<(u64, u64)> {
