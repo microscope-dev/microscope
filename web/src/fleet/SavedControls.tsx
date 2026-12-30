@@ -531,6 +531,7 @@ export function SavedControls(props: {
               cancelFirst
               busy={investigate.busy()}
               error={investigate.error()}
+              bodyClass={styles.dialogForm}
               actionsClass={styles.actions}
               onConfirm={() => void investigate.start()}
             >

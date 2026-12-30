@@ -20,6 +20,7 @@ export interface ConfirmDialogProps {
   onConfirm: () => void;
   focusCancel?: boolean;
   cancelFirst?: boolean;
+  bodyClass?: string | undefined;
   actionsClass?: string | undefined;
   children?: JSX.Element;
 }
@@ -42,8 +43,8 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
       {props.confirmLabel}
     </Button>
   );
-  return (
-    <Dialog open={props.open} onClose={props.onClose} title={props.title}>
+  const content = () => (
+    <>
       {props.children}
       <FormError error={props.error ?? null} />
       <div class={props.actionsClass ?? styles.actions}>
@@ -60,6 +61,13 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
           {confirm()}
         </Show>
       </div>
+    </>
+  );
+  return (
+    <Dialog open={props.open} onClose={props.onClose} title={props.title}>
+      <Show when={props.bodyClass} fallback={content()}>
+        {(cls) => <div class={cls()}>{content()}</div>}
+      </Show>
     </Dialog>
   );
 }
@@ -88,7 +96,7 @@ export function TypedConfirmDialog(props: TypedConfirmDialogProps) {
       if (open) setTyped("");
     },
   );
-  const matches = () => typed() === props.expected;
+  const matches = () => typed().trim() === props.expected;
   return (
     <Dialog open={props.open} onClose={props.onClose} title={props.title}>
       <form

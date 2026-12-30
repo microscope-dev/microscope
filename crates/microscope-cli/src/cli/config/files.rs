@@ -91,13 +91,11 @@ pub fn parse_override(text: &str) -> Result<Override, String> {
             value: value.clone(),
         };
         let table = toml::Value::Table(overrides_table(&[set]));
-        serde_path_to_error::deserialize::<_, Config>(table)
-            .map(drop)
-            .map_err(|err| {
-                let msg = err.into_inner().message().to_owned();
-                let is_type = msg.starts_with("invalid type:");
-                (is_type, msg)
-            })
+        table.try_into::<Config>().map(drop).map_err(|err| {
+            let msg = err.message().to_owned();
+            let is_type = msg.starts_with("invalid type:");
+            (is_type, msg)
+        })
     };
 
     let value = match typed.map(|typed| fits(&typed).map(|()| typed)) {
