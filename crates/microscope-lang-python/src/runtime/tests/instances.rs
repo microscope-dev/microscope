@@ -142,35 +142,6 @@ fn code_object(process: &mut Process, types: &Types, name: &str, first_line: u32
     code
 }
 
-pub(super) enum Slot {
-    Empty,
-    Item(u64),
-}
-
-pub(super) fn set_object(process: &mut Process, ty: VirtualAddress, slots: &[Slot]) -> u64 {
-    let object = process.object(ty, 48);
-    let stride = process.offset(Field::SetEntrySize);
-    let table = process.alloc(stride * slots.len() as u64);
-    let mut used = 0;
-
-    for (index, slot) in slots.iter().enumerate() {
-        let entry = table + stride * index as u64;
-        match *slot {
-            Slot::Empty => {}
-            Slot::Item(key) => {
-                used += 1;
-                process.word(entry, Field::SetEntryKey, key);
-                process.word(entry, Field::SetEntryHash, 1);
-            }
-        }
-    }
-
-    process.word(object, Field::SetUsed, used);
-    process.word(object, Field::SetMask, slots.len() as u64 - 1);
-    process.word(object, Field::SetTable, table);
-    object
-}
-
 fn attributes_of(children: &[InterpretedChild]) -> Vec<(String, String)> {
     children
         .iter()

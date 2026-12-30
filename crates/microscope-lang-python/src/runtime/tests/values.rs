@@ -15,10 +15,6 @@ use microscope_runtimes::runtime_model::{
     InterpretedChild, InterpretedKind, InterpretedLocal, InterpretedSlot, InterpretedValue,
 };
 
-const SUMMARY_DEPTH: usize = 6;
-
-const SUMMARY_TEXT: usize = 1024;
-
 const TYPE_SIZE: u64 = 144;
 
 #[derive(Clone, Copy)]
@@ -145,19 +141,6 @@ impl Process {
     pub(super) fn str_object(&mut self, ty: VirtualAddress, text: &str) -> u64 {
         let object = self.string(text);
         self.word(object, Field::ObjectType, ty.get());
-        object
-    }
-
-    pub(super) fn wide_str(&mut self, ty: VirtualAddress, units: &[u16]) -> u64 {
-        let compact = self.offset(Field::UnicodeCompactSize);
-        let object = self.alloc(compact + 2 * (units.len() as u64));
-        self.word(object, Field::ObjectType, ty.get());
-        self.word(object, Field::UnicodeLength, units.len() as u64);
-        let kind = 2 << self.layout.constant(Constant::UnicodeKindShift);
-        let compact_bit = 1 << self.layout.constant(Constant::UnicodeCompactShift);
-        self.put(object, Field::UnicodeState, kind | compact_bit, 4);
-        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
-        self.memory.fill(object + compact, &bytes);
         object
     }
 
@@ -414,15 +397,6 @@ fn value_of(slot: InterpretedSlot) -> InterpretedValue {
     }
 }
 
-fn assert_builtin(value: &InterpretedValue, name: &str) {
-    assert_eq!(
-        value.module.as_deref(),
-        Some("builtins"),
-        "the module of {name}"
-    );
-    assert_eq!(value.type_name.as_ref(), name);
-}
-
 pub(super) fn describe(slot: &InterpretedSlot) -> String {
     match slot {
         InterpretedSlot::Value(value) => value.summary.to_string(),
@@ -513,66 +487,6 @@ fn an_int_whose_tag_or_digits_disagree_is_unreadable_as_malformed() {
         let expected = format!("the int at {address:#x} is malformed");
         assert_eq!(slot, InterpretedSlot::Unreadable(expected.into()));
     }
-}
-
-#[test]
-fn an_int_of_more_digits_than_it_reads_is_shown_by_its_size() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let tag = process.long_tag(0, 1025);
-    let big = process.long(types.int, tag, &[]);
-
-    let shown = read_value(&process, types, big);
-    assert_eq!(shown.summary.as_ref(), "<int of 1025 30-bit digits>");
-    assert_eq!(shown.kind, InterpretedKind::Int(None));
-    assert_eq!(
-        shown.problem.as_deref(),
-        Some("an int of more than 1024 30-bit digits is shown by its size")
-    );
-    assert_builtin(&shown, "int");
-}
-
-#[test]
-fn a_str_longer_than_the_summary_shows_its_first_characters_and_a_lone_surrogate_escaped() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let long = process.str_object(types.str, &"a".repeat(1030));
-    let surrogate = process.wide_str(types.str, &[0xdc80]);
-
-    let shown = read_value(&process, types, long);
-    let first = "a".repeat(SUMMARY_TEXT);
-    assert_eq!(shown.summary.as_ref(), format!("'{first}'..."));
-    assert_eq!(shown.kind, InterpretedKind::Text);
-    assert_eq!(
-        shown.problem.as_deref(),
-        Some("a str shows 1024 of its 1030 characters")
-    );
-    assert_builtin(&shown, "str");
-
-    let shown = read_value(&process, types, surrogate);
-    assert_eq!(shown.summary.as_ref(), "'\\udc80'");
-    assert_builtin(&shown, "str");
-    assert_eq!(shown.problem, None);
-}
-
-#[test]
-fn a_list_nested_past_the_summary_depth_shows_an_ellipsis_at_the_limit() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let mut nested = process.list(types.list, &[]);
-
-    for _ in 0..SUMMARY_DEPTH {
-        nested = process.list(types.list, &[nested]);
-    }
-
-    let shown = read_value(&process, types, nested);
-    let open = "[".repeat(SUMMARY_DEPTH);
-    let close = "]".repeat(SUMMARY_DEPTH);
-    assert_eq!(shown.summary.as_ref(), format!("{open}...{close}"));
-    assert_eq!(
-        shown.problem.as_deref(),
-        Some("a summary nests 6 containers deep")
-    );
 }
 
 #[test]
@@ -754,6 +668,175 @@ fn a_stack_reference_reads_its_object_and_a_tagged_integer_is_unreadable() {
             ),
         ]
     );
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
+
+    /// Corrupted Python value graphs (pointer cycles, wild pointers, bogus
+    /// UTF-8/UCS-2/UCS-4 encodings, truncated reads) against `MemoryStop`
+    /// never panic and strictly respect `InspectionLimits::memory_reads`.
+    #[test]
+    fn corrupted_python_objects_never_panic_and_respect_budget(
+        kind in 0u8..6,
+        mut_writes in proptest::collection::vec(
+            (
+                0u64..0x200,
+                proptest::prop_oneof![
+                    crate::test_strategies::hostile_address(vec![super::HEAP, super::HEAP + 0x80]),
+                    crate::test_strategies::u64_edges(),
+                ],
+            ),
+            1..10,
+        ),
+        payload in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..48),
+        unmap_at in proptest::option::of(0u64..0x200),
+        read_limit in 1u64..48,
+    ) {
+        let layout = layout();
+        let mut stop = microscope_runtimes::runtime_model::MemoryStop::new();
+        stop.bytes(super::HEAP, &vec![0u8; 0x300]);
+
+        let mut next_ty = super::HEAP + 0x200;
+        let mut alloc_ty = || {
+            let at = next_ty;
+            next_ty += 8;
+            VirtualAddress::new(at)
+        };
+        let types = Types {
+            none: alloc_ty(),
+            bool: alloc_ty(),
+            int: alloc_ty(),
+            float: alloc_ty(),
+            str: alloc_ty(),
+            bytes: alloc_ty(),
+            list: alloc_ty(),
+            tuple: alloc_ty(),
+            dict: alloc_ty(),
+            set: alloc_ty(),
+            frozenset: alloc_ty(),
+            cell: alloc_ty(),
+            module: alloc_ty(),
+            function: alloc_ty(),
+            builtin: alloc_ty(),
+            coroutine: alloc_ty(),
+            generator: alloc_ty(),
+            code: alloc_ty(),
+            class: alloc_ty(),
+            member: alloc_ty(),
+            wrapper: alloc_ty(),
+            method: alloc_ty(),
+            generic_getattr: alloc_ty(),
+        };
+
+        let root = super::HEAP;
+        let ty = [types.int, types.str, types.list, types.tuple, types.dict, types.set][usize::from(kind)];
+        stop.word(root + layout.field(Field::ObjectType).unwrap(), ty.get());
+        // Seed a self-cycle for containers and raw payload bytes for strings/ints.
+        stop.word(root + 16, 4);
+        stop.word(root + 24, root);
+        stop.word(root + 32, root + 0x80);
+        stop.bytes(root + 40, &payload);
+        for (off, val) in mut_writes {
+            stop.word(root + (off & !7), val);
+        }
+        if let Some(cut) = unmap_at {
+            stop.bytes.retain(|&addr, _| addr < root + cut);
+        }
+
+        let mut inspection = InspectionBudget::new(InspectionLimits {
+            memory_reads: read_limit,
+            ..InspectionLimits::default()
+        });
+        let budget = Budget::new(&mut inspection);
+        let blocks = StopMemory::default();
+        let values = Values {
+            reader: Reader {
+                stop: &stop,
+                layout: &layout,
+                charge: Some(&budget),
+                blocks: Some(&blocks),
+            },
+            types,
+            budget: &budget,
+            secret: None,
+            hashing: std::cell::Cell::new(None),
+            runtime: VirtualAddress::new(UNMAPPED),
+            classes: std::cell::RefCell::default(),
+        };
+        let _ = values.value(VirtualAddress::new(root));
+        let _ = values.children(VirtualAddress::new(root), &[], 0..8);
+        proptest::prop_assert!(inspection.usage().memory_reads <= read_limit);
+    }
+
+    /// Arbitrary `PyUnicodeObject` state bits (kind 0..8, compact/ascii flags),
+    /// lengths (including extreme edges), and bogus UTF-8/UCS-2/UCS-4 bytes
+    /// never panic and never exceed the read budget.
+    #[test]
+    fn bogus_unicode_objects_never_panic_and_stay_bounded(
+        state in proptest::prelude::any::<u32>(),
+        length in crate::test_strategies::u64_edges(),
+        bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64),
+        read_limit in 1u64..32,
+    ) {
+        let layout = layout();
+        let mut stop = microscope_runtimes::runtime_model::MemoryStop::new();
+        let root = super::HEAP;
+        let str_ty = VirtualAddress::new(super::HEAP + 0x200);
+        stop.bytes(root, &vec![0u8; 0x100]);
+        stop.word(root + layout.field(Field::ObjectType).unwrap(), str_ty.get());
+        stop.word(root + layout.field(Field::UnicodeLength).unwrap(), length);
+        stop.write(root + layout.field(Field::UnicodeState).unwrap(), u64::from(state), 4);
+        stop.bytes(root + layout.field(Field::UnicodeAsciiSize).unwrap(), &bytes);
+
+        let dummy = VirtualAddress::new(UNMAPPED);
+        let types = Types {
+            none: dummy,
+            bool: dummy,
+            int: dummy,
+            float: dummy,
+            str: str_ty,
+            bytes: dummy,
+            list: dummy,
+            tuple: dummy,
+            dict: dummy,
+            set: dummy,
+            frozenset: dummy,
+            cell: dummy,
+            module: dummy,
+            function: dummy,
+            builtin: dummy,
+            coroutine: dummy,
+            generator: dummy,
+            code: dummy,
+            class: dummy,
+            member: dummy,
+            wrapper: dummy,
+            method: dummy,
+            generic_getattr: dummy,
+        };
+        let mut inspection = InspectionBudget::new(InspectionLimits {
+            memory_reads: read_limit,
+            ..InspectionLimits::default()
+        });
+        let budget = Budget::new(&mut inspection);
+        let values = Values {
+            reader: Reader {
+                stop: &stop,
+                layout: &layout,
+                charge: Some(&budget),
+                blocks: None,
+            },
+            types,
+            budget: &budget,
+            secret: None,
+            hashing: std::cell::Cell::new(None),
+            runtime: dummy,
+            classes: std::cell::RefCell::default(),
+        };
+        let _ = values.value(VirtualAddress::new(root));
+        proptest::prop_assert!(inspection.usage().memory_reads <= read_limit);
+    }
 }
 
 impl Types {

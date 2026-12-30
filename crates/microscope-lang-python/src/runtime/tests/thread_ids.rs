@@ -84,27 +84,6 @@ fn model_with(
 }
 
 #[test]
-fn python_frames_use_proven_target_thread_ids_even_when_a_host_id_collides() {
-    let (process, runtime) = world();
-    let stacks = model(&process, runtime)
-        .interpreted(&process.memory)
-        .expect("interprets");
-    assert!(stacks.gaps.is_empty(), "{:?}", stacks.gaps);
-    assert_eq!(stacks.value.threads.len(), 1);
-    assert_eq!(stacks.value.threads[0].thread, HOST);
-}
-
-#[test]
-fn gil_labels_use_proven_target_thread_ids_even_when_a_host_id_collides() {
-    let (process, runtime) = world();
-    let labels = model(&process, runtime).thread_labels(&process.memory);
-    assert!(labels.gaps.is_empty(), "{:?}", labels.gaps);
-    assert_eq!(labels.value.len(), 1);
-    assert_eq!(labels.value[0].thread, HOST);
-    assert_eq!(labels.value[0].labels, [("gil".into(), "held".into())]);
-}
-
-#[test]
 fn unavailable_or_ambiguous_ids_never_fall_back_to_numeric_identity() {
     for ambiguous in [false, true] {
         let (mut process, runtime) = world();

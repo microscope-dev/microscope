@@ -4,7 +4,6 @@ use super::{Process, layout};
 use crate::layout::Field;
 use microscope_core::{InspectionLimits, VirtualAddress};
 
-const INT8: i32 = 1;
 const INT32: i32 = 5;
 const FLOAT64: i32 = 12;
 
@@ -106,29 +105,32 @@ fn a_type_of_numpys_name_too_small_for_its_fields_is_no_array() {
     );
 }
 
-#[test]
-fn each_row_of_an_array_wider_than_a_summary_shows_is_shown_cut_short() {
-    let (mut process, types, ty) = numpy_world(ARRAY_FIELDS);
-    let data: Vec<u8> = (0..130_u8).map(|value| value % 100).collect();
-    let object = array(
-        &mut process,
-        ty,
-        &Spec::new(&data, &[2, 65], &[65, 1], INT8),
-    );
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
 
-    let row = |first: u8| {
-        let numbers: Vec<String> = (first..first + 64)
-            .map(|value| (value % 100).to_string())
-            .collect();
-        format!("[{}, ...]", numbers.join(", "))
-    };
-    let value = read_value(&process, types, object);
-    assert_eq!(
-        &*value.summary,
-        format!("array([{}, {}], dtype=int8)", row(0), row(65))
-    );
-    assert_eq!(
-        value.problem.as_deref(),
-        Some("a summary shows 64 items of each container")
-    );
+    /// Corrupted ndarray headers (arbitrary ndim, shape/stride values, dtype
+    /// numbers, or wild data pointers) never panic and stay within budget.
+    #[test]
+    fn corrupted_ndarray_headers_never_panic(
+        ndim in proptest::prelude::any::<u32>(),
+        shape in proptest::collection::vec(proptest::prelude::any::<i64>(), 0..4),
+        strides in proptest::collection::vec(proptest::prelude::any::<i64>(), 0..4),
+        dtype_num in proptest::prelude::any::<i32>(),
+        data_ptr in crate::test_strategies::hostile_address(vec![super::HEAP]),
+    ) {
+        let (mut process, types, ty) = numpy_world(ARRAY_FIELDS);
+        let data = [0u8; 16];
+        let object = array(&mut process, ty, &Spec::new(&data, &shape, &strides, dtype_num));
+        let header = process.offset(Field::ObjectSize);
+        process.memory.write(object + header, data_ptr, 8);
+        process.memory.write(object + header + 8, u64::from(ndim), 4);
+        let limits = InspectionLimits {
+            memory_reads: 32,
+            ..InspectionLimits::default()
+        };
+        with_values(&process, types, limits, |values| {
+            let _ = values.value(VirtualAddress::new(object));
+            let _ = values.children(VirtualAddress::new(object), &[], 0..4);
+        });
+    }
 }

@@ -191,27 +191,28 @@ fn incomplete_lists_overlapping_fields_and_uninitialized_runtimes_are_refused() 
 #[test]
 fn another_interpreter_or_an_ambiguous_native_thread_is_refused() {
     let (mut process, runtime, first, _) = target();
-    let state = process.thread_state(0, 0x6000, 300);
-    let second_interpreter = process.interpreter(1, 0, state);
     let first_interpreter = threads::thread_states(&process.reader(), VirtualAddress::new(runtime))
         .unwrap()
         .0[0]
         .interpreter_state
         .get();
-    process.word(
-        first_interpreter,
-        Field::InterpreterNext,
-        second_interpreter,
-    );
-    assert!(
-        request(&process, runtime, "/a.py", &[100])
-            .unwrap_err()
-            .contains("multiple interpreters")
-    );
+    for state in [process.thread_state(0, 0x6000, 300), 0] {
+        let second_interpreter = process.interpreter(1, 0, state);
+        process.word(
+            first_interpreter,
+            Field::InterpreterNext,
+            second_interpreter,
+        );
+        assert!(
+            request(&process, runtime, "/a.py", &[100])
+                .unwrap_err()
+                .contains("multiple interpreters")
+        );
+    }
     process.word(first_interpreter, Field::InterpreterNext, 0);
-    process.word(first, Field::ThreadNext, state);
-    process.word(state, Field::ThreadNativeId, 100);
 
+    let dup = process.thread_state(0, 0x6000, 100);
+    process.word(first, Field::ThreadNext, dup);
     for candidates in [&[100][..], &[100, 200][..]] {
         let result = super::super::injection::plan(
             &process.reader(),
@@ -230,7 +231,7 @@ fn another_interpreter_or_an_ambiguous_native_thread_is_refused() {
 }
 
 #[test]
-fn reserved_control_flags_are_malformed_rather_than_waiting_or_busy() {
+fn reserved_control_flags_finalization_and_oversized_buffers_are_refused() {
     let (mut process, runtime, first, _) = target();
     let interpreter = threads::thread_states(&process.reader(), VirtualAddress::new(runtime))
         .unwrap()
@@ -243,33 +244,17 @@ fn reserved_control_flags_are_malformed_rather_than_waiting_or_busy() {
         assert!(reason.contains("invalid"), "{reason}");
         process.memory.write(address, reset, 4);
     }
-}
-
-#[test]
-fn an_interpreter_without_threads_still_counts_as_another_interpreter() {
-    let (mut process, runtime, _, _) = target();
-    let empty = process.interpreter(1, 0, 0);
-    let first = threads::thread_states(&process.reader(), VirtualAddress::new(runtime))
-        .unwrap()
-        .0[0]
-        .interpreter_state
-        .get();
-    process.word(first, Field::InterpreterNext, empty);
-    assert!(
-        request(&process, runtime, "/a.py", &[100])
-            .unwrap_err()
-            .contains("multiple interpreters")
-    );
-}
-
-#[test]
-fn finalization_is_refused_even_while_the_initialized_flag_is_still_set() {
-    let (mut process, runtime, _, _) = target();
     process.word(runtime, Field::RuntimeFinalizing, 0x4000);
     assert!(
         request(&process, runtime, "/a.py", &[100])
             .unwrap_err()
             .contains("finalizing")
+    );
+    let (big_process, big_runtime, _, _) = shaped(8192, 5000);
+    assert!(
+        request(&big_process, big_runtime, "/a.py", &[100])
+            .unwrap_err()
+            .contains("buffer")
     );
 }
 
@@ -362,16 +347,6 @@ fn initialization_and_no_candidate_are_typed_waits() {
             &[candidate(100, 100)]
         ),
         Err(AgentFailure::Initializing)
-    );
-}
-
-#[test]
-fn a_path_buffer_larger_than_the_read_limit_is_refused_even_if_it_fits_the_thread() {
-    let (process, runtime, _, _) = shaped(8192, 5000);
-    assert!(
-        request(&process, runtime, "/a.py", &[100])
-            .unwrap_err()
-            .contains("buffer")
     );
 }
 
