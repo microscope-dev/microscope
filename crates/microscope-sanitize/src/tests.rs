@@ -1,3 +1,4 @@
+use microscope_capture::capture::fixture::CaptureFixture;
 use proptest::prelude::*;
 
 use super::*;
@@ -264,8 +265,8 @@ fn multi_word_secret_arguments_and_commands_are_fully_redacted() {
         )
     );
 
-    let mut builder = microscope_capture::capture::builder::CaptureBuilder::new();
-    builder.setting(
+    let mut f = CaptureFixture::empty();
+    f.setting(
         "arguments 42",
         &serde_json::to_string(&[
             "app",
@@ -275,13 +276,13 @@ fn multi_word_secret_arguments_and_commands_are_fully_redacted() {
             "db.example",
         ])
         .expect("json args"),
-    );
-    builder.setting(
+    )
+    .setting(
         "command 42",
         "app --password correct horse battery --host db.example",
     );
     let data = microscope_capture::object::ChunkData {
-        capture: builder.finish(),
+        capture: f.finish(),
         chunks: Vec::new(),
         dimensions: Vec::new(),
         sanitizer_counts: Vec::new(),
@@ -324,19 +325,19 @@ fn multi_word_secret_arguments_and_commands_are_fully_redacted() {
         )
     );
 
-    let mut b2 = microscope_capture::capture::builder::CaptureBuilder::new();
-    b2.setting(
+    let mut f2 = CaptureFixture::empty();
+    f2.setting(
         "arguments 7",
         &serde_json::to_string(&["curl", "-H", "Authorization:", "Bearer", "split_secret_xyz"])
             .expect("json"),
-    );
-    b2.setting(
+    )
+    .setting(
         "command 7",
         "curl -H Authorization: Bearer split_secret_xyz",
     );
     let clean2 = sanitize_chunk(
         microscope_capture::object::ChunkData {
-            capture: b2.finish(),
+            capture: f2.finish(),
             chunks: Vec::new(),
             dimensions: Vec::new(),
             sanitizer_counts: Vec::new(),
@@ -412,22 +413,21 @@ proptest! {
 
 #[test]
 fn diagnostic_setting_keys_respect_module_path_policy() {
-    use microscope_capture::capture::builder::CaptureBuilder;
     use microscope_capture::capture::file::{read as read_capture, write as write_capture};
 
     let secret_path = "/home/alice/secret-checkout/bin/app";
-    let mut builder = CaptureBuilder::new();
-    builder.setting("program", secret_path);
-    builder.setting(
-        &format!("debug information {secret_path}"),
-        "incomplete: missing locals",
-    );
-    builder.setting(
-        &format!("image cache {secret_path}"),
-        &format!("cannot write in {secret_path}.cache"),
-    );
-    builder.module(secret_path, None, [1; 16], 4096);
-    let capture = builder.finish();
+    let mut f = CaptureFixture::empty();
+    f.setting("program", secret_path)
+        .setting(
+            &format!("debug information {secret_path}"),
+            "incomplete: missing locals",
+        )
+        .setting(
+            &format!("image cache {secret_path}"),
+            &format!("cannot write in {secret_path}.cache"),
+        );
+    f.module(secret_path, None, [1; 16], 4096);
+    let capture = f.finish();
 
     let rule = Rule::new(&RuleSpec {
         name: "hash-module-paths".into(),
@@ -465,25 +465,25 @@ fn diagnostic_setting_keys_respect_module_path_policy() {
 
 #[test]
 fn repeated_sanitization_is_idempotent_across_actions() {
-    use microscope_capture::capture::builder::CaptureBuilder;
     use microscope_capture::capture::records::MarkerKind;
 
-    let mut builder = CaptureBuilder::new();
-    builder.setting("program", "/home/alice/private/app");
-    builder.setting(
-        "arguments 0",
-        r#"["/home/alice/private/app","--token","ghp_1234567890abcdef1234567890abcdef1234","--cust","cust_999888"]"#,
-    );
-    builder.setting(
-        "command 0",
-        "/home/alice/private/app --token ghp_1234567890abcdef1234567890abcdef1234 --cust cust_999888",
-    );
-    builder.module("/home/alice/private/app", None, [2; 16], 4096);
-    builder.marker(100, MarkerKind::Message, "héllöwörldabcd");
-    builder.marker(200, MarkerKind::Message, "résumé_secret_1234");
-    builder.marker(300, MarkerKind::Message, "card=123456789012");
-    builder.marker(400, MarkerKind::Message, "reference=1234567890-12");
-    let raw = builder.finish();
+    let mut f = CaptureFixture::empty();
+    f.setting("program", "/home/alice/private/app")
+        .setting(
+            "arguments 0",
+            r#"["/home/alice/private/app","--token","ghp_1234567890abcdef1234567890abcdef1234","--cust","cust_999888"]"#,
+        )
+        .setting(
+            "command 0",
+            "/home/alice/private/app --token ghp_1234567890abcdef1234567890abcdef1234 --cust cust_999888",
+        );
+    f.module("/home/alice/private/app", None, [2; 16], 4096);
+    let b = f.builder_mut();
+    b.marker(100, MarkerKind::Message, "héllöwörldabcd");
+    b.marker(200, MarkerKind::Message, "résumé_secret_1234");
+    b.marker(300, MarkerKind::Message, "card=123456789012");
+    b.marker(400, MarkerKind::Message, "reference=1234567890-12");
+    let raw = f.finish();
 
     let rules = vec![
         Rule::new(&RuleSpec {
@@ -642,16 +642,154 @@ proptest! {
 
 #[test]
 fn sanitize_capture_scrubs_secrets_and_counts_firings() {
-    let mut builder = microscope_capture::capture::builder::CaptureBuilder::new();
-    builder.setting(
+    let mut f = CaptureFixture::empty();
+    f.setting(
         "arguments 0",
         "app --token=ghp_1234567890abcdef1234567890abcdef1234",
     );
-    let capture = builder.finish();
+    let capture = f.finish();
     let sanitizer = Sanitizer::new(&Builtin::ALL, Vec::new(), HashKey::new(b"test-key"));
     let cleaned = sanitize_capture(capture, &sanitizer);
     assert!(cleaned.total_fired() > 0);
     let args = cleaned.capture.setting("arguments 0").unwrap();
     assert!(!args.contains("ghp_1234567890abcdef1234567890abcdef1234"));
     assert!(args.contains("[redacted]"));
+}
+
+proptest! {
+    #[test]
+    fn prop_sanitize_capture_is_idempotent_clean_and_leaks_zero_secrets(
+        use_all_builtins in any::<bool>(),
+        with_custom_rules in any::<bool>(),
+        gh_tok in "ghp_[A-Za-z0-9]{36}",
+        aws_key in "AKIA[0-9A-Z]{16}",
+        slack_tok in "xoxb-[0-9]{10}-[a-z]{10}",
+        db_pass in "[A-Za-z0-9]{10,16}",
+        bearer_tok in "[A-Za-z0-9_-]{14,22}",
+        tenant_id in "tenant_[0-9]{8}",
+    ) {
+        use microscope_capture::capture::records::{
+            CallOutcome, MarkerKind, NONE, NoteKind, Syscall, SyscallNote, Zone,
+        };
+
+        let mut f = CaptureFixture::new();
+        let argv = serde_json::to_string(&[
+            "/usr/bin/app",
+            "--token",
+            &gh_tok,
+            "--password",
+            &db_pass,
+            "--tenant",
+            &tenant_id,
+        ])
+        .expect("json argv");
+        f.setting("arguments 0", &argv)
+            .setting(
+                "command 0",
+                &format!("/usr/bin/app --token {gh_tok} --password {db_pass} --tenant {tenant_id}"),
+            )
+            .sample_stack(&["hot_loop", "main"], 1_000_000);
+
+        let tid = f.default_thread();
+        let pid = f.default_process();
+        let module = f.default_module();
+        let b = f.builder_mut();
+        let site = b.site("handle", "src/main.rs", 12, module, 1);
+        let zone_val = b.string(&format!("postgres://svc:{db_pass}@db.internal:5432/app"));
+        b.zone(
+            tid,
+            Zone {
+                start: 1_000_001_000,
+                end: 1_000_002_000,
+                site,
+                flags: 0,
+                value: zone_val,
+            },
+        );
+        b.thread_marker(
+            (tid, site),
+            1_000_001_500,
+            MarkerKind::Message,
+            Some(&format!("Authorization: Bearer {bearer_tok} {slack_tok}")),
+        );
+        let blob = CaptureFixture::syscall_blob(1, 1, format!("key {aws_key} body").as_bytes());
+        b.syscall(
+            Syscall {
+                entered: 1_000_001_100,
+                exited: 1_000_001_200,
+                ret: 32,
+                args: [3, 0x1000, 32, 0, 0, 0],
+                thread: tid,
+                number: 0,
+                stack: NONE,
+                captures: NONE,
+                captures_len: 0,
+                abi: 0,
+                outcome: CallOutcome::Returned as u8,
+                flags: 0,
+            },
+            &blob,
+        );
+        let note_text = b.string(&format!("/tmp/req?api_key={db_pass}"));
+        b.syscall_note(
+            SyscallNote {
+                time: 1_000_001_300,
+                value: 3,
+                extra: 0,
+                thread: tid,
+                process: pid,
+                text: note_text,
+                stack: NONE,
+                blob: NONE,
+                blob_len: 0,
+                calls: 0,
+                kind: NoteKind::Descriptor as u8,
+                flags: 0,
+            },
+            format!("payload {aws_key}").as_bytes(),
+        );
+        let raw = f.finish();
+
+        let builtins: &[Builtin] = if use_all_builtins {
+            &Builtin::ALL
+        } else {
+            &Builtin::DEFAULT
+        };
+        let custom = if with_custom_rules {
+            vec![
+                Rule::new(&RuleSpec {
+                    name: "hash-tenant".into(),
+                    fields: vec!["process.args".into()],
+                    pattern: r"tenant_[0-9]{8}".into(),
+                    action: Action::Hash,
+                })
+                .expect("rule"),
+            ]
+        } else {
+            Vec::new()
+        };
+        let policy = Sanitizer::new(builtins, custom, HashKey::new(b"prop-key"));
+
+        let pass1 = sanitize_capture(raw, &policy);
+        prop_assert_eq!(pass1.capture.validate(), Ok(()));
+        prop_assert!(
+            capture_is_clean_for_sanitizer(&pass1.capture, &policy),
+            "sanitized capture must pass cleanliness check"
+        );
+
+        let pass2 = sanitize_capture(pass1.capture.clone(), &policy);
+        prop_assert_eq!(pass2.total_fired(), 0, "second pass must not re-fire");
+        prop_assert_eq!(&pass2.capture, &pass1.capture, "sanitize_capture must be idempotent");
+
+        let strings = String::from_utf8_lossy(&pass1.capture.strings);
+        let blobs = String::from_utf8_lossy(&pass1.capture.syscall_blobs);
+        for secret in [&gh_tok, &aws_key, &slack_tok, &db_pass, &bearer_tok] {
+            prop_assert!(!strings.contains(secret.as_str()), "secret leaked in strings: {}", secret);
+            prop_assert!(!blobs.contains(secret.as_str()), "secret leaked in blobs: {}", secret);
+        }
+        if with_custom_rules {
+            prop_assert!(!strings.contains(tenant_id.as_str()), "custom secret leaked: {}", tenant_id);
+        }
+        prop_assert!(strings.contains("hot_loop"), "benign function name must survive");
+    }
 }
