@@ -3,9 +3,9 @@ use super::{
     CodeInstanceKind, DwarfError, DwarfSet, EntryProvenance, Files, FunctionId, FunctionInfo,
     Futures, HashMap, HashMapExt, ImageAddress, IndexedParallelIterator, IntoParallelIterator,
     IntoParallelRefIterator, ParallelIterator, PathBuf, Reader, SourceLanguage, SourceLocation,
-    UnitCatalog, collect_targeted_unit_dies, containing_instance, definition_of, describe_unit,
-    die_code_ranges, first_error, future_of, is_type_unit, raw_function, raw_function_with_ranges,
-    string_attribute, unit_dwarf, unit_language,
+    UnitCatalog, any_pc_in_range, collect_targeted_unit_dies, containing_instance, definition_of,
+    describe_unit, die_code_ranges, first_error, future_of, is_type_unit, raw_function,
+    raw_function_with_ranges, string_attribute, unit_dwarf, unit_language,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -963,15 +963,6 @@ pub(super) fn collect_unit_functions<'data>(
     Ok(batch)
 }
 
-#[inline]
-pub(super) fn any_pc_in_range_slice(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
-    if start >= end {
-        return false;
-    }
-    let idx = pcs.partition_point(|pc| pc.get() < start);
-    pcs.get(idx).is_some_and(|pc| pc.get() < end)
-}
-
 /// Demand-driven function DIE collector for lazy symbolication.
 ///
 /// Pass 1 scans primary CUs and materializes ONLY subprograms/inlines whose
@@ -1207,7 +1198,7 @@ pub(super) fn die_matches_pcs<'data>(
         while let Some(range) = list.next()? {
             if dwarf
                 .linked(unit, range)
-                .is_some_and(|range| any_pc_in_range_slice(pcs, range.begin, range.end))
+                .is_some_and(|range| any_pc_in_range(pcs, range.begin, range.end))
             {
                 return Ok(true);
             }
@@ -1224,7 +1215,7 @@ pub(super) fn die_matches_pcs<'data>(
             .attr_address(unit, high)?
             .or_else(|| high.udata_value().and_then(|size| begin.checked_add(size)));
         if let Some(end) = end {
-            return Ok(any_pc_in_range_slice(pcs, begin, end));
+            return Ok(any_pc_in_range(pcs, begin, end));
         }
     }
 
@@ -1387,7 +1378,7 @@ pub(super) fn collect_unit_functions_for_pcs<'data>(
         let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?;
         let hits_pc = ranges
             .iter()
-            .any(|range| any_pc_in_range_slice(pcs, range.start.get(), range.end.get()));
+            .any(|range| any_pc_in_range(pcs, range.start.get(), range.end.get()));
         if ranges.is_empty() || (!hits_pc && !inside_matched_subprogram) {
             continue;
         }

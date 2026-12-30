@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
-use super::{DieWalk, DwarfError, Reader, first_error, unit_failure};
+use super::{
+    DieWalk, DwarfError, Reader, any_pc_in_range, first_error, parse_unit_skeleton, unit_failure,
+};
 use microscope_core::ImageAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,15 +22,6 @@ enum OutwardTarget {
     ImportedUnit(gimli::DebugInfoOffset),
     /// Reference into the `dwz` supplementary DWARF file.
     Supplementary,
-}
-
-#[inline]
-fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
-    if start >= end {
-        return false;
-    }
-    let idx = pcs.partition_point(|pc| pc.get() < start);
-    pcs.get(idx).is_some_and(|pc| pc.get() < end)
 }
 
 /// Checks whether a function/inlined DIE's address ranges intersect `pcs`.
@@ -198,99 +191,12 @@ fn unit_without_line_program<'data>(
     dwarf: &gimli::Dwarf<Reader<'data>>,
     header: gimli::UnitHeader<Reader<'data>>,
 ) -> gimli::Result<(gimli::Unit<Reader<'data>>, Option<u64>)> {
-    let abbreviations = dwarf.abbreviations(&header)?;
-    let mut unit = gimli::Unit {
-        abbreviations,
-        name: None,
-        comp_dir: None,
-        low_pc: 0,
-        str_offsets_base: gimli::DebugStrOffsetsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        addr_base: gimli::DebugAddrBase(0),
-        loclists_base: gimli::DebugLocListsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        rnglists_base: gimli::DebugRngListsBase::default_for_encoding_and_file(
-            header.encoding(),
-            dwarf.file_type,
-        ),
-        line_program: None,
-        dwo_id: match header.type_() {
-            gimli::UnitType::Skeleton(dwo_id) | gimli::UnitType::SplitCompilation(dwo_id) => {
-                Some(dwo_id)
-            }
-            _ => None,
-        },
-        header,
-    };
-
-    let mut low_pc_attr = None;
-    let mut stmt_list = None;
-    let mut entries = unit.header.entries(&unit.abbreviations);
-    if entries.next_dfs()?.is_some()
-        && let Some(root) = entries.current()
-    {
-        for attr in root.attrs() {
-            match (attr.name(), attr.value()) {
-                (gimli::DW_AT_low_pc, value) => low_pc_attr = Some(value),
-                (gimli::DW_AT_stmt_list, gimli::AttributeValue::DebugLineRef(offset)) => {
-                    stmt_list = Some(offset.0 as u64);
-                }
-                (gimli::DW_AT_stmt_list, gimli::AttributeValue::SecOffset(offset)) => {
-                    stmt_list = Some(offset as u64);
-                }
-                (gimli::DW_AT_stmt_list, other) => {
-                    if let Some(offset) = other.udata_value() {
-                        stmt_list = Some(offset);
-                    }
-                }
-                (
-                    gimli::DW_AT_str_offsets_base,
-                    gimli::AttributeValue::DebugStrOffsetsBase(base),
-                ) => {
-                    unit.str_offsets_base = base;
-                }
-                (gimli::DW_AT_str_offsets_base, gimli::AttributeValue::SecOffset(base)) => {
-                    unit.str_offsets_base = gimli::DebugStrOffsetsBase(base);
-                }
-                (
-                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
-                    gimli::AttributeValue::DebugAddrBase(base),
-                ) => unit.addr_base = base,
-                (
-                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
-                    gimli::AttributeValue::SecOffset(base),
-                ) => unit.addr_base = gimli::DebugAddrBase(base),
-                (gimli::DW_AT_loclists_base, gimli::AttributeValue::DebugLocListsBase(base)) => {
-                    unit.loclists_base = base;
-                }
-                (
-                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
-                    gimli::AttributeValue::DebugRngListsBase(base),
-                ) => unit.rnglists_base = base,
-                (
-                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
-                    gimli::AttributeValue::SecOffset(base),
-                ) => unit.rnglists_base = gimli::DebugRngListsBase(base),
-                (gimli::DW_AT_GNU_dwo_id, gimli::AttributeValue::DwoId(dwo_id))
-                    if unit.dwo_id.is_none() =>
-                {
-                    unit.dwo_id = Some(dwo_id);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if let Some(value) = low_pc_attr
-        && let Some(address) = dwarf.attr_address(&unit, value)?
-    {
-        unit.low_pc = address;
-    }
-
+    let (unit, attrs) = parse_unit_skeleton(dwarf, header)?;
+    let stmt_list = attrs.stmt_list.and_then(|value| match value {
+        gimli::AttributeValue::DebugLineRef(offset) => Some(offset.0 as u64),
+        gimli::AttributeValue::SecOffset(offset) => Some(offset as u64),
+        other => other.udata_value(),
+    });
     Ok((unit, stmt_list))
 }
 
@@ -456,150 +362,6 @@ pub(super) fn plan_matched_units<'data>(
     })
 }
 
-/// Runs demand-driven CU selection: wave 0 matches CUs intersecting `pcs`, and
-/// wave 1+ follows only exact referenced DIE offsets (or `DW_TAG_imported_unit`
-/// targets), returning `(selected_units, primary_unit_indices, needs_sup)`.
-#[cfg(test)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "BFS coordinates full wave-0 scans, targeted DIE lookups, and imported-unit expansion"
-)]
-#[expect(
-    clippy::type_complexity,
-    reason = "internal helper returning loaded units, primary CU indices, and supplementary flag"
-)]
-pub(super) fn select_matched_units<'data>(
-    raw_dwarf: &gimli::Dwarf<Reader<'data>>,
-    all_headers: &[gimli::UnitHeader<Reader<'data>>],
-    wave0_indices: BTreeSet<usize>,
-    pcs: &[ImageAddress],
-) -> std::result::Result<
-    (
-        Vec<(usize, gimli::Unit<Reader<'data>>)>,
-        BTreeSet<usize>,
-        bool,
-    ),
-    DwarfError,
-> {
-    let mut header_starts: Vec<(usize, usize)> = all_headers
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, header)| Some((header.debug_info_offset()?.0, idx)))
-        .collect();
-    header_starts.sort_unstable();
-
-    let header_at = |offset: gimli::DebugInfoOffset| -> Option<(usize, gimli::UnitOffset)> {
-        let after = header_starts.partition_point(|&(start, _)| start <= offset.0);
-        let &(start, idx) = header_starts.get(after.checked_sub(1)?)?;
-        let header = all_headers.get(idx)?;
-        let within = offset.to_unit_offset(header)?;
-        (offset.0 - start < header.length_including_self()).then_some((idx, within))
-    };
-
-    let mut primary_units = wave0_indices.clone();
-    let mut full_scanned = BTreeSet::new();
-    let mut visited_dies = BTreeSet::new();
-    let mut loaded_units: BTreeMap<usize, gimli::Unit<Reader<'data>>> = BTreeMap::new();
-    let mut needs_supplementary = false;
-
-    let mut full_wave: Vec<(usize, bool)> =
-        wave0_indices.into_iter().map(|idx| (idx, true)).collect();
-    let mut target_wave: BTreeMap<usize, Vec<gimli::UnitOffset>> = BTreeMap::new();
-
-    while !full_wave.is_empty() || !target_wave.is_empty() {
-        let current_full = std::mem::take(&mut full_wave);
-        let current_targets = std::mem::take(&mut target_wave);
-
-        let full_batch: Vec<(usize, gimli::Unit<Reader<'data>>, Vec<OutwardTarget>)> = first_error(
-            current_full
-                .into_par_iter()
-                .filter_map(|(idx, filter_by_pcs)| {
-                    all_headers.get(idx).map(|h| (idx, *h, filter_by_pcs))
-                })
-                .map(|(idx, header, filter_by_pcs)| {
-                    let unit = raw_dwarf.unit(header).map_err(|error| {
-                        DwarfError::from(error).within(|| unit_failure(raw_dwarf, &header))
-                    })?;
-                    let refs = scan_unit_outward_refs(raw_dwarf, &unit, pcs, filter_by_pcs)?;
-                    Ok::<_, DwarfError>((idx, unit, refs))
-                })
-                .collect(),
-        )?;
-
-        let missing_target_units: Vec<(usize, gimli::UnitHeader<Reader<'data>>)> = current_targets
-            .keys()
-            .filter(|idx| !loaded_units.contains_key(idx))
-            .filter_map(|&idx| all_headers.get(idx).map(|&h| (idx, h)))
-            .collect();
-        let newly_loaded: Vec<(usize, gimli::Unit<Reader<'data>>)> = first_error(
-            missing_target_units
-                .into_par_iter()
-                .map(|(idx, header)| {
-                    let unit = raw_dwarf.unit(header).map_err(|error| {
-                        DwarfError::from(error).within(|| unit_failure(raw_dwarf, &header))
-                    })?;
-                    Ok::<_, DwarfError>((idx, unit))
-                })
-                .collect(),
-        )?;
-        for (idx, unit) in newly_loaded {
-            loaded_units.insert(idx, unit);
-        }
-
-        let target_refs: Vec<Vec<OutwardTarget>> = current_targets
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .filter_map(|(idx, offsets)| {
-                let unit = loaded_units.get(&idx)?;
-                Some(follow_targeted_unit_refs(unit, &offsets))
-            })
-            .collect();
-
-        let mut enqueue = |r: OutwardTarget| match r {
-            OutwardTarget::Die(offset) => {
-                if !visited_dies.insert(offset.0) {
-                    return;
-                }
-                if let Some((target_idx, unit_offset)) = header_at(offset)
-                    && !full_scanned.contains(&target_idx)
-                {
-                    target_wave.entry(target_idx).or_default().push(unit_offset);
-                }
-            }
-            OutwardTarget::ImportedUnit(offset) => {
-                if let Some((target_idx, _)) = header_at(offset)
-                    && full_scanned.insert(target_idx)
-                {
-                    primary_units.insert(target_idx);
-                    full_wave.push((target_idx, false));
-                }
-            }
-            OutwardTarget::Supplementary => {
-                needs_supplementary = true;
-            }
-        };
-
-        for (idx, unit, refs) in full_batch {
-            loaded_units.insert(idx, unit);
-            for r in refs {
-                enqueue(r);
-            }
-        }
-        for refs in target_refs {
-            for r in refs {
-                enqueue(r);
-            }
-        }
-    }
-
-    Ok((
-        loaded_units.into_iter().collect(),
-        primary_units,
-        needs_supplementary,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use gimli::{EndianSlice, RunTimeEndian};
@@ -657,18 +419,22 @@ mod tests {
 
         // CU0 is index 2 (added third: CU2=0, CU1=1, CU0=2).
         let wave0: BTreeSet<usize> = std::iter::once(2).collect();
-        let (selected, primary, needs_sup) =
-            select_matched_units(&read_dwarf, &headers, wave0, &[ImageAddress::new(0x1008)])
-                .expect("select units");
+        let plan = plan_matched_units(
+            &read_dwarf,
+            &headers,
+            wave0,
+            &[ImageAddress::new(0x1008)],
+            false,
+        )
+        .expect("plan units");
 
-        let selected_indices: Vec<usize> = selected.into_iter().map(|(idx, _)| idx).collect();
         assert_eq!(
-            selected_indices,
+            plan.selected_indices,
             vec![1, 2],
             "CU2 (index 0) must not be pulled in"
         );
-        assert_eq!(primary, std::iter::once(2).collect());
-        assert!(!needs_sup);
+        assert_eq!(plan.primary_units, std::iter::once(2).collect());
+        assert!(!plan.needs_supplementary);
     }
 
     #[test]

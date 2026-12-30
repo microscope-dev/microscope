@@ -27,9 +27,10 @@ use super::symbolize_index::{
 };
 use super::{
     CodeRanges, DwarfError, Files, FunctionMetadata, LineTables, LoadLimits, Reader, Sections,
-    UnitCatalog, Units, describe_unit, first_error, load_function_metadata_with_mode,
-    load_lines_filtered, load_unwind_info, parse_object, parse_object_ref, split,
-    target_description, unit_end, unit_failure,
+    UnitCatalog, Units, dwarf_sections_from_map, endian_of, first_error,
+    load_function_metadata_with_mode, load_unit_lines, load_unwind_info, lookup_cached_image,
+    make_binding, merge_unit_lines, parse_object, parse_object_ref, pcs_in_range,
+    push_debug_file_inputs, split, target_description, unit_end, unit_failure,
 };
 use crate::ModuleImage;
 use crate::profiler::OwnedLine;
@@ -48,16 +49,6 @@ pub struct SymbolizedModule {
     pub incomplete: Option<Arc<str>>,
 }
 
-#[inline]
-pub(super) fn pcs_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> std::ops::Range<usize> {
-    if start >= end {
-        return 0..0;
-    }
-    let lo = pcs.partition_point(|pc| pc.get() < start);
-    let hi = pcs.partition_point(|pc| pc.get() < end);
-    lo..hi
-}
-
 fn full_image_non_split_key(
     data: &[u8],
     separate: Option<&super::super::separate::DebugFile>,
@@ -65,11 +56,7 @@ fn full_image_non_split_key(
     supplementary: &super::Supplementary,
 ) -> crate::cache::Key {
     let mut inputs = vec![data];
-    inputs.extend(separate.map(|file| file.data.as_slice()));
-    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
-    if let super::Supplementary::Found(file) = supplementary {
-        inputs.push(file.data.as_slice());
-    }
+    push_debug_file_inputs(&mut inputs, separate, rejected, Some(supplementary));
     crate::cache::Key::of(&inputs)
 }
 
@@ -84,12 +71,24 @@ fn symbol_cache_key(
     if let Some(name) = path.file_name() {
         inputs.push(name.as_encoded_bytes());
     }
-    inputs.extend(separate.map(|file| file.data.as_slice()));
-    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
-    if let super::Supplementary::Found(file) = supplementary {
-        inputs.push(file.data.as_slice());
-    }
+    push_debug_file_inputs(&mut inputs, separate, rejected, Some(supplementary));
     crate::cache::Key::of(&inputs)
+}
+
+fn symbolize_image(image: &ModuleImage, pcs: &[ImageAddress]) -> SymbolizedModule {
+    let incomplete = match image.debug_information() {
+        microscope_core::DebugInformation::Incomplete { reason }
+            if image.locals_left_out().as_deref() != Some(&*reason) =>
+        {
+            Some(reason)
+        }
+        _ => None,
+    };
+    let lines = pcs
+        .iter()
+        .map(|&pc| (pc, crate::profiler::symbolize_lines(image, pc)))
+        .collect();
+    SymbolizedModule { lines, incomplete }
 }
 
 fn try_cached_symbolize(
@@ -104,42 +103,9 @@ fn try_cached_symbolize(
     // Only probe the non-split full-image key so cache misses never decompress
     // all DWARF sections just to compute a split-DWARF fingerprint.
     let key = full_image_non_split_key(data, separate, rejected, supplementary);
-    let (image, stamp) = match cache.get(key) {
-        crate::cache::Lookup::Hit { image, stamp } => (image, stamp),
-        crate::cache::Lookup::Corrupt(error) => {
-            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-            return None;
-        }
-        crate::cache::Lookup::Miss => return None,
-    };
-    let binding = super::Binding {
-        path: Arc::new(path.to_owned()),
-        debug_path: separate
-            .or_else(|| rejected.map(|(file, _)| file))
-            .map(|file| Arc::new(file.path.clone())),
-        id: ModuleImageId::new(0),
-    };
-    let info = match super::bind(&binding, image, None) {
-        Ok(info) => info,
-        Err(error) => {
-            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-            cache.discard(key, &stamp);
-            return None;
-        }
-    };
-    let incomplete = match info.image.debug_information() {
-        microscope_core::DebugInformation::Incomplete { reason }
-            if info.image.locals_left_out().as_deref() != Some(&*reason) =>
-        {
-            Some(reason)
-        }
-        _ => None,
-    };
-    let mut lines = BTreeMap::new();
-    for &pc in pcs {
-        lines.insert(pc, crate::profiler::symbolize_lines(&info.image, pc));
-    }
-    Some(SymbolizedModule { lines, incomplete })
+    let binding = make_binding(path, separate, rejected, ModuleImageId::new(0));
+    let info = lookup_cached_image(cache, key, path, &binding).0?;
+    Some(symbolize_image(&info.image, pcs))
 }
 
 pub(super) struct LazyLine {
@@ -258,19 +224,7 @@ fn symbolize_source_with_cache(
     if is_runtime || has_debug_map {
         let data = source.read_all().map_err(Error::debug_info)?;
         let info = super::load_bytes(path, &data, ModuleImageId::new(0), search)?;
-        let incomplete = match info.image.debug_information() {
-            microscope_core::DebugInformation::Incomplete { reason }
-                if info.image.locals_left_out().as_deref() != Some(&*reason) =>
-            {
-                Some(reason)
-            }
-            _ => None,
-        };
-        let mut lines = BTreeMap::new();
-        for &pc in &pcs {
-            lines.insert(pc, crate::profiler::symbolize_lines(&info.image, pc));
-        }
-        return Ok(SymbolizedModule { lines, incomplete });
+        return Ok(symbolize_image(&info.image, &pcs));
     }
 
     let sym_key = cache.map(|_| {
@@ -350,70 +304,358 @@ fn symbolize_source_with_cache(
         })
         .flatten();
 
+    let ctx = FinishContext {
+        path,
+        source,
+        dwarf_object: dwarf_object.as_ref(),
+        loaded,
+        fallback_note,
+        existing,
+        limits,
+        pcs: &pcs,
+        cache,
+        sym_key,
+        cached_symbols,
+        cached_hits,
+    };
+
     match source {
         ElfSource::Bytes(data) => {
             let object = parse_object(data).map_err(Error::debug_info)?;
-            Ok(finish_symbolize(
-                path,
-                &object,
-                source,
-                dwarf_object.as_ref(),
-                loaded,
-                fallback_note,
-                existing,
-                limits,
-                &pcs,
-                cache,
-                sym_key,
-                cached_symbols,
-                cached_hits,
-            ))
+            Ok(finish_symbolize(&object, ctx))
         }
         ElfSource::File(file, len) => {
             let elf_cache = super::super::elf_file::read_cache(file, len);
             let object = parse_object_ref(&elf_cache, len).map_err(Error::debug_info)?;
-            Ok(finish_symbolize(
-                path,
-                &object,
-                source,
-                dwarf_object.as_ref(),
-                loaded,
-                fallback_note,
-                existing,
-                limits,
-                &pcs,
-                cache,
-                sym_key,
-                cached_symbols,
-                cached_hits,
-            ))
+            Ok(finish_symbolize(&object, ctx))
         }
+    }
+}
+
+struct FinishContext<'a> {
+    path: &'a Path,
+    source: ElfSource<'a>,
+    dwarf_object: Option<&'a object::File<'a>>,
+    loaded: LoadedDwarf,
+    fallback_note: Option<Arc<str>>,
+    existing: Option<&'a ModuleImage>,
+    limits: LoadLimits,
+    pcs: &'a [ImageAddress],
+    cache: Option<&'a crate::cache::ImageCache>,
+    sym_key: Option<crate::cache::Key>,
+    cached_symbols: Option<crate::cache::symbols::SymbolCacheData>,
+    cached_hits: BTreeMap<ImageAddress, Vec<OwnedLine>>,
+}
+
+pub(super) fn location_to_lazy_line(
+    loc: &SourceLocation,
+    file_path: &impl Fn(microscope_core::SourceFileId) -> Option<String>,
+) -> Option<LazyLine> {
+    Some(LazyLine {
+        file: file_path(loc.file)?,
+        line: u32::try_from(loc.line.get()).unwrap_or(u32::MAX),
+        column: loc
+            .column
+            .map_or(0, |c| u32::try_from(c.get()).unwrap_or(u32::MAX)),
+    })
+}
+
+pub(super) fn resolve_best_line_rows(
+    line_tables: &LineTables,
+    pcs: &[ImageAddress],
+) -> Vec<Option<u32>> {
+    let mut best_line_row: Vec<Option<u32>> = vec![None; pcs.len()];
+    for range in &line_tables.ranges {
+        let row = range.row.get();
+        for slot in best_line_row
+            .get_mut(pcs_in_range(pcs, range.start.get(), range.end.get()))
+            .into_iter()
+            .flatten()
+        {
+            *slot = Some(slot.map_or(row, |prev| prev.min(row)));
+        }
+    }
+    best_line_row
+}
+
+pub(super) fn resolve_code_instances(
+    meta: Option<&FunctionMetadata>,
+    pcs: &[ImageAddress],
+) -> (Vec<Option<CodeInstanceId>>, Vec<Vec<CodeInstanceId>>) {
+    let mut physical_ci: Vec<Option<CodeInstanceId>> = vec![None; pcs.len()];
+    let mut inline_cis: Vec<Vec<CodeInstanceId>> = vec![Vec::new(); pcs.len()];
+    if let Some(meta) = meta {
+        for ci in &meta.code_instances {
+            for range in ci.ranges.iter() {
+                let slice = pcs_in_range(pcs, range.start.get(), range.end.get());
+                if slice.is_empty() {
+                    continue;
+                }
+                match ci.kind {
+                    CodeInstanceKind::OutOfLine => {
+                        for slot in physical_ci.get_mut(slice).into_iter().flatten() {
+                            *slot = Some(slot.map_or(ci.id, |prev| prev.min(ci.id)));
+                        }
+                    }
+                    CodeInstanceKind::Inline { call_site: Some(_) } => {
+                        for slot in inline_cis.get_mut(slice).into_iter().flatten() {
+                            if !slot.contains(&ci.id) {
+                                slot.push(ci.id);
+                            }
+                        }
+                    }
+                    CodeInstanceKind::Inline { call_site: None } => {}
+                }
+            }
+        }
+    }
+    (physical_ci, inline_cis)
+}
+
+pub(super) fn load_missing_elf_symbols<'a, 'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    dwarf_object: Option<&object::File<'_>>,
+    existing: Option<&ModuleImage>,
+    meta: Option<&FunctionMetadata>,
+    physical_ci: &[Option<CodeInstanceId>],
+    pcs: &[ImageAddress],
+    get_owned_unwind: &impl Fn() -> Option<&'a crate::image::unwind::Unwind>,
+) -> Option<Vec<SymbolInfo>> {
+    if existing.is_some() {
+        return None;
+    }
+    let elf_need_pcs: Vec<ImageAddress> = pcs
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &pc)| {
+            let needs = physical_ci
+                .get(idx)
+                .copied()
+                .flatten()
+                .and_then(|ci_id| meta?.code_instances.get(ci_id.index()))
+                .and_then(|ci| meta?.functions.get(ci.function.index()))
+                .is_none_or(|func| func.linkage_name.is_none());
+            needs.then_some(pc)
+        })
+        .collect();
+    if elf_need_pcs.is_empty() {
+        return None;
+    }
+    let mut syms =
+        super::super::elf::load_symbols_for_pcs(object, dwarf_object, &elf_need_pcs, || {
+            get_owned_unwind().map_or_else(Vec::new, crate::image::unwind::Unwind::function_ranges)
+        });
+    syms.sort_by_key(|symbol| {
+        symbol
+            .extent
+            .map_or(u64::MAX, |extent| extent.range.start.get())
+    });
+    Some(syms)
+}
+
+pub(super) struct ElfSymbolInfo<'a> {
+    pub(super) name: &'a str,
+    pub(super) demangled: Option<String>,
+    pub(super) role: CodeRole,
+}
+
+pub(super) fn elf_symbol_info<'a>(
+    existing: Option<&'a ModuleImage>,
+    owned_sym_at: &[Option<&'a SymbolInfo>],
+    idx: usize,
+    pc: ImageAddress,
+) -> Option<ElfSymbolInfo<'a>> {
+    existing.map_or_else(
+        || {
+            owned_sym_at
+                .get(idx)
+                .copied()
+                .flatten()
+                .map(|sym| ElfSymbolInfo {
+                    name: sym.name.as_ref(),
+                    demangled: microscope_core::demangle::demangle(&sym.name),
+                    role: sym.role,
+                })
+        },
+        |image| {
+            image.symbolize(pc).and_then(|found| {
+                let sym = image.symbol(found.symbol)?;
+                Some(ElfSymbolInfo {
+                    name: sym.name(),
+                    demangled: sym.demangled_name(),
+                    role: sym.role(),
+                })
+            })
+        },
+    )
+}
+
+fn push_inline_chain_lines(
+    meta: &FunctionMetadata,
+    chain: &[CodeInstanceId],
+    physical_display: Option<&Arc<str>>,
+    cur_source: &mut Option<LazyLine>,
+    out_lines: &mut Vec<OwnedLine>,
+    file_path: &impl Fn(microscope_core::SourceFileId) -> Option<String>,
+) {
+    let mut enclosing = physical_display.cloned();
+    let mut inline_names: Vec<Option<Arc<str>>> = Vec::with_capacity(chain.len());
+    for &ci_id in chain {
+        let resolved = meta
+            .code_instances
+            .get(ci_id.index())
+            .and_then(|ci| meta.functions.get(ci.function.index()))
+            .map(|func| {
+                let raw = resolve_qualified(func);
+                let named = crate::profiler::qualify_anonymous_callable(
+                    raw.clone(),
+                    enclosing.as_deref(),
+                    func.declaration.as_ref().and_then(|decl| {
+                        Some((
+                            file_path(decl.file)?,
+                            u32::try_from(decl.line.get()).unwrap_or(u32::MAX),
+                        ))
+                    }),
+                );
+                if !crate::profiler::is_anonymous_callable(&raw) {
+                    enclosing = Some(named.clone());
+                }
+                named
+            });
+        inline_names.push(resolved);
+    }
+
+    for (&ci_id, resolved_name) in chain.iter().zip(inline_names).rev() {
+        let Some(ci) = meta.code_instances.get(ci_id.index()) else {
+            continue;
+        };
+        if let Some(func) = meta.functions.get(ci.function.index()) {
+            let name = resolved_name.unwrap_or_else(|| resolve_qualified(func));
+            out_lines.push(make_owned_line(
+                name,
+                func.role,
+                func.declaration.as_ref(),
+                cur_source.as_ref(),
+                file_path,
+            ));
+        }
+        *cur_source = match &ci.kind {
+            CodeInstanceKind::Inline { call_site } => call_site
+                .as_ref()
+                .and_then(|cs| location_to_lazy_line(cs, file_path)),
+            CodeInstanceKind::OutOfLine => None,
+        };
     }
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "finishes ELF symbol fallback, inline chain assembly, and interval caching for any ReadRef"
+    reason = "resolves inline chain and physical/ELF lines from pre-indexed per-PC metadata"
 )]
+pub(super) fn resolve_pc_lines(
+    function_metadata: Option<&FunctionMetadata>,
+    line_tables: &LineTables,
+    line_row: Option<u32>,
+    physical_id: Option<CodeInstanceId>,
+    inline_candidates: Option<&[CodeInstanceId]>,
+    pc: ImageAddress,
+    elf_sym_info: Option<&ElfSymbolInfo<'_>>,
+    file_path: &impl Fn(microscope_core::SourceFileId) -> Option<String>,
+) -> (Vec<OwnedLine>, Option<LazyLine>, bool) {
+    let physical_fn: Option<&FunctionInfo> = function_metadata
+        .zip(physical_id)
+        .and_then(|(meta, ci_id)| meta.code_instances.get(ci_id.index()))
+        .and_then(|ci| function_metadata?.functions.get(ci.function.index()));
+
+    let physical_display: Option<Arc<str>> = physical_fn.map_or_else(
+        || {
+            elf_sym_info.map(|sym| {
+                sym.demangled
+                    .as_deref()
+                    .map_or_else(|| Arc::from(sym.name), Arc::from)
+            })
+        },
+        |func| Some(resolve_physical_name(func, elf_sym_info.map(|s| s.name))),
+    );
+
+    let chain = function_metadata
+        .zip(inline_candidates)
+        .filter(|(_, candidates)| !candidates.is_empty())
+        .and_then(|(meta, candidates)| unique_inline_chain(meta, candidates, pc, physical_id));
+    let running = chain
+        .as_ref()
+        .and_then(|chain| {
+            let meta = function_metadata?;
+            let ci = meta.code_instances.get(chain.last()?.index())?;
+            meta.functions.get(ci.function.index())
+        })
+        .or(physical_fn);
+    let mut cur_source = line_row
+        .and_then(|row| source_in(line_tables, row as usize, running))
+        .and_then(|loc| location_to_lazy_line(&loc, file_path));
+
+    let mut out_lines = Vec::new();
+    if let (Some(meta), Some(chain)) = (function_metadata, chain) {
+        push_inline_chain_lines(
+            meta,
+            &chain,
+            physical_display.as_ref(),
+            &mut cur_source,
+            &mut out_lines,
+            file_path,
+        );
+    }
+
+    let matched = if let Some(func) = physical_fn {
+        let name = physical_display
+            .unwrap_or_else(|| resolve_physical_name(func, elf_sym_info.map(|s| s.name)));
+        out_lines.push(make_owned_line(
+            name,
+            func.role,
+            func.declaration.as_ref(),
+            cur_source.as_ref(),
+            file_path,
+        ));
+        true
+    } else if let Some(sym) = elf_sym_info {
+        let name = physical_display.unwrap_or_else(|| Arc::from(""));
+        out_lines.push(make_owned_line(
+            name,
+            sym.role,
+            None,
+            cur_source.as_ref(),
+            file_path,
+        ));
+        true
+    } else {
+        false
+    };
+
+    (out_lines, cur_source, matched)
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "resolves line rows, inline chains, lazy unwind fallback, and cache intervals"
+    reason = "clips line ranges, resolves per-PC lines and unnamed fallback, and populates interval cache"
 )]
 fn finish_symbolize<'data, R: object::ReadRef<'data>>(
-    path: &Path,
     object: &object::File<'data, R>,
-    source: ElfSource<'_>,
-    dwarf_object: Option<&object::File<'_>>,
-    loaded: LoadedDwarf,
-    fallback_note: Option<Arc<str>>,
-    existing: Option<&ModuleImage>,
-    limits: LoadLimits,
-    pcs: &[ImageAddress],
-    cache: Option<&crate::cache::ImageCache>,
-    sym_key: Option<crate::cache::Key>,
-    cached_symbols: Option<crate::cache::symbols::SymbolCacheData>,
-    cached_hits: BTreeMap<ImageAddress, Vec<OwnedLine>>,
+    ctx: FinishContext<'_>,
 ) -> SymbolizedModule {
+    let FinishContext {
+        path,
+        source,
+        dwarf_object,
+        loaded,
+        fallback_note,
+        existing,
+        limits,
+        pcs,
+        cache,
+        sym_key,
+        cached_symbols,
+        cached_hits,
+    } = ctx;
     let LoadedDwarf {
         metadata: function_metadata,
         mut line_tables,
@@ -461,49 +703,8 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
         line_tables.clip_at(&starts);
     }
 
-    // Resolve covering DWARF source line per PC (lowest row tie-break).
-    let mut best_line_row: Vec<Option<u32>> = vec![None; pcs.len()];
-    for range in &line_tables.ranges {
-        let start = range.start.get();
-        let end = range.end.get();
-        let row = range.row.get();
-        for slot in best_line_row
-            .get_mut(pcs_in_range(pcs, start, end))
-            .into_iter()
-            .flatten()
-        {
-            *slot = Some(slot.map_or(row, |prev| prev.min(row)));
-        }
-    }
-
-    // Resolve covering physical CodeInstance and inline CodeInstances per PC.
-    let mut physical_ci: Vec<Option<CodeInstanceId>> = vec![None; pcs.len()];
-    let mut inline_cis: Vec<Vec<CodeInstanceId>> = vec![Vec::new(); pcs.len()];
-    if let Some(meta) = &function_metadata {
-        for ci in &meta.code_instances {
-            for range in ci.ranges.iter() {
-                let slice = pcs_in_range(pcs, range.start.get(), range.end.get());
-                if slice.is_empty() {
-                    continue;
-                }
-                match ci.kind {
-                    CodeInstanceKind::OutOfLine => {
-                        for slot in physical_ci.get_mut(slice).into_iter().flatten() {
-                            *slot = Some(slot.map_or(ci.id, |prev| prev.min(ci.id)));
-                        }
-                    }
-                    CodeInstanceKind::Inline { call_site: Some(_) } => {
-                        for slot in inline_cis.get_mut(slice).into_iter().flatten() {
-                            if !slot.contains(&ci.id) {
-                                slot.push(ci.id);
-                            }
-                        }
-                    }
-                    CodeInstanceKind::Inline { call_site: None } => {}
-                }
-            }
-        }
-    }
+    let best_line_row = resolve_best_line_rows(&line_tables, pcs);
+    let (physical_ci, inline_cis) = resolve_code_instances(function_metadata.as_ref(), pcs);
 
     // Lazily load unwind tables only if a zero-size ELF symbol or an unnamed
     // PC actually requires unwind extents.
@@ -536,53 +737,15 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
 
     // Only scan ELF symbols for PCs that lack a DWARF physical function or
     // whose DWARF function lacks a linkage name (needed for scope qualification).
-    let owned_symbols = if existing.is_none() {
-        let elf_need_pcs: Vec<ImageAddress> = pcs
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &pc)| {
-                let needs = physical_ci
-                    .get(idx)
-                    .copied()
-                    .flatten()
-                    .and_then(|ci_id| {
-                        function_metadata
-                            .as_ref()?
-                            .code_instances
-                            .get(ci_id.index())
-                    })
-                    .and_then(|ci| {
-                        function_metadata
-                            .as_ref()?
-                            .functions
-                            .get(ci.function.index())
-                    })
-                    .is_none_or(|func| func.linkage_name.is_none());
-                needs.then_some(pc)
-            })
-            .collect();
-        if elf_need_pcs.is_empty() {
-            None
-        } else {
-            let mut syms = super::super::elf::load_symbols_for_pcs(
-                object,
-                dwarf_object,
-                &elf_need_pcs,
-                || {
-                    get_owned_unwind()
-                        .map_or_else(Vec::new, crate::image::unwind::Unwind::function_ranges)
-                },
-            );
-            syms.sort_by_key(|symbol| {
-                symbol
-                    .extent
-                    .map_or(u64::MAX, |extent| extent.range.start.get())
-            });
-            Some(syms)
-        }
-    } else {
-        None
-    };
+    let owned_symbols = load_missing_elf_symbols(
+        object,
+        dwarf_object,
+        existing,
+        function_metadata.as_ref(),
+        &physical_ci,
+        pcs,
+        &get_owned_unwind,
+    );
 
     // Prepare ELF symbol lookup per PC when `existing` is None.
     let owned_sym_at: Vec<Option<&SymbolInfo>> = owned_symbols.as_ref().map_or_else(
@@ -602,161 +765,19 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
 
     let mut lines_by_pc = BTreeMap::new();
     for (idx, &pc) in pcs.iter().enumerate() {
-        let physical_id = physical_ci.get(idx).copied().flatten();
-        let physical_fn: Option<&FunctionInfo> = function_metadata
-            .as_ref()
-            .zip(physical_id)
-            .and_then(|(meta, ci_id)| meta.code_instances.get(ci_id.index()))
-            .and_then(|ci| {
-                function_metadata
-                    .as_ref()?
-                    .functions
-                    .get(ci.function.index())
-            });
-
-        let elf_sym_info: Option<(&str, Option<String>, CodeRole)> = existing.map_or_else(
-            || {
-                owned_sym_at.get(idx).copied().flatten().map(|sym| {
-                    (
-                        sym.name.as_ref(),
-                        microscope_core::demangle::demangle(&sym.name),
-                        sym.role,
-                    )
-                })
-            },
-            |image| {
-                image.symbolize(pc).and_then(|found| {
-                    let sym = image.symbol(found.symbol)?;
-                    Some((sym.name(), sym.demangled_name(), sym.role()))
-                })
-            },
+        let elf_sym = elf_symbol_info(existing, &owned_sym_at, idx, pc);
+        let (mut out_lines, cur_source, matched) = resolve_pc_lines(
+            function_metadata.as_ref(),
+            &line_tables,
+            best_line_row.get(idx).copied().flatten(),
+            physical_ci.get(idx).copied().flatten(),
+            inline_cis.get(idx).map(Vec::as_slice),
+            pc,
+            elf_sym.as_ref(),
+            &file_path,
         );
 
-        let physical_display: Option<Arc<str>> = physical_fn.map_or_else(
-            || {
-                elf_sym_info.as_ref().map(|(raw, demangled, _)| {
-                    demangled
-                        .as_deref()
-                        .map_or_else(|| Arc::from(*raw), Arc::from)
-                })
-            },
-            |func| {
-                Some(resolve_physical_name(
-                    func,
-                    elf_sym_info.as_ref().map(|(n, ..)| *n),
-                ))
-            },
-        );
-
-        let chain = function_metadata
-            .as_ref()
-            .zip(inline_cis.get(idx))
-            .filter(|(_, candidates)| !candidates.is_empty())
-            .and_then(|(meta, candidates)| unique_inline_chain(meta, candidates, pc, physical_id));
-        let running = chain
-            .as_ref()
-            .and_then(|chain| {
-                let meta = function_metadata.as_ref()?;
-                let ci = meta.code_instances.get(chain.last()?.index())?;
-                meta.functions.get(ci.function.index())
-            })
-            .or(physical_fn);
-        let source = best_line_row
-            .get(idx)
-            .copied()
-            .flatten()
-            .and_then(|row| source_in(&line_tables, row as usize, running))
-            .and_then(|loc| {
-                Some(LazyLine {
-                    file: file_path(loc.file)?,
-                    line: u32::try_from(loc.line.get()).unwrap_or(u32::MAX),
-                    column: loc
-                        .column
-                        .map_or(0, |c| u32::try_from(c.get()).unwrap_or(u32::MAX)),
-                })
-            });
-
-        let mut out_lines = Vec::new();
-        let mut cur_source = source;
-
-        if let (Some(meta), Some(chain)) = (&function_metadata, chain) {
-            let mut enclosing = physical_display.clone();
-            let mut inline_names: Vec<Option<Arc<str>>> = Vec::with_capacity(chain.len());
-            for &ci_id in &chain {
-                let resolved = meta
-                    .code_instances
-                    .get(ci_id.index())
-                    .and_then(|ci| meta.functions.get(ci.function.index()))
-                    .map(|func| {
-                        let raw = resolve_qualified(func);
-                        let named = crate::profiler::qualify_anonymous_callable(
-                            raw.clone(),
-                            enclosing.as_deref(),
-                            func.declaration.as_ref().and_then(|decl| {
-                                Some((
-                                    file_path(decl.file)?,
-                                    u32::try_from(decl.line.get()).unwrap_or(u32::MAX),
-                                ))
-                            }),
-                        );
-                        if !crate::profiler::is_anonymous_callable(&raw) {
-                            enclosing = Some(named.clone());
-                        }
-                        named
-                    });
-                inline_names.push(resolved);
-            }
-
-            for (&ci_id, resolved_name) in chain.iter().zip(inline_names).rev() {
-                let Some(ci) = meta.code_instances.get(ci_id.index()) else {
-                    continue;
-                };
-                if let Some(func) = meta.functions.get(ci.function.index()) {
-                    let name = resolved_name.unwrap_or_else(|| resolve_qualified(func));
-                    out_lines.push(make_owned_line(
-                        name,
-                        func.role,
-                        func.declaration.as_ref(),
-                        cur_source.as_ref(),
-                        &file_path,
-                    ));
-                }
-                cur_source = match &ci.kind {
-                    CodeInstanceKind::Inline { call_site } => call_site.as_ref().and_then(|cs| {
-                        Some(LazyLine {
-                            file: file_path(cs.file)?,
-                            line: u32::try_from(cs.line.get()).unwrap_or(u32::MAX),
-                            column: cs
-                                .column
-                                .map_or(0, |c| u32::try_from(c.get()).unwrap_or(u32::MAX)),
-                        })
-                    }),
-                    CodeInstanceKind::OutOfLine => None,
-                };
-            }
-        }
-
-        if let Some(func) = physical_fn {
-            let name = physical_display.unwrap_or_else(|| {
-                resolve_physical_name(func, elf_sym_info.as_ref().map(|(n, ..)| *n))
-            });
-            out_lines.push(make_owned_line(
-                name,
-                func.role,
-                func.declaration.as_ref(),
-                cur_source.as_ref(),
-                &file_path,
-            ));
-        } else if let Some((_, _, role)) = elf_sym_info {
-            let name = physical_display.unwrap_or_else(|| Arc::from(""));
-            out_lines.push(make_owned_line(
-                name,
-                role,
-                None,
-                cur_source.as_ref(),
-                &file_path,
-            ));
-        } else {
+        if !matched {
             let unnamed_start = existing.map_or_else(
                 || {
                     get_owned_unwind().and_then(|unwind| {
@@ -1109,9 +1130,7 @@ fn load_matched_dwarf(
         limits,
     )?;
     section_map.extend(detail_map);
-    let sections: Sections<'_> = DwarfSections::load(|id| {
-        Ok::<_, DwarfError>(section_map.remove(&id).unwrap_or(Cow::Borrowed(&[])))
-    })?;
+    let sections: Sections<'_> = dwarf_sections_from_map(section_map)?;
 
     let primary_units = plan.primary_units;
     let needs_supplementary = plan.needs_supplementary;
@@ -1127,12 +1146,7 @@ fn load_matched_dwarf(
     let sup_sections = sup_object
         .as_ref()
         .map(|sup| {
-            let sup_endian = if sup.is_little_endian() {
-                RunTimeEndian::Little
-            } else {
-                RunTimeEndian::Big
-            };
-            if sup_endian != endian {
+            if endian_of(sup) != endian {
                 return Err(DwarfError::Supplementary(
                     "its dwz supplementary file has another byte order".to_owned(),
                 ));
@@ -1215,48 +1229,19 @@ fn load_matched_dwarf(
         },
         || {
             let line_pc_filter = (!expand_for_cache).then_some(pcs);
-            catalog
-                .units
-                .par_iter()
-                .enumerate()
-                .filter(|(pos, unit)| primary_positions.contains(pos) && !super::is_type_unit(unit))
-                .map(|(_, unit)| {
-                    let mut unit_files = Files::default();
-                    let mut tables = LineTables::default();
-                    let program = catalog.units.line_program(unit);
-                    load_lines_filtered(
-                        &dwarf,
-                        unit,
-                        program,
-                        &catalog.code,
-                        line_pc_filter,
-                        &mut unit_files,
-                        &mut tables,
-                    )
-                    .map_err(|error| {
-                        error.within(|| format!("the line program of {}", describe_unit(unit)))
-                    })?;
-                    Ok::<_, DwarfError>((unit_files, tables))
-                })
-                .collect::<Vec<_>>()
+            load_unit_lines(
+                &dwarf,
+                &catalog,
+                Some(&primary_positions),
+                line_pc_filter,
+                None,
+            )
         },
     );
 
     let mut function_metadata = function_metadata?;
     super::super::roles::link_loop_bodies(&mut function_metadata.functions);
-    let unit_lines = first_error(unit_lines)?;
-    let merged: Vec<(LineTables, Vec<microscope_core::SourceFileId>)> = unit_lines
-        .into_iter()
-        .map(|(unit_files, tables)| {
-            let ids = unit_files
-                .paths()
-                .iter()
-                .map(|path| files.intern(path.clone()))
-                .collect();
-            (tables, ids)
-        })
-        .collect();
-    let line_tables = LineTables::concat(&merged)?;
+    let line_tables = merge_unit_lines(unit_lines?, &mut files)?;
 
     Ok(LoadedDwarf {
         metadata: Some(function_metadata),

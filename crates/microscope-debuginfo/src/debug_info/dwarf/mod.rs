@@ -424,11 +424,17 @@ fn shared_program<'data>(
         .clone())
 }
 
-fn supplementary_unit<'data>(
+pub(super) struct UnitRootAttrs<'data> {
+    pub(super) has_root: bool,
+    pub(super) name: Option<gimli::AttributeValue<Reader<'data>>>,
+    pub(super) comp_dir: Option<gimli::AttributeValue<Reader<'data>>>,
+    pub(super) stmt_list: Option<gimli::AttributeValue<Reader<'data>>>,
+}
+
+pub(super) fn parse_unit_skeleton<'data>(
     dwarf: &gimli::Dwarf<Reader<'data>>,
     header: gimli::UnitHeader<Reader<'data>>,
-    programs: &Programs<'data>,
-) -> gimli::Result<(gimli::Unit<Reader<'data>>, Option<Arc<LineProgram<'data>>>)> {
+) -> gimli::Result<(gimli::Unit<Reader<'data>>, UnitRootAttrs<'data>)> {
     let abbreviations = dwarf.abbreviations(&header)?;
     let mut unit = gimli::Unit {
         abbreviations,
@@ -458,55 +464,90 @@ fn supplementary_unit<'data>(
         header,
     };
 
-    let mut name = None;
-    let mut comp_dir = None;
-    let mut line_program_offset = None;
+    let mut attrs = UnitRootAttrs {
+        has_root: false,
+        name: None,
+        comp_dir: None,
+        stmt_list: None,
+    };
     let mut low_pc = None;
     let mut entries = unit.header.entries(&unit.abbreviations);
-    entries.next_dfs()?;
-    let root = entries.current().ok_or(gimli::Error::MissingUnitDie)?;
-    for attribute in root.attrs() {
-        match (attribute.name(), attribute.value()) {
-            (gimli::DW_AT_name, value) => name = Some(value),
-            (gimli::DW_AT_comp_dir, value) => comp_dir = Some(value),
-            (gimli::DW_AT_low_pc, value) => low_pc = Some(value),
-            (gimli::DW_AT_stmt_list, gimli::AttributeValue::DebugLineRef(offset)) => {
-                line_program_offset = Some(offset);
+    if entries.next_dfs()?.is_some()
+        && let Some(root) = entries.current()
+    {
+        attrs.has_root = true;
+        for attribute in root.attrs() {
+            match (attribute.name(), attribute.value()) {
+                (gimli::DW_AT_name, value) => attrs.name = Some(value),
+                (gimli::DW_AT_comp_dir, value) => attrs.comp_dir = Some(value),
+                (gimli::DW_AT_low_pc, value) => low_pc = Some(value),
+                (gimli::DW_AT_stmt_list, value) => attrs.stmt_list = Some(value),
+                (
+                    gimli::DW_AT_str_offsets_base,
+                    gimli::AttributeValue::DebugStrOffsetsBase(base),
+                ) => unit.str_offsets_base = base,
+                (gimli::DW_AT_str_offsets_base, gimli::AttributeValue::SecOffset(base)) => {
+                    unit.str_offsets_base = gimli::DebugStrOffsetsBase(base);
+                }
+                (
+                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
+                    gimli::AttributeValue::DebugAddrBase(base),
+                ) => unit.addr_base = base,
+                (
+                    gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
+                    gimli::AttributeValue::SecOffset(base),
+                ) => unit.addr_base = gimli::DebugAddrBase(base),
+                (gimli::DW_AT_loclists_base, gimli::AttributeValue::DebugLocListsBase(base)) => {
+                    unit.loclists_base = base;
+                }
+                (
+                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
+                    gimli::AttributeValue::DebugRngListsBase(base),
+                ) => unit.rnglists_base = base,
+                (
+                    gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
+                    gimli::AttributeValue::SecOffset(base),
+                ) => unit.rnglists_base = gimli::DebugRngListsBase(base),
+                (gimli::DW_AT_GNU_dwo_id, gimli::AttributeValue::DwoId(dwo_id))
+                    if unit.dwo_id.is_none() =>
+                {
+                    unit.dwo_id = Some(dwo_id);
+                }
+                _ => {}
             }
-            (gimli::DW_AT_str_offsets_base, gimli::AttributeValue::DebugStrOffsetsBase(base)) => {
-                unit.str_offsets_base = base;
-            }
-            (
-                gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base,
-                gimli::AttributeValue::DebugAddrBase(base),
-            ) => unit.addr_base = base,
-            (gimli::DW_AT_loclists_base, gimli::AttributeValue::DebugLocListsBase(base)) => {
-                unit.loclists_base = base;
-            }
-            (
-                gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base,
-                gimli::AttributeValue::DebugRngListsBase(base),
-            ) => unit.rnglists_base = base,
-            (gimli::DW_AT_GNU_dwo_id, gimli::AttributeValue::DwoId(dwo_id))
-                if unit.dwo_id.is_none() =>
-            {
-                unit.dwo_id = Some(dwo_id);
-            }
-            _ => {}
         }
     }
-
-    unit.name = name.and_then(|value| dwarf.attr_string(&unit, value).ok());
-    unit.comp_dir = comp_dir.and_then(|value| dwarf.attr_string(&unit, value).ok());
-    let shared = line_program_offset
-        .map(|offset| shared_program(dwarf, &unit, offset, programs))
-        .transpose()?;
 
     if let Some(value) = low_pc
         && let Some(address) = dwarf.attr_address(&unit, value)?
     {
         unit.low_pc = address;
     }
+
+    Ok((unit, attrs))
+}
+
+fn supplementary_unit<'data>(
+    dwarf: &gimli::Dwarf<Reader<'data>>,
+    header: gimli::UnitHeader<Reader<'data>>,
+    programs: &Programs<'data>,
+) -> gimli::Result<(gimli::Unit<Reader<'data>>, Option<Arc<LineProgram<'data>>>)> {
+    let (mut unit, attrs) = parse_unit_skeleton(dwarf, header)?;
+    if !attrs.has_root {
+        return Err(gimli::Error::MissingUnitDie);
+    }
+    unit.name = attrs
+        .name
+        .and_then(|value| dwarf.attr_string(&unit, value).ok());
+    unit.comp_dir = attrs
+        .comp_dir
+        .and_then(|value| dwarf.attr_string(&unit, value).ok());
+    let shared = match attrs.stmt_list {
+        Some(gimli::AttributeValue::DebugLineRef(offset)) => {
+            Some(shared_program(dwarf, &unit, offset, programs)?)
+        }
+        _ => None,
+    };
 
     Ok((unit, shared))
 }
@@ -1126,6 +1167,105 @@ pub fn load_profile_bytes(
     .map_err(Error::debug_info)
 }
 
+#[inline]
+pub(super) fn pcs_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> std::ops::Range<usize> {
+    if start >= end {
+        return 0..0;
+    }
+    let lo = pcs.partition_point(|pc| pc.get() < start);
+    let hi = pcs.partition_point(|pc| pc.get() < end);
+    lo..hi
+}
+
+#[inline]
+pub(super) fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
+    if start >= end {
+        return false;
+    }
+    let idx = pcs.partition_point(|pc| pc.get() < start);
+    pcs.get(idx).is_some_and(|pc| pc.get() < end)
+}
+
+pub(super) fn endian_of<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> RunTimeEndian {
+    if object.is_little_endian() {
+        RunTimeEndian::Little
+    } else {
+        RunTimeEndian::Big
+    }
+}
+
+pub(super) fn resolve_supplementary<'data, R: object::ReadRef<'data>>(
+    path: &Path,
+    object: &object::File<'data, R>,
+    separate: Option<&super::separate::DebugFile>,
+    search: &super::DebugFileSearch,
+) -> Supplementary {
+    separate.map_or_else(
+        || search.supplementary(path, object),
+        |file| {
+            parse_object(file.data.as_slice()).map_or(Supplementary::None, |debug| {
+                search.supplementary(&file.path, &debug)
+            })
+        },
+    )
+}
+
+pub(super) fn push_debug_file_inputs<'a>(
+    inputs: &mut Vec<&'a [u8]>,
+    separate: Option<&'a super::separate::DebugFile>,
+    rejected: Option<&'a (super::separate::DebugFile, String)>,
+    supplementary: Option<&'a Supplementary>,
+) {
+    inputs.extend(separate.map(|file| file.data.as_slice()));
+    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    if let Some(Supplementary::Found(file)) = supplementary {
+        inputs.push(file.data.as_slice());
+    }
+}
+
+pub(super) fn make_binding(
+    path: &Path,
+    separate: Option<&super::separate::DebugFile>,
+    rejected: Option<&(super::separate::DebugFile, String)>,
+    id: microscope_core::ModuleImageId,
+) -> Binding {
+    Binding {
+        path: Arc::new(path.to_owned()),
+        debug_path: separate
+            .or_else(|| rejected.map(|(file, _)| file))
+            .map(|file| Arc::new(file.path.clone())),
+        id,
+    }
+}
+
+pub(super) fn lookup_cached_image(
+    cache: &crate::cache::ImageCache,
+    key: crate::cache::Key,
+    path: &Path,
+    binding: &Binding,
+) -> (Option<DebugInfo>, CacheOutcome) {
+    match cache.get(key) {
+        crate::cache::Lookup::Hit { image, stamp } => match bind(binding, image, None) {
+            Ok(info) => {
+                microscope_infra::count!("cache_hits", 1);
+                (Some(info), CacheOutcome::Hit)
+            }
+            Err(error) => {
+                crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+                cache.discard(key, &stamp);
+                (None, CacheOutcome::Corrupt)
+            }
+        },
+        crate::cache::Lookup::Corrupt(error) => {
+            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+            (None, CacheOutcome::Corrupt)
+        }
+        crate::cache::Lookup::Miss => (None, CacheOutcome::Miss),
+    }
+}
+
 fn try_profile_cache_hit(
     cache: &crate::cache::ImageCache,
     path: &Path,
@@ -1136,33 +1276,9 @@ fn try_profile_cache_hit(
 ) -> Option<DebugInfo> {
     let separate = found.found.as_ref();
     let rejected = found.rejected.as_ref();
-    let debug_path = separate
-        .or_else(|| rejected.map(|(f, _)| f))
-        .map(|f| Arc::new(f.path.clone()));
-    let binding = Binding {
-        path: Arc::new(path.to_owned()),
-        debug_path,
-        id: image_id,
-    };
+    let binding = make_binding(path, separate, rejected, image_id);
     let key = profile_cache_key(digest, separate, rejected, search.extensions());
-    match cache.get(key) {
-        crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
-            Ok(info) => {
-                microscope_infra::count!("cache_hits", 1);
-                Some(info)
-            }
-            Err(error) => {
-                crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-                cache.discard(key, &stamp);
-                None
-            }
-        },
-        crate::cache::Lookup::Corrupt(error) => {
-            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-            None
-        }
-        crate::cache::Lookup::Miss => None,
-    }
+    lookup_cached_image(cache, key, path, &binding).0
 }
 
 /// Loads a recording-time profile image directly from an open file via `pread`.
@@ -1347,24 +1463,10 @@ fn load_debug_info_kind(
     let supplementary = if kind == LoadKind::Profile {
         Supplementary::None
     } else {
-        separate.as_ref().map_or_else(
-            || search.supplementary(path, &object),
-            |file| {
-                parse_object(file.data.as_slice()).map_or(Supplementary::None, |debug| {
-                    search.supplementary(&file.path, &debug)
-                })
-            },
-        )
+        resolve_supplementary(path, &object, separate.as_ref(), search)
     };
     drop(phase);
-    let binding = Binding {
-        path: Arc::new(path.to_owned()),
-        debug_path: separate
-            .as_ref()
-            .or_else(|| rejected.as_ref().map(|(file, _)| file))
-            .map(|file| Arc::new(file.path.clone())),
-        id: image_id,
-    };
+    let binding = make_binding(path, separate.as_ref(), rejected.as_ref(), image_id);
 
     let built =
         |tables, unkept| bind(&binding, Arc::new(tables), unkept).map_err(DwarfError::Binding);
@@ -1401,23 +1503,9 @@ fn load_debug_info_kind(
         kind,
         search.extensions(),
     );
-    let outcome = match cache.get(key) {
-        crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
-            Ok(info) => {
-                microscope_infra::count!("cache_hits", 1);
-                return Ok((info, CacheOutcome::Hit));
-            }
-            Err(error) => {
-                crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-                cache.discard(key, &stamp);
-                CacheOutcome::Corrupt
-            }
-        },
-        crate::cache::Lookup::Corrupt(error) => {
-            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
-            CacheOutcome::Corrupt
-        }
-        crate::cache::Lookup::Miss => CacheOutcome::Miss,
+    let outcome = match lookup_cached_image(cache, key, path, &binding) {
+        (Some(info), outcome) => return Ok((info, outcome)),
+        (None, outcome) => outcome,
     };
 
     drop(phase);
@@ -1441,8 +1529,7 @@ fn profile_cache_key(
     extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> crate::cache::Key {
     let mut inputs: Vec<&[u8]> = vec![b"native-recording-without-unit-dwarf-v2", digest.as_slice()];
-    inputs.extend(separate.map(|file| file.data.as_slice()));
-    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    push_debug_file_inputs(&mut inputs, separate, rejected, None);
     crate::cache::Key::of_with_extensions(&inputs, extensions)
 }
 
@@ -1460,22 +1547,23 @@ mod unwind_eval;
 use functions::collect_unit_functions_for_pcs;
 use functions::{
     DieKey, DieMap, FunctionMetadata, RawFunction, RawFunctionKind, RawFunctions, UnitFiles,
-    UnitFunctions, any_pc_in_range_slice, link_bodies_by_name, load_function_metadata,
-    load_function_metadata_with_mode, own_name,
+    UnitFunctions, link_bodies_by_name, load_function_metadata, load_function_metadata_with_mode,
+    own_name,
 };
 pub use lines::code_bytes;
 pub(in crate::debug_info) use lines::target_description;
 use lines::{
     Futures, ObjectCode, collect_targeted_unit_dies, containing_instance, decode_resume_points,
-    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines_filtered,
-    load_lines_remapped, raw_function, raw_function_with_ranges, refine_proved_prologue_entries,
-    skip_zig_header_lines, source_path, str_attribute, string_attribute, text, unit_language,
+    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines_remapped,
+    raw_function, raw_function_with_ranges, refine_proved_prologue_entries, skip_zig_header_lines,
+    source_path, str_attribute, string_attribute, text, unit_language,
 };
 #[cfg(test)]
 use lines::{first_distinct_source_statement, load_lines};
 use load::{
-    Sections, cache_and_map, cache_key_for, first_error, is_type_unit, load_sections,
-    read_debug_info, split_units, unit_end, unit_failure,
+    Sections, cache_and_map, cache_key_for, dwarf_sections_from_map, first_error, is_type_unit,
+    load_sections, load_unit_lines, merge_unit_lines, read_debug_info, split_units, unit_end,
+    unit_failure,
 };
 pub(in crate::debug_info) use load::{bind, image_address_range, no_variables};
 use unwind::FrameRow;
