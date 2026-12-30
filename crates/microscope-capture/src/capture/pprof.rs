@@ -645,33 +645,29 @@ fn clamp_i64(value: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::builder::{CaptureBuilder, LineInput};
+    use crate::capture::builder::LineInput;
+    use crate::capture::fixture::CaptureFixture;
     use crate::capture::records::Mapping as CaptureMapping;
-    use crate::model::{Pid, Tid};
 
     fn decode(bytes: &[u8]) -> Profile {
         decode_gz(bytes).expect("decode pprof .pb.gz")
     }
 
     fn sample_capture() -> Capture {
-        let mut builder = CaptureBuilder::new();
-        builder.setting("program", "/usr/bin/cocoon");
-        builder.setting("source", "cpu-clock at 997 Hz");
-        builder.setting("weight", "nanoseconds");
-        builder.setting("start", "1000");
-        builder.setting("end", "6000");
+        let mut f = CaptureFixture::empty();
+        f.setting("program", "/usr/bin/cocoon")
+            .setting("source", "cpu-clock at 997 Hz")
+            .setting("weight", "nanoseconds")
+            .setting("start", "1000")
+            .setting("end", "6000");
 
-        let lib = builder.module("/lib/libsqlite3.so", Some("build-lib"), [0; 16], 0x2000);
-        let main = builder.module("/usr/bin/cocoon", Some("build-main"), [0; 16], 0x4000);
-        let pid = Pid::new(1234);
-        let proc_row = builder.process(pid, 1000);
-        builder.process_name(proc_row, "cocoon");
-        let t1 = builder.thread(pid, Tid::new(1235), 1000);
-        builder.thread_name(t1, "worker-1");
-        let t2 = builder.thread(pid, Tid::new(1236), 1000);
-        builder.thread_name(t2, "worker-2");
+        let lib = f.module("/lib/libsqlite3.so", Some("build-lib"), [0; 16], 0x2000);
+        let main = f.module("/usr/bin/cocoon", Some("build-main"), [0; 16], 0x4000);
+        let proc_row = f.process(1234, Some("cocoon"), 1000);
+        let t1 = f.thread(1234, 1235, Some("worker-1"), 1000);
+        let t2 = f.thread(1234, 1236, Some("worker-2"), 1000);
 
-        builder.mapping(CaptureMapping {
+        f.builder_mut().mapping(CaptureMapping {
             process: proc_row,
             module: main,
             start: 0x0040_0000_u64,
@@ -681,21 +677,15 @@ mod tests {
             time: 1000_i64,
         });
 
-        let root_frame = builder.frame(FrameKind::Native, main, 0x100, 0);
-        builder.symbolize(
-            root_frame,
+        let root_frame = f.frame_in(
             main,
-            &[LineInput {
-                function: "main.main",
-                file: Some("main.go"),
-                line: 42,
-                column: 0,
-                declared: Some(("main.go", 40)),
-                role: 0,
-            }],
+            "main.main",
+            Some("main.go"),
+            42,
+            Some(("main.go", 40)),
         );
-        let leaf_frame = builder.frame(FrameKind::Native, lib, 0x250, 0);
-        builder.symbolize(
+        let leaf_frame = f.builder_mut().frame(FrameKind::Native, lib, 0x250, 0);
+        f.builder_mut().symbolize(
             leaf_frame,
             lib,
             &[
@@ -718,11 +708,11 @@ mod tests {
             ],
         );
 
-        let full_stack = builder.stack(&[leaf_frame, root_frame]);
-        builder.sample(t1, 1500, 1_000_000, full_stack, NONE);
-        builder.sample(t1, 2500, 2_000_000, full_stack, NONE);
-        builder.sample(t2, 3500, 500_000, full_stack, NONE);
-        builder.finish()
+        let full_stack = f.stack(&[leaf_frame, root_frame]);
+        f.sample(t1, 1500, 1_000_000, full_stack)
+            .sample(t1, 2500, 2_000_000, full_stack)
+            .sample(t2, 3500, 500_000, full_stack);
+        f.finish()
     }
 
     #[test]
@@ -796,32 +786,28 @@ mod tests {
 
     #[test]
     fn filters_threads_and_handles_unsymbolized_truncated_and_named_frames() {
-        let mut builder = CaptureBuilder::new();
-        let pid = Pid::new(10);
-        let proc_row = builder.process(pid, 0);
-        builder.process_name(proc_row, "app");
-        let t1 = builder.thread(pid, Tid::new(11), 0);
-        builder.thread_name(t1, "t1");
-        let t2 = builder.thread(pid, Tid::new(12), 0);
-        builder.thread_name(t2, "t2");
+        let mut f = CaptureFixture::empty();
+        f.process(10, Some("app"), 0);
+        let t1 = f.thread(10, 11, Some("t1"), 0);
+        let t2 = f.thread(10, 12, Some("t2"), 0);
 
-        let unmapped = builder.frame(FrameKind::Native, NONE, 0xdead_beef, 0);
-        let trunc = builder.frame(
+        let b = f.builder_mut();
+        let unmapped = b.frame(FrameKind::Native, NONE, 0xdead_beef, 0);
+        let trunc = b.frame(
             FrameKind::Truncated,
             NONE,
             Truncation::StackSwitch as u64,
             0,
         );
-        let kernel_name = builder.string("sys_read");
-        let kernel = builder.frame(FrameKind::Kernel, NONE, u64::from(kernel_name), 0);
+        let kernel_name = b.string("sys_read");
+        let kernel = b.frame(FrameKind::Kernel, NONE, u64::from(kernel_name), 0);
+        let stack = f.stack(&[kernel, unmapped, trunc]);
 
-        let stack = builder.stack(&[kernel, unmapped, trunc]);
+        f.sample_with_event(t1, 100, 50, stack, 0)
+            .sample_with_event(t1, 200, 75, stack, 1)
+            .sample_with_event(t2, 300, 99, stack, 0);
 
-        builder.sample_with_event(t1, 100, 50, stack, NONE, 0);
-        builder.sample_with_event(t1, 200, 75, stack, NONE, 1);
-        builder.sample_with_event(t2, 300, 99, stack, NONE, 0);
-
-        let capture = builder.finish();
+        let capture = f.finish();
         let profile = encode(
             &capture,
             &Options {

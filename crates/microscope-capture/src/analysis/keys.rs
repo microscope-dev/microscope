@@ -1351,9 +1351,6 @@ fn labels(capture: &Capture) -> Found {
 #[cfg(test)]
 mod split_tests {
     use super::*;
-    use crate::capture::builder::{CaptureBuilder, LineInput};
-    use crate::capture::records::FrameKind;
-    use microscope_primitives::{Pid, Tid};
 
     #[test]
     fn strip_split_section_handles_warm_cold_and_edge_cases() {
@@ -1389,60 +1386,30 @@ mod split_tests {
 
     #[test]
     fn warm_and_cold_splits_merge_into_one_function_row() {
-        let mut builder = CaptureBuilder::new();
-        let module = builder.module("/usr/lib/libpython3.14.so", None, [0; 16], 0x1000);
-        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        use crate::capture::fixture::CaptureFixture;
+
+        let mut f = CaptureFixture::empty();
+        let module = f.module("/usr/lib/libpython3.14.so", None, [0; 16], 0x1000);
+        let thread = f.thread(1, 1, None, 0);
 
         // Register `.warm` BEFORE the main body and `.cold.0` without file/line
         // to verify order-independence and location-less split merging.
-        let f_warm = builder.frame(FrameKind::Native, module, 0x100, 0);
-        builder.symbolize(
-            f_warm,
+        let f_warm = f.frame_in(module, "gc_collect_main.warm", None, 0, None);
+        let f_main = f.frame_in(
             module,
-            &[LineInput {
-                function: "gc_collect_main.warm",
-                file: None,
-                line: 0,
-                column: 0,
-                declared: None,
-                role: 0,
-            }],
+            "gc_collect_main",
+            Some("gcmodule.c"),
+            1200,
+            Some(("gcmodule.c", 1200)),
         );
-        let f_main = builder.frame(FrameKind::Native, module, 0x200, 0);
-        builder.symbolize(
-            f_main,
-            module,
-            &[LineInput {
-                function: "gc_collect_main",
-                file: Some("gcmodule.c"),
-                line: 1200,
-                column: 0,
-                declared: Some(("gcmodule.c", 1200)),
-                role: 0,
-            }],
-        );
-        let f_cold = builder.frame(FrameKind::Native, module, 0x300, 0);
-        builder.symbolize(
-            f_cold,
-            module,
-            &[LineInput {
-                function: "gc_collect_main.cold.0",
-                file: None,
-                line: 0,
-                column: 0,
-                declared: None,
-                role: 0,
-            }],
-        );
+        let f_cold = f.frame_in(module, "gc_collect_main.cold.0", None, 0, None);
 
-        let s_warm = builder.stack(&[f_warm]);
-        let s_main = builder.stack(&[f_main]);
-        let s_cold = builder.stack(&[f_cold]);
-        builder.sample(thread, 1, 60, s_warm, NONE);
-        builder.sample(thread, 2, 100, s_main, NONE);
-        builder.sample(thread, 3, 40, s_cold, NONE);
+        for (time, frame, weight) in [(1, f_warm, 60), (2, f_main, 100), (3, f_cold, 40)] {
+            let stack = f.stack(&[frame]);
+            f.sample(thread, time, weight, stack);
+        }
 
-        let capture = builder.finish();
+        let capture = f.finish();
         let keys = Keys::new(&capture, Granularity::Function);
         let costs = keys.functions(&Query::default());
         let rows: Vec<(String, u64)> = costs
