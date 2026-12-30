@@ -9,7 +9,9 @@ use microscope_engine::{
 use serde_json::{Value, json};
 
 use super::super::config;
-use super::super::protocol::{self, ErrorBody, GotoArguments, ThreadArguments};
+use super::super::protocol::{
+    self, ErrorBody, GotoArguments, StepInTargetDto, StoppedEventDto, ThreadArguments, to_value,
+};
 use super::super::run::{News, Run, Stop};
 use super::Session;
 use super::types::{
@@ -298,7 +300,7 @@ pub(super) async fn step_in_targets(
             (None, None) => format!("indirect call at {}", target.call),
         };
 
-        targets.push(json!({"id": id, "label": label}));
+        targets.push(StepInTargetDto { id, label });
     }
 
     Ok(json!({"targets": targets}))
@@ -541,10 +543,6 @@ async fn condition_failed(
         .await
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the body is a JSON object built here, and indexing an object by key inserts"
-)]
 pub(super) async fn stopped(
     session: &mut Session,
     process: ProcessId,
@@ -565,22 +563,16 @@ pub(super) async fn stopped(
         .and_then(|snapshot| snapshot.selected_frame)
         .unwrap_or(StackFrameId::INNERMOST);
     announce(session, context).await?;
-    let mut body = json!({
-        "allThreadsStopped": true,
-        "preserveFocusHint": false,
-    });
-    if let Some(id) = client_id(session, context) {
-        body["threadId"] = id.into();
-    }
+    let mut hit_breakpoint_ids = None;
 
     let (kind, description, text) = match &reason {
         StopReason::Breakpoint { hits, .. } => {
             let (ids, kind) = session.breakpoints.hit(hits);
-            body["hitBreakpointIds"] = ids.into();
+            hit_breakpoint_ids = Some(ids);
             (kind, None, None)
         }
         StopReason::Watchpoint { hits } => {
-            body["hitBreakpointIds"] = session.data.hit(hits).into();
+            hit_breakpoint_ids = Some(session.data.hit(hits));
             (
                 "data breakpoint",
                 Some(session.watch_description(hits).await),
@@ -619,15 +611,15 @@ pub(super) async fn stopped(
         }
     };
 
-    body["reason"] = kind.into();
-    let told = kind;
-    if let Some(description) = description {
-        body["description"] = description.into();
-    }
-
-    if let Some(text) = text {
-        body["text"] = text.into();
-    }
+    let body = to_value(&StoppedEventDto {
+        reason: kind,
+        description,
+        thread_id: client_id(session, context),
+        preserve_focus_hint: false,
+        text,
+        all_threads_stopped: true,
+        hit_breakpoint_ids,
+    });
 
     session.set_run(Run::Stopped(
         process,
@@ -636,7 +628,7 @@ pub(super) async fn stopped(
             thread,
             context,
             reason,
-            told,
+            told: kind,
             selected,
         },
     ));

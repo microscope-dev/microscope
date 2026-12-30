@@ -6,11 +6,10 @@ use serde_json::{Value, json};
 
 use super::super::breakpoints::{Breakpoints, Change, Entry, Group, Key, Placement, State, Want};
 use super::super::protocol::{
-    self, ErrorBody, SetBreakpointsArguments, SetExceptionBreakpointsArguments,
-    SetFunctionBreakpointsArguments,
+    self, BreakpointDto, BreakpointEventDto, ErrorBody, SetBreakpointsArguments,
+    SetExceptionBreakpointsArguments, SetFunctionBreakpointsArguments, SourceDto, to_value,
 };
 use super::super::signals::Selection;
-use super::super::sources::source_json;
 use super::Session;
 use super::types::{Closed, Owner, error, parse};
 
@@ -117,7 +116,7 @@ async fn replace_group(
     let entries = super::super::breakpoints::replace_group(session, group.clone(), wants).await?;
     let body = entries
         .iter()
-        .map(|entry| breakpoint_json(session, &group, entry))
+        .map(|entry| breakpoint_dto(session, &group, entry))
         .collect::<Vec<_>>();
 
     Ok(json!({"breakpoints": body}))
@@ -128,10 +127,14 @@ pub(super) async fn resolve_unresolved(session: &mut Session) -> Result<(), Clos
         let state = super::super::breakpoints::resolve(session, &group, &entry.want).await;
         let entry = Entry { state, ..entry };
         session.breakpoints.replace(&group, entry.clone());
-        session.client
+        session
+            .client
             .event(
                 "breakpoint",
-                json!({"reason": "changed", "breakpoint": breakpoint_json(session, &group, &entry)}),
+                to_value(&BreakpointEventDto {
+                    reason: "changed",
+                    breakpoint: breakpoint_dto(session, &group, &entry),
+                }),
             )
             .await?;
     }
@@ -164,10 +167,14 @@ pub(super) async fn sync_breakpoints(session: &mut Session) -> Result<(), Closed
             session.breakpoints.replace(&Group::Console, entry.clone());
         }
 
-        session.client
+        session
+            .client
             .event(
                 "breakpoint",
-                json!({"reason": reason, "breakpoint": breakpoint_json(session, &Group::Console, &entry)}),
+                to_value(&BreakpointEventDto {
+                    reason,
+                    breakpoint: breakpoint_dto(session, &Group::Console, &entry),
+                }),
             )
             .await?;
     }
@@ -188,10 +195,14 @@ pub(super) async fn sync_breakpoints(session: &mut Session) -> Result<(), Closed
 
         let entry = Entry { state, ..entry };
         session.breakpoints.replace(&group, entry.clone());
-        session.client
+        session
+            .client
             .event(
                 "breakpoint",
-                json!({"reason": "changed", "breakpoint": breakpoint_json(session, &group, &entry)}),
+                to_value(&BreakpointEventDto {
+                    reason: "changed",
+                    breakpoint: breakpoint_dto(session, &group, &entry),
+                }),
             )
             .await?;
     }
@@ -368,33 +379,26 @@ async fn placement(session: &mut Session, breakpoint: &microscope_engine::Breakp
     }
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the body is a JSON object built here, and indexing an object by key inserts"
-)]
-fn breakpoint_json(session: &Session, group: &Group, entry: &Entry) -> Value {
-    let mut body = json!({"id": entry.id});
+fn breakpoint_dto(session: &Session, group: &Group, entry: &Entry) -> BreakpointDto {
+    let mut dto = BreakpointDto {
+        id: Some(entry.id),
+        ..BreakpointDto::default()
+    };
     let (message, reason, placement) = match &entry.state {
         State::Resolved {
             placement, message, ..
         } => {
-            body["verified"] = true.into();
-            if let Some(message) = message {
-                body["message"] = message.clone().into();
-            }
+            dto.verified = true;
+            dto.message.clone_from(message);
             if let Some((path, line)) = &placement.source {
-                body["line"] = session.line_to_client(*line).into();
-                body["source"] = match group {
-                    Group::Source(client) => source_json(client),
-                    _ => source_json(path),
-                };
+                dto.line = Some(session.line_to_client(*line));
+                dto.source = Some(SourceDto::from_path(match group {
+                    Group::Source(client) => client,
+                    _ => path,
+                }));
             }
-
-            if let Some(address) = placement.address {
-                body["instructionReference"] = format!("{address:#x}").into();
-            }
-
-            return body;
+            dto.instruction_reference = placement.address.map(|addr| format!("{addr:#x}"));
+            return dto;
         }
         State::Pending {
             placement, message, ..
@@ -414,26 +418,22 @@ fn breakpoint_json(session: &Session, group: &Group, entry: &Entry) -> Value {
         ),
     };
 
-    body["verified"] = false.into();
-    body["message"] = message.into();
-    if let Some(reason) = reason {
-        body["reason"] = reason.into();
-    }
+    dto.verified = false;
+    dto.message = Some(message);
+    dto.reason = reason;
 
     if let (Group::Source(client), Key::Line(line)) = (group, &entry.want.key) {
-        body["line"] = session.line_to_client(*line).into();
-        body["source"] = source_json(client);
+        dto.line = Some(session.line_to_client(*line));
+        dto.source = Some(SourceDto::from_path(client));
     } else if let Some(placement) = placement {
         if let Some((path, line)) = &placement.source {
-            body["line"] = session.line_to_client(*line).into();
-            body["source"] = source_json(path);
+            dto.line = Some(session.line_to_client(*line));
+            dto.source = Some(SourceDto::from_path(path));
         }
-        if let Some(address) = placement.address {
-            body["instructionReference"] = format!("{address:#x}").into();
-        }
+        dto.instruction_reference = placement.address.map(|addr| format!("{addr:#x}"));
     }
 
-    body
+    dto
 }
 
 pub(super) async fn remove_console_breakpoint(
