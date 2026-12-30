@@ -8,6 +8,7 @@ pub mod format;
 pub mod frames;
 pub mod ptype;
 pub mod syscalls;
+pub mod table;
 pub mod tasks;
 pub mod terminal;
 pub mod value;

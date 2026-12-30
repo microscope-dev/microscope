@@ -234,38 +234,25 @@ pub fn render_query_result<W: Write, E: Write>(
             }
         }
         OutputFormat::Table => {
-            let mut widths: Vec<usize> = result.columns.iter().map(|c| c.name.len()).collect();
-            let mut rendered: Vec<Vec<String>> = Vec::with_capacity(result.rows.len());
+            let columns = result
+                .columns
+                .iter()
+                .map(|c| crate::present::table::Column::left(&c.name).max_width(80))
+                .collect();
+            let mut table = crate::present::table::Table::new(columns);
             for r in &result.rows {
-                let mut cells = Vec::with_capacity(result.columns.len());
-                for (i, c) in result.columns.iter().enumerate() {
-                    let v = r.get(i).unwrap_or(&serde_json::Value::Null);
-                    let cell = format_cell(&c.ty, v).replace(['\n', '\r'], " ");
-                    if let Some(w) = widths.get_mut(i) {
-                        *w = (*w).max(cell.chars().count().min(80));
-                    }
-                    cells.push(cell);
-                }
-                rendered.push(cells);
+                let cells = result
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let v = r.get(i).unwrap_or(&serde_json::Value::Null);
+                        format_cell(&c.ty, v).replace(['\n', '\r'], " ")
+                    })
+                    .collect();
+                table.row(cells);
             }
-            for (i, c) in result.columns.iter().enumerate() {
-                if i > 0 {
-                    write!(out, "  ")?;
-                }
-                let w = widths.get(i).copied().unwrap_or(c.name.len());
-                write!(out, "{:<width$}", c.name, width = w)?;
-            }
-            writeln!(out)?;
-            for cells in &rendered {
-                for (i, cell) in cells.iter().enumerate() {
-                    if i > 0 {
-                        write!(out, "  ")?;
-                    }
-                    let w = widths.get(i).copied().unwrap_or(cell.len());
-                    write!(out, "{cell:<w$}")?;
-                }
-                writeln!(out)?;
-            }
+            writeln!(out, "{}", table.render())?;
         }
     }
     Ok(())

@@ -1205,27 +1205,17 @@ fn table(
     rows: impl IntoIterator<Item = (Vec<String>, String)>,
     out: &mut impl Write,
 ) -> Result<()> {
-    let rows: Vec<_> = rows.into_iter().collect();
-    let widths: Vec<usize> = headings
+    let mut columns: Vec<_> = headings
         .iter()
-        .enumerate()
-        .map(|(column, heading)| {
-            rows.iter()
-                .map(|(cells, _)| cells.get(column).map_or(0, String::len))
-                .fold(heading.len(), usize::max)
-        })
+        .map(|&h| crate::present::table::Column::right(h))
         .collect();
-    let line = |cells: &mut dyn Iterator<Item = &str>, name: &str| {
-        let cells: Vec<_> = cells
-            .zip(&widths)
-            .map(|(cell, width)| format!("{cell:>width$}"))
-            .collect();
-        format!("{}  {name}", cells.join("  "))
-    };
-    writeln!(out, "{}", line(&mut headings.iter().copied(), name))?;
-    for (cells, name) in &rows {
-        writeln!(out, "{}", line(&mut cells.iter().map(String::as_str), name))?;
+    columns.push(crate::present::table::Column::left(name));
+    let mut rendered = crate::present::table::Table::new(columns);
+    for (mut cells, label) in rows {
+        cells.push(label);
+        rendered.row(cells);
     }
+    writeln!(out, "{}", rendered.render())?;
     Ok(())
 }
 
