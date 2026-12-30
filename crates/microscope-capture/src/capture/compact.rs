@@ -1070,6 +1070,23 @@ mod tests {
             let filtered = full.project(ProjectionPolicy::OnlyPids(&keep_pids));
             proptest::prop_assert!(filtered.validate().is_ok());
             proptest::prop_assert_eq!(filtered.samples.len(), expected_kept_samples);
+            // Projection is strictly idempotent.
+            proptest::prop_assert_eq!(
+                &filtered.project(ProjectionPolicy::OnlyPids(&keep_pids)),
+                &filtered
+            );
+            let all_pids: BTreeSet<u32> = (0..proc_count)
+                .map(|i| (u32::try_from(i).unwrap() + 1) * 10)
+                .collect();
+            let kept_all = full.project(ProjectionPolicy::OnlyPids(&all_pids));
+            proptest::prop_assert_eq!(kept_all.samples.len(), full.samples.len());
+            let filtered_strings = String::from_utf8_lossy(&filtered.strings);
+            for pid in &all_pids {
+                let tag = format!("/bin/p{pid}");
+                if !keep_pids.contains(pid) {
+                    proptest::prop_assert!(!filtered_strings.contains(&tag), "leaked {tag}");
+                }
+            }
             for (new_idx, proc_row) in filtered.processes.iter().enumerate() {
                 let pid = proc_row.pid;
                 proptest::prop_assert!(keep_pids.contains(&pid));
@@ -1079,6 +1096,46 @@ mod tests {
                     Some(expected_cmd.as_str())
                 );
             }
+        }
+
+        #[test]
+        fn compact_window_is_idempotent_monotonic_and_prunes_idle_processes(
+            proc_lifetimes in proptest::collection::vec((100_i64..4_000, 10_i64..1_000, proptest::prelude::any::<bool>()), 1..6),
+            win_lo in 0_i64..4_500,
+            win_len in 1_i64..2_000,
+        ) {
+            let window = (win_lo, win_lo + win_len);
+            let mut f = CaptureFixture::empty();
+            f.setting("weight", "nanoseconds");
+            // Add an unused module and string to guarantee compaction can reclaim dead symbols.
+            let _dead_mod = f.module("/bin/unused-dead-module", None, [9; 16], 4096);
+            f.builder_mut().string("unreferenced-dead-string");
+
+            for (i, &(start, dur, active)) in proc_lifetimes.iter().enumerate() {
+                let pid = (u32::try_from(i).unwrap() + 1) * 10;
+                let p = f.process(pid, Some(&format!("p{pid}")), start);
+                f.builder_mut().process_exit(crate::model::Pid::new(pid), start + dur);
+                f.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
+                let t = f.thread(pid, pid, Some("main"), start);
+                f.builder_mut().thread_exit(crate::model::Tid::new(pid), start + dur);
+                if active {
+                    let m = f.module(&format!("/bin/p{pid}"), None, [u8::try_from(i).unwrap(); 16], 4096);
+                    let fr = f.frame_in(m, &format!("fn_{pid}"), Some("a.rs"), 1, None);
+                    let s = f.stack(&[fr]);
+                    f.sample(t, start + dur / 2, 100, s);
+                }
+            }
+
+            let full = f.finish();
+            let compacted = full.compact(window);
+            proptest::prop_assert_eq!(compacted.validate(), Ok(()));
+            proptest::prop_assert_eq!(&compacted.compact(window), &compacted);
+            proptest::prop_assert!(compacted.strings.len() <= full.strings.len());
+            proptest::prop_assert!(compacted.processes.len() <= full.processes.len());
+            proptest::prop_assert_eq!(compacted.samples.len(), full.samples.len());
+            let strings = String::from_utf8_lossy(&compacted.strings);
+            proptest::prop_assert!(!strings.contains("unused-dead-module"));
+            proptest::prop_assert!(!strings.contains("unreferenced-dead-string"));
         }
     }
 }

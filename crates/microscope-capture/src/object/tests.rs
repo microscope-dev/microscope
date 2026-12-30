@@ -1476,3 +1476,148 @@ fn syscalls_exceeding_u16_max_round_trip_with_blobs_and_darwin_errnos_format_by_
         .expect("detail");
     assert_eq!(detail["errnos"][0]["name"].as_str(), Some("EAGAIN"));
 }
+
+proptest! {
+    #[test]
+    fn prop_uscopeob_chunk_data_round_trips_across_time_units(
+        unit_idx in 0_usize..3,
+        proc_specs in prop::collection::vec(
+            (
+                1_u32..500,
+                prop::collection::vec((1_000_000_i64..50_000_000, 1_u64..100_000), 1..5),
+                prop::collection::vec((1_000_000_i64..50_000_000, 1_u64..50_000, any::<bool>()), 0..3),
+                prop::collection::vec((1_000_000_i64..40_000_000, 1_i64..500_000), 0..3),
+                prop::collection::vec((1_000_000_i64..40_000_000, 0_u32..60, prop::collection::vec(32_u8..127, 1..24)), 0..3),
+            ),
+            1..4,
+        ),
+        sanitizer_fired in 0_u64..10_000,
+    ) {
+        use crate::capture::records::Zone;
+
+        let unit = [TimeUnit::Ns, TimeUnit::Us, TimeUnit::Ms][unit_idx];
+        let mut f = CaptureFixture::empty();
+        f.setting("weight", "nanoseconds")
+            .setting("start", "1000000")
+            .setting("end", "60000000");
+
+        let mut seen_pids = std::collections::BTreeSet::new();
+        let mut dims = Vec::new();
+        for (idx, (pid, samples, off_cpus, zones, syscalls)) in proc_specs.into_iter().enumerate() {
+            if !seen_pids.insert(pid) {
+                continue;
+            }
+            let proc_id = f.process(pid, Some(&format!("p{pid}")), 1_000_000);
+            let tid = f.thread(pid, pid, Some("main"), 1_000_000);
+            let module = f.module(&format!("/bin/p{pid}"), None, [u8::try_from(idx).unwrap_or(0); 16], 4096);
+            let leaf = f.frame_in(module, &format!("work_{pid}"), Some("app.rs"), 10, None);
+            let root = f.frame_in(module, "main", Some("app.rs"), 1, None);
+            let stack = f.stack(&[leaf, root]);
+            for (ts, weight) in samples {
+                f.sample(tid, ts, weight, stack);
+            }
+            let b = f.builder_mut();
+            for (ts, dur, preempted) in off_cpus {
+                b.off_cpu(tid, ts, dur, preempted, 0);
+            }
+            let site = b.site(&format!("span_{pid}"), "app.rs", 20, module, 1);
+            for (start, len) in zones {
+                b.zone(tid, Zone { start, end: start + len, site, flags: 0, value: NONE });
+            }
+            for (entered, number, payload) in syscalls {
+                let blob = CaptureFixture::syscall_blob(1, 1, &payload);
+                b.syscall(
+                    Syscall {
+                        entered,
+                        exited: entered + 1_000,
+                        ret: i64::try_from(payload.len()).unwrap_or(0),
+                        args: [3, 0x1000, payload.len() as u64, 0, 0, 0],
+                        thread: tid,
+                        number,
+                        stack,
+                        captures: NONE,
+                        captures_len: 0,
+                        abi: 0,
+                        outcome: CallOutcome::Returned as u8,
+                        flags: 0,
+                    },
+                    &blob,
+                );
+            }
+            dims.push(DimensionRow {
+                process: proc_id,
+                name: "service.name".into(),
+                value: format!("svc-{pid}"),
+            });
+        }
+
+        let mut capture = f.finish();
+        if unit != TimeUnit::Ns {
+            round_capture_times(&mut capture, unit);
+        }
+        prop_assert_eq!(capture.validate(), Ok(()));
+
+        let data = ChunkData {
+            capture: capture.clone(),
+            chunks: vec![ChunkRow {
+                agent: 3,
+                number: 1,
+                start: 1_000_000,
+                end: 60_000_000,
+                sampled_ns: 1_000_000,
+                preset: 0,
+                time_unit: unit,
+                policy: 1,
+                rules: "default".into(),
+            }],
+            dimensions: dims,
+            sanitizer_counts: vec![SanitizerCountRow {
+                rule: "tokens".into(),
+                field: 7,
+                fired: sanitizer_fired,
+            }],
+        };
+
+        let sections = encode_tables(&data, unit, DEFAULT_ZSTD_LEVEL, 0).expect("encode");
+        let mut writer = ObjectWriter::new(ObjectKind::Post, ObjectLevel::None, 60_000_000, 3);
+        writer
+            .add_part(&PartSpec {
+                org_id: 1,
+                project_id: 2,
+                starts_at: 1_000_000,
+                ends_at: 60_000_000,
+                signal: Signal::Profile,
+                part: PartKind::Chunks,
+                sections,
+            })
+            .expect("add part");
+        let (bytes, _) = writer.finish().expect("finish");
+
+        let reader = ObjectReader::open(&bytes).expect("open");
+        let decoded = decode_tables(&reader.part_sections(0, Some(1)).expect("sections")).expect("decode");
+        prop_assert_eq!(decoded.capture.validate(), Ok(()));
+        prop_assert_eq!(decoded.chunks, data.chunks);
+        prop_assert_eq!(decoded.dimensions, data.dimensions);
+        prop_assert_eq!(decoded.sanitizer_counts, data.sanitizer_counts);
+        prop_assert_eq!(decoded.capture.processes.len(), capture.processes.len());
+        prop_assert_eq!(decoded.capture.threads.len(), capture.threads.len());
+        prop_assert_eq!(decoded.capture.samples.len(), capture.samples.len());
+        prop_assert_eq!(decoded.capture.off_cpu.len(), capture.off_cpu.len());
+        prop_assert_eq!(decoded.capture.zones.len(), capture.zones.len());
+        prop_assert_eq!(decoded.capture.syscalls.len(), capture.syscalls.len());
+        prop_assert_eq!(decoded.capture.syscall_blobs, capture.syscall_blobs);
+        if unit == TimeUnit::Ns {
+            prop_assert_eq!(decoded.capture.samples, capture.samples);
+            prop_assert_eq!(decoded.capture.off_cpu, capture.off_cpu);
+            prop_assert_eq!(decoded.capture.zones, capture.zones);
+            prop_assert_eq!(decoded.capture.syscalls, capture.syscalls);
+        } else {
+            let step = unit.nanos();
+            for s in &decoded.capture.samples {
+                prop_assert_eq!(s.time % step, 0);
+            }
+            prop_assert_eq!(decoded.capture.samples.weight, capture.samples.weight);
+            prop_assert_eq!(decoded.capture.syscalls.number, capture.syscalls.number);
+        }
+    }
+}

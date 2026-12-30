@@ -663,3 +663,96 @@ fn attribute_unsampled_skips_non_cpu_weight_units() {
     );
     assert_eq!(f.finish().samples.len(), 1);
 }
+
+proptest::proptest! {
+    #[test]
+    fn prop_capture_merger_preserves_totals_identity_and_associativity(
+        chunks in proptest::collection::vec(
+            proptest::collection::vec(
+                (
+                    1_u32..4,
+                    0_usize..3,
+                    1_000_i64..10_000,
+                    1_u64..10_000,
+                    0_u64..5_000,
+                ),
+                1..5,
+            ),
+            3..=3,
+        ),
+    ) {
+        use std::collections::BTreeMap;
+
+        use crate::analysis::{Granularity, Keys, Query};
+
+        const FUNCS: [&str; 3] = ["alpha", "beta", "gamma"];
+        let build_chunk = |rows: &[(u32, usize, i64, u64, u64)]| {
+            let mut f = CaptureFixture::empty();
+            f.setting("weight", "nanoseconds");
+            let module = f.module("/usr/bin/app", Some("deadbeef"), [1; 16], 4096);
+            let mut threads = BTreeMap::new();
+            for &(pid, fn_idx, ts, weight, off_dur) in rows {
+                let tid = *threads.entry(pid).or_insert_with(|| {
+                    let p = f.process(pid, Some(&format!("p{pid}")), 500);
+                    f.setting(&format!("command {p}"), &format!("/bin/p{pid}"));
+                    f.thread(pid, pid, Some("main"), 500)
+                });
+                let frame = f.frame_in(module, FUNCS[fn_idx], Some("app.rs"), 10, None);
+                let stack = f.stack(&[frame]);
+                f.sample(tid, ts, weight, stack);
+                if off_dur > 0 {
+                    f.builder_mut().off_cpu(tid, ts, off_dur, false, 0);
+                }
+            }
+            f.finish()
+        };
+
+        let a = build_chunk(&chunks[0]);
+        let b = build_chunk(&chunks[1]);
+        let c = build_chunk(&chunks[2]);
+        let empty = CaptureFixture::empty().finish();
+
+        // Identity: merging with an empty capture yields the canonical single-capture merge.
+        let canon_a = CaptureMerger::merge([&a]).expect("merge a");
+        proptest::prop_assert_eq!(&CaptureMerger::merge([&a, &empty]).expect("a+e"), &canon_a);
+        proptest::prop_assert_eq!(&CaptureMerger::merge([&empty, &a]).expect("e+a"), &canon_a);
+
+        // Associativity and additive totals across 3 chunks.
+        let ab = CaptureMerger::merge([&a, &b]).expect("a+b");
+        let bc = CaptureMerger::merge([&b, &c]).expect("b+c");
+        let left = CaptureMerger::merge([&ab, &c]).expect("(a+b)+c");
+        let right = CaptureMerger::merge([&a, &bc]).expect("a+(b+c)");
+        let direct = CaptureMerger::merge([&a, &b, &c]).expect("a+b+c");
+
+        for merged in [&left, &right, &direct] {
+            proptest::prop_assert_eq!(merged.validate(), Ok(()));
+        }
+
+        let expected_samples = a.samples.len() + b.samples.len() + c.samples.len();
+        let expected_weight: u64 = [&a, &b, &c]
+            .into_iter()
+            .flat_map(|cap| cap.samples.weight.iter().copied())
+            .sum();
+        let expected_off_cpu: u64 = [&a, &b, &c]
+            .into_iter()
+            .flat_map(|cap| cap.off_cpu.duration.iter().copied())
+            .sum();
+
+        for merged in [&left, &right, &direct] {
+            proptest::prop_assert_eq!(merged.samples.len(), expected_samples);
+            proptest::prop_assert_eq!(merged.samples.weight.iter().copied().sum::<u64>(), expected_weight);
+            proptest::prop_assert_eq!(merged.off_cpu.duration.iter().copied().sum::<u64>(), expected_off_cpu);
+        }
+
+        let fn_weights = |cap: &Capture| -> BTreeMap<String, u64> {
+            let keys = Keys::new(cap, Granularity::Function);
+            keys.functions(&Query::default())
+                .rows
+                .into_iter()
+                .map(|r| (keys.name(r.key), r.own))
+                .collect()
+        };
+        proptest::prop_assert_eq!(fn_weights(&left), fn_weights(&right));
+        proptest::prop_assert_eq!(fn_weights(&left), fn_weights(&direct));
+    }
+}
