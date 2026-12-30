@@ -1,65 +1,14 @@
-import { createRoot, createSignal, flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import type { Connection } from "../src/debugger/connection";
 import { BreakpointsPane } from "../src/debugger/panes/Breakpoints";
 import { SignalsPane } from "../src/debugger/panes/Program";
 import { type Focus } from "../src/debugger/panes/Source";
-import type { SessionStatus } from "../src/debugger/protocol";
 import { createDebugSession } from "../src/debugger/session";
-import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
+import { createTestSession, fakeConnection } from "./debugger-harness";
 import { expectAccessible, render } from "./render";
 import { SourceHarness as SourcePane } from "./sourceHarness";
-
-function fakeConnection(
-  handler: (command: string, args?: unknown) => Reply["body"],
-  initialStatus: SessionStatus = "loaded",
-) {
-  const eventListeners = new Set<(event: string, body: unknown) => void>();
-  const sent: { command: string; args: unknown }[] = [];
-  const openState: ConnectionState = {
-    kind: "open",
-    hello: {
-      client: 1,
-      role: "control",
-      version: "0.1.0",
-      capabilities: null,
-      status: initialStatus,
-      stop: null,
-      process: null,
-      breakpoints: null,
-      links: null,
-    },
-  };
-  const [status] = createSignal<SessionStatus>(initialStatus);
-  const transport: DebuggerTransport = {
-    request: (command, args) => {
-      sent.push({ command, args });
-      return Promise.resolve({ body: handler(command, args), bytes: null });
-    },
-    onEvent: (listener) => {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
-    },
-    onState: () => () => {},
-    state: () => openState,
-    presence: () => null,
-    close: () => {},
-  };
-  const connection: Connection = {
-    transport: () => transport,
-    state: () => openState,
-    status,
-    presence: () => null,
-  };
-  const emit = (event: string, body: unknown) => {
-    for (const listener of eventListeners) {
-      listener(event, body);
-    }
-  };
-  return { connection, emit, sent };
-}
 
 test("a filter refresh preserves a draft signal condition until the saved condition changes", async () => {
   const { connection, emit } = fakeConnection(() => ({}));
@@ -88,7 +37,7 @@ test("a filter refresh preserves a draft signal condition until the saved condit
 });
 
 test("console breakpoints reconcile new/changed/removed without colliding with setBreakpoints", async () => {
-  const { connection, emit, sent } = fakeConnection((command, args) => {
+  const { session, emit, sent, dispose } = createTestSession((command, args) => {
     if (command === "setBreakpoints") {
       const bps = (args as { breakpoints: { line: number }[] }).breakpoints;
       return {
@@ -103,15 +52,7 @@ test("console breakpoints reconcile new/changed/removed without colliding with s
     }
     return {};
   });
-
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
   try {
-    flush();
-
     // Console adds a pending line breakpoint (Group::Console) and a function breakpoint.
     emit("breakpoint", {
       reason: "new",
@@ -198,7 +139,7 @@ test("BreakpointsPane and SourcePane display and delete console breakpoints", as
     .spyOn(globalThis, "fetch")
     .mockImplementation(() => Promise.resolve(new Response("line1\nline2\nline3\nline4\n")));
 
-  const { connection, emit, sent } = fakeConnection((command) => {
+  const { session, emit, sent, dispose } = createTestSession((command) => {
     if (command === "loadedSources") {
       return {
         sources: [
@@ -213,14 +154,7 @@ test("BreakpointsPane and SourcePane display and delete console breakpoints", as
     }
     return {};
   });
-
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
   try {
-    flush();
     const [focus, setFocus] = createSignal<Focus>({ src: "/app/server.cjs", line: 0 });
 
     render(() => (

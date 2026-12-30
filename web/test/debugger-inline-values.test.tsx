@@ -1,11 +1,8 @@
-import { createRoot, createSignal, flush } from "solid-js";
+import { createSignal } from "solid-js";
 import { expect, test, vi } from "vitest";
 
-import type { Connection } from "../src/debugger/connection";
 import { type Focus, inlineValues } from "../src/debugger/panes/Source";
-import type { SessionStatus } from "../src/debugger/protocol";
-import { createDebugSession } from "../src/debugger/session";
-import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
+import { createTestSession } from "./debugger-harness";
 import { render } from "./render";
 import { SourceHarness as SourcePane } from "./sourceHarness";
 
@@ -47,100 +44,48 @@ test("SourcePane bounds inline hints using DAP scope.line and combines arguments
     Promise.resolve(new Response(INLINE_PY.join("\n"), { status: 200 })),
   ) as typeof fetch;
 
-  const eventListeners = new Set<(event: string, body: unknown) => void>();
-  const openState: ConnectionState = {
-    kind: "open",
-    hello: {
-      client: 1,
-      role: "control",
-      version: "0.1.0",
-      capabilities: null,
-      status: "stopped",
-      stop: { threadId: 1, reason: "breakpoint", description: "at breakpoint 1" },
-      process: null,
-      breakpoints: null,
-      links: null,
-    },
-  };
-  const [status] = createSignal<SessionStatus>("stopped");
-  const transport: DebuggerTransport = {
-    request: (command, args): Promise<Reply> => {
+  const { session, dispose } = createTestSession(
+    (command, args) => {
       if (command === "loadedSources") {
-        return Promise.resolve({
-          body: { sources: [{ name: "inline.py", path: "/app/inline.py" }] },
-          bytes: null,
-        });
+        return { sources: [{ name: "inline.py", path: "/app/inline.py" }] };
       }
       if (command === "threads") {
-        return Promise.resolve({ body: { threads: [{ id: 1, name: "main" }] }, bytes: null });
+        return { threads: [{ id: 1, name: "main" }] };
       }
       if (command === "stackTrace") {
-        return Promise.resolve({
-          body: {
-            stackFrames: [
-              {
-                id: 10,
-                name: "total",
-                line: 8,
-                column: 1,
-                source: { name: "inline.py", path: "/app/inline.py" },
-              },
-            ],
-          },
-          bytes: null,
-        });
+        return {
+          stackFrames: [
+            {
+              id: 10,
+              name: "total",
+              line: 8,
+              column: 1,
+              source: { name: "inline.py", path: "/app/inline.py" },
+            },
+          ],
+        };
       }
       if (command === "scopes") {
-        return Promise.resolve({
-          body: {
-            scopes: [
-              { name: "Arguments", variablesReference: 101, expensive: false, line: 6 },
-              { name: "Locals", variablesReference: 102, expensive: false, line: 6 },
-            ],
-          },
-          bytes: null,
-        });
+        return {
+          scopes: [
+            { name: "Arguments", variablesReference: 101, expensive: false, line: 6 },
+            { name: "Locals", variablesReference: 102, expensive: false, line: 6 },
+          ],
+        };
       }
       if (command === "variables") {
         const ref = (args as { variablesReference?: number } | undefined)?.variablesReference;
-        if (ref === 101) {
-          return Promise.resolve({
-            body: { variables: [{ name: "price", value: "50" }] },
-            bytes: null,
-          });
-        }
-        if (ref === 102) {
-          return Promise.resolve({
-            body: { variables: [{ name: "tax", value: "10.0" }] },
-            bytes: null,
-          });
-        }
+        if (ref === 101) return { variables: [{ name: "price", value: "50" }] };
+        if (ref === 102) return { variables: [{ name: "tax", value: "10.0" }] };
       }
-      return Promise.resolve({ body: {}, bytes: null });
+      return {};
     },
-    onEvent: (listener) => {
-      eventListeners.add(listener);
-      return () => eventListeners.delete(listener);
+    {
+      status: "stopped",
+      stop: { threadId: 1, reason: "breakpoint", description: "at breakpoint 1" },
     },
-    onState: () => () => {},
-    state: () => openState,
-    presence: () => null,
-    close: () => {},
-  };
-  const connection: Connection = {
-    transport: () => transport,
-    state: () => openState,
-    status,
-    presence: () => null,
-  };
-
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
+  );
   try {
-    flush();
     const [focus, setFocus] = createSignal<Focus>({ src: "/app/inline.py", line: 8 });
     const container = render(() => (
       <SourcePane session={session} focus={focus} setFocus={setFocus} />

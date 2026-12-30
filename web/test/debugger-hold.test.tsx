@@ -1,37 +1,19 @@
-import { createRoot, createSignal, flush } from "solid-js";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { Connection } from "../src/debugger/connection";
 import { CallStack, RunToolbar, Threads } from "../src/debugger/panes/Execution";
 import { MemoryPane } from "../src/debugger/panes/Memory";
 import { ModulesPane } from "../src/debugger/panes/Program";
 import { type Focus } from "../src/debugger/panes/Source";
 import { VariablesPane } from "../src/debugger/panes/Values";
 import type { SessionStatus } from "../src/debugger/protocol";
-import { createDebugSession, HOLD_MS } from "../src/debugger/session";
-import type { ConnectionState, DebuggerTransport, Reply } from "../src/debugger/transport";
+import { HOLD_MS } from "../src/debugger/session";
+import { createTestSession } from "./debugger-harness";
 import { act, render } from "./render";
 import { SourceHarness as SourcePane } from "./sourceHarness";
 
-const OPEN: ConnectionState = {
-  kind: "open",
-  hello: {
-    client: 1,
-    role: "control",
-    version: "0.1.0",
-    capabilities: null,
-    status: "running",
-    stop: null,
-    process: null,
-    breakpoints: null,
-    links: null,
-  },
-};
-
 /** A program whose nth stop is on line n of `work`, where `n` reads as `values[n - 1]`. */
 function program(values: readonly string[]) {
-  const [status, setStatus] = createSignal<SessionStatus>("running");
-  const listeners = new Set<(event: string, body: unknown) => void>();
   const sent: string[] = [];
   let stop = 0;
   let refuse = "";
@@ -54,45 +36,25 @@ function program(values: readonly string[]) {
         return {};
     }
   };
-  const transport: DebuggerTransport = {
-    request: (command): Promise<Reply> => {
-      sent.push(command);
-      return command === refuse
-        ? Promise.reject(new Error("refused"))
-        : Promise.resolve({
-            body: body(command),
-            bytes: command === "readMemory" ? new Uint8Array(4096).fill(0xa0 + stop) : null,
-          });
-    },
-    onEvent: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    onState: () => () => {},
-    state: () => OPEN,
-    presence: () => null,
-    close: () => {},
-  };
-  const connection: Connection = {
-    transport: () => transport,
-    state: () => OPEN,
+  const {
+    session,
+    emit: rawEmit,
     status,
-    presence: () => null,
-  };
+    dispose,
+  } = createTestSession(
+    (command) => {
+      sent.push(command);
+      return command === refuse ? Promise.reject(new Error("refused")) : body(command);
+    },
+    {
+      status: "running",
+      bytes: (command) =>
+        command === "readMemory" ? new Uint8Array(4096).fill(0xa0 + stop) : null,
+    },
+  );
   const emit = (event: string, next: SessionStatus, about: object = {}) =>
-    act(() => {
-      setStatus(next);
-      for (const listener of listeners) {
-        listener(event, { reason: "step", threadId: 1, ...about });
-      }
-    });
+    act(() => rawEmit(event, { reason: "step", threadId: 1, ...about }, next));
 
-  let dispose = () => {};
-  const session = createRoot((d) => {
-    dispose = d;
-    return createDebugSession(connection);
-  });
-  flush();
   return {
     session,
     sent,
