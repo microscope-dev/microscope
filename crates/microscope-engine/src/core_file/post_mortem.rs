@@ -350,22 +350,19 @@ pub(super) fn choose_unproven<T>(
     }
 }
 
-enum Examined {
+pub(super) enum Examined {
     Proven(ImageFile),
     Rejected(Rejected<PlacedFile>),
 }
 
-fn examine(
-    core: &CoreDump,
-    image: &ImageMappings,
-    file: ModuleFile,
+pub(super) fn classify_verification(
+    path: PathBuf,
+    data: Arc<[u8]>,
+    inode: u64,
+    verification: ImageVerification,
     entry: Option<u64>,
-) -> Result<Examined> {
-    let ModuleFile {
-        path, data, inode, ..
-    } = file;
-    let data: Arc<[u8]> = data.into();
-    let (image, load_bias, mut evidence, read_only) = match verify_image(core, image, &data)? {
+) -> Examined {
+    let (image, load_bias, mut evidence, read_only) = match verification {
         ImageVerification::Placed {
             image,
             load_bias,
@@ -373,10 +370,10 @@ fn examine(
             read_only,
         } => (image, load_bias, evidence, read_only),
         ImageVerification::Unplaced(detail) => {
-            return Ok(Examined::Rejected(Rejected {
+            return Examined::Rejected(Rejected {
                 path,
                 rejection: Rejection::Unplaced(detail),
-            }));
+            });
         }
     };
 
@@ -404,20 +401,65 @@ fn examine(
         read_only,
     };
 
-    let rejected = |rejection| Ok(Examined::Rejected(Rejected { path, rejection }));
+    let rejected = |rejection| Examined::Rejected(Rejected { path, rejection });
 
     match evidence {
-        ImageEvidence::BuildId => Ok(Examined::Proven(
-            placed.with_identity(ModuleIdentity::BuildId),
-        )),
-        ImageEvidence::SavedContent { compared } => Ok(Examined::Proven(placed.with_identity(
-            ModuleIdentity::SavedContent {
+        ImageEvidence::BuildId => Examined::Proven(placed.with_identity(ModuleIdentity::BuildId)),
+        ImageEvidence::SavedContent { compared } => {
+            Examined::Proven(placed.with_identity(ModuleIdentity::SavedContent {
                 compared_bytes: compared,
-            },
-        ))),
+            }))
+        }
         ImageEvidence::Mismatch(detail) => rejected(Rejection::Mismatch(placed, detail)),
         ImageEvidence::Unverifiable => rejected(Rejection::Unverifiable(placed)),
     }
+}
+
+pub(super) fn resolve_candidates(
+    candidates: impl Iterator<Item = Result<ModuleFile>>,
+    allow: bool,
+    mut filter: impl FnMut(&ModuleFile) -> bool,
+    mut examine_one: impl FnMut(ModuleFile) -> Result<Examined>,
+) -> Result<Option<ImageFile>> {
+    let mut examined = BTreeSet::new();
+    let mut rejected = Vec::new();
+
+    for candidate in candidates {
+        let candidate = candidate?;
+
+        if !filter(&candidate) || !examined.insert(candidate.path.clone()) {
+            continue;
+        }
+
+        let searched = candidate.searched;
+        match examine_one(candidate)? {
+            Examined::Proven(file) => return Ok(Some(file)),
+            Examined::Rejected(candidate) if allow || !searched => rejected.push(candidate),
+            Examined::Rejected(_) => {}
+        }
+    }
+
+    Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
+}
+
+fn examine(
+    core: &CoreDump,
+    image: &ImageMappings,
+    file: ModuleFile,
+    entry: Option<u64>,
+) -> Result<Examined> {
+    let ModuleFile {
+        path, data, inode, ..
+    } = file;
+    let data: Arc<[u8]> = data.into();
+    let verification = verify_image(core, image, &data)?;
+    Ok(classify_verification(
+        path,
+        data,
+        inode,
+        verification,
+        entry,
+    ))
 }
 
 fn resolve_image(
@@ -428,25 +470,12 @@ fn resolve_image(
     entry: Option<u64>,
     allow: bool,
 ) -> Result<Option<ImageFile>> {
-    let mut examined = BTreeSet::new();
-    let mut rejected = Vec::new();
-
-    for candidate in candidates {
-        let candidate = candidate?;
-
-        if (elf_only && !is_elf(&candidate.data)) || !examined.insert(candidate.path.clone()) {
-            continue;
-        }
-
-        let searched = candidate.searched;
-        match examine(core, image, candidate, entry)? {
-            Examined::Proven(file) => return Ok(Some(file)),
-            Examined::Rejected(candidate) if allow || !searched => rejected.push(candidate),
-            Examined::Rejected(_) => {}
-        }
-    }
-
-    Ok(choose_unproven(rejected, allow)?.map(|(file, identity)| file.with_identity(identity)))
+    resolve_candidates(
+        candidates,
+        allow,
+        |candidate| !elf_only || is_elf(&candidate.data),
+        |candidate| examine(core, image, candidate, entry),
+    )
 }
 
 pub(super) fn candidates<'a>(

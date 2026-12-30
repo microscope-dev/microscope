@@ -14,6 +14,8 @@ use object::elf;
 use object::macho;
 use object::read::macho::{MachHeader as _, Segment as _};
 use object::{LittleEndian, ReadRef};
+use zerocopy::little_endian::{U32, U64};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use crate::TargetDescription;
 use crate::arch::{FloatingRegisters, Registers, aarch64};
@@ -25,6 +27,9 @@ use super::elf::{
 };
 pub(super) use super::macho_modules::resolve_macho_modules;
 pub use super::macho_modules::{macho_uuid, macho_uuid_from_reader};
+use super::model::{
+    Arm64FpRegsRaw, Arm64ThreadRegsRaw, c_string_bytes, finalize_segments, push_checked_segment,
+};
 
 const ARM_THREAD_STATE64: u32 = 6;
 const ARM_EXCEPTION_STATE64: u32 = 7;
@@ -54,6 +59,91 @@ const MAX_PATH_BYTES: usize = 4_096;
 const MAX_SCAN_PAGES: usize = 4_096;
 const SCAN_STEP: u64 = 0x4000;
 const MAX_IN_MEMORY_HEADER: u64 = 64 * 1024;
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct ThreadStateHeaderRaw {
+    flavor: U32,
+    count: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct ArmExceptionStateV1Raw {
+    far: U64,
+    esr: U32,
+    exception: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct ArmExceptionStateV2Raw {
+    far: U64,
+    esr: U64,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AddrableBitsV3Raw {
+    version: U32,
+    bits: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AddrableBitsV4Raw {
+    version: U32,
+    lowmem: U32,
+    highmem: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AllImageInfosHeaderRaw {
+    version: U32,
+    imgcount: U32,
+    entries_fileoff: U64,
+    entries_size: U32,
+    _unused: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AllImageInfoEntryRaw {
+    filepath_offset: U64,
+    uuid: [u8; 16],
+    load_address: U64,
+    seg_addrs_offset: U64,
+    segment_count: U32,
+    _unused: U32,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct AllImageSegmentEntryRaw {
+    name: [u8; 16],
+    vmaddr: U64,
+    _unused: U64,
+}
+
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+struct MainBinSpecRaw {
+    version: U32,
+    _kind: U32,
+    uuid: [u8; 16],
+    _log2_pagesize: U64,
+    address: U64,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<ArmExceptionStateV1Raw>() == ARM_EXCEPTION_STATE64_BYTES);
+    assert!(std::mem::size_of::<ArmExceptionStateV2Raw>() == ARM_EXCEPTION_STATE64_BYTES);
+    assert!(std::mem::size_of::<AllImageInfosHeaderRaw>() == 24);
+    assert!(std::mem::size_of::<AllImageInfoEntryRaw>() == 48);
+    assert!(std::mem::size_of::<AllImageSegmentEntryRaw>() == 32);
+    assert!(std::mem::size_of::<MainBinSpecRaw>() == 40);
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachoCoreImage {
@@ -164,17 +254,7 @@ pub fn parse<'data, R: ReadRef<'data>>(data: R, len: u64) -> Result<ParsedCore, 
         }
     }
 
-    segments.sort_by_key(|segment| segment.start);
-    if let Some((first, second)) = segments
-        .iter()
-        .zip(segments.iter().skip(1))
-        .find(|(first, second)| first.end > second.start)
-    {
-        return Err(invalid(format!(
-            "Mach-O core segments at {:#x} and {:#x} overlap",
-            first.start, second.start
-        )));
-    }
+    finalize_segments(&mut segments, "Mach-O core segments")?;
 
     if raw_threads.is_empty() {
         return Err(invalid("Mach-O core has no arm64 LC_THREAD states"));
@@ -277,25 +357,6 @@ fn push_segment(
     endian: LittleEndian,
     file_len: u64,
 ) -> Result<(), CoreError> {
-    let start = segment.vmaddr(endian);
-    let memory_size = segment.vmsize(endian);
-    let file_offset = segment.fileoff(endian);
-    let file_size = segment.filesize(endian);
-    if file_size > memory_size {
-        return Err(invalid(format!(
-            "Mach-O segment at {start:#x} saves more bytes than it maps"
-        )));
-    }
-    if memory_size == 0 {
-        return Ok(());
-    }
-    let end = start
-        .checked_add(memory_size)
-        .ok_or_else(|| invalid(format!("Mach-O segment at {start:#x} overflows")))?;
-    file_offset
-        .checked_add(file_size)
-        .ok_or_else(|| invalid(format!("Mach-O segment at {start:#x} overflows")))?;
-    let saved = file_size.min(file_len.saturating_sub(file_offset));
     let prot = segment.initprot.get(endian);
     let mut flags = 0_u32;
     if prot & VM_PROT_READ != 0 {
@@ -307,79 +368,85 @@ fn push_segment(
     if prot & VM_PROT_EXECUTE != 0 {
         flags |= elf::PF_X;
     }
-    segments.push(CoreSegment {
-        start,
-        end,
-        file_offset,
-        recorded: file_size,
-        saved,
+    push_checked_segment(
+        segments,
+        "Mach-O segment",
+        segment.vmaddr(endian),
+        segment.vmsize(endian),
+        segment.fileoff(endian),
+        segment.filesize(endian),
+        file_len,
         flags,
-    });
-    Ok(())
+    )
 }
 
-fn parse_thread_command(body: &[u8]) -> Result<Option<ParsedThread>, CoreError> {
-    let mut offset = 0_usize;
+fn parse_thread_command(mut body: &[u8]) -> Result<Option<ParsedThread>, CoreError> {
     let mut regs: Option<aarch64::Registers> = None;
     let mut neon: Option<aarch64::FloatingRegisters> = None;
     let mut exception: Option<ArmExceptionState> = None;
     let mut tpidrro = 0_u64;
 
-    while offset < body.len() {
-        if body.len() - offset < 8 {
-            return Err(invalid("LC_THREAD flavor header is truncated"));
-        }
-        let flavor = u32_at(body, offset)?;
-        let count = u32_at(body, offset + 4)?;
-        let byte_len = usize::try_from(count)
+    while !body.is_empty() {
+        let (header, rest) = ThreadStateHeaderRaw::ref_from_prefix(body)
+            .map_err(|_| invalid("LC_THREAD flavor header is truncated"))?;
+        let byte_len = usize::try_from(header.count.get())
             .ok()
             .and_then(|c| c.checked_mul(4))
             .ok_or_else(|| invalid("LC_THREAD state count overflows"))?;
-        let state_start = offset + 8;
-        let state_end = state_start
-            .checked_add(byte_len)
-            .filter(|&end| end <= body.len())
+        let (state, tail) = rest
+            .split_at_checked(byte_len)
             .ok_or_else(|| invalid("LC_THREAD state payload exceeds command size"))?;
-        let state = body
-            .get(state_start..state_end)
-            .ok_or_else(|| invalid("LC_THREAD state payload is out of bounds"))?;
-        offset = state_end;
+        body = tail;
 
-        match flavor {
+        match header.flavor.get() {
             ARM_THREAD_STATE64 => {
-                regs = Some(parse_arm_thread_state64(state)?);
+                let (raw, _) = Arm64ThreadRegsRaw::ref_from_prefix(state).map_err(|_| {
+                    invalid(format!(
+                        "ARM_THREAD_STATE64 has {} bytes; expected at least {ARM_THREAD_STATE64_BYTES}",
+                        state.len()
+                    ))
+                })?;
+                regs = Some(raw.to_registers());
             }
             ARM_EXCEPTION_STATE64 => {
-                if state.len() < ARM_EXCEPTION_STATE64_BYTES {
-                    return Err(invalid(format!(
+                let (raw, _) = ArmExceptionStateV1Raw::ref_from_prefix(state).map_err(|_| {
+                    invalid(format!(
                         "ARM_EXCEPTION_STATE64 has {} bytes; expected at least {ARM_EXCEPTION_STATE64_BYTES}",
                         state.len()
-                    )));
-                }
+                    ))
+                })?;
                 exception = Some(ArmExceptionState {
-                    far: u64_at(state, 0)?,
-                    esr: u64::from(u32_at(state, 8)?),
-                    exception: u32_at(state, 12)?,
+                    far: raw.far.get(),
+                    esr: u64::from(raw.esr.get()),
+                    exception: raw.exception.get(),
                 });
             }
             ARM_EXCEPTION_STATE64_V2 => {
-                if state.len() < ARM_EXCEPTION_STATE64_BYTES {
-                    return Err(invalid(format!(
+                let (raw, _) = ArmExceptionStateV2Raw::ref_from_prefix(state).map_err(|_| {
+                    invalid(format!(
                         "ARM_EXCEPTION_STATE64_V2 has {} bytes; expected at least {ARM_EXCEPTION_STATE64_BYTES}",
                         state.len()
-                    )));
-                }
+                    ))
+                })?;
                 exception = Some(ArmExceptionState {
-                    far: u64_at(state, 0)?,
-                    esr: u64_at(state, 8)?,
+                    far: raw.far.get(),
+                    esr: raw.esr.get(),
                     exception: 0,
                 });
             }
             ARM_NEON_STATE64 => {
-                neon = Some(parse_arm_neon_state64(state)?);
+                let (raw, _) = Arm64FpRegsRaw::ref_from_prefix(state).map_err(|_| {
+                    invalid(format!(
+                        "ARM_NEON_STATE64 has {} bytes; expected at least {ARM_NEON_STATE64_MIN_BYTES}",
+                        state.len()
+                    ))
+                })?;
+                neon = Some(raw.to_floating_registers());
             }
-            ARM_EXTENDED_TPIDRRO_FLAVOR if state.len() >= 8 => {
-                tpidrro = u64_at(state, 0)?;
+            ARM_EXTENDED_TPIDRRO_FLAVOR => {
+                if let Ok((val, _)) = U64::ref_from_prefix(state) {
+                    tpidrro = val.get();
+                }
             }
             _ => {}
         }
@@ -391,46 +458,6 @@ fn parse_thread_command(body: &[u8]) -> Result<Option<ParsedThread>, CoreError> 
         exception,
         tpidrro,
     }))
-}
-
-fn parse_arm_thread_state64(state: &[u8]) -> Result<aarch64::Registers, CoreError> {
-    if state.len() < ARM_THREAD_STATE64_BYTES {
-        return Err(invalid(format!(
-            "ARM_THREAD_STATE64 has {} bytes; expected at least {ARM_THREAD_STATE64_BYTES}",
-            state.len()
-        )));
-    }
-    let mut x = [0_u64; 29];
-    for (index, slot) in x.iter_mut().enumerate() {
-        *slot = u64_at(state, index * 8)?;
-    }
-    Ok(aarch64::Registers {
-        x,
-        fp: u64_at(state, 29 * 8)?,
-        lr: u64_at(state, 30 * 8)?,
-        sp: u64_at(state, 31 * 8)?,
-        pc: u64_at(state, 32 * 8)?,
-        cpsr: u32_at(state, 33 * 8)?,
-        tpidrro: 0,
-    })
-}
-
-fn parse_arm_neon_state64(state: &[u8]) -> Result<aarch64::FloatingRegisters, CoreError> {
-    if state.len() < ARM_NEON_STATE64_MIN_BYTES {
-        return Err(invalid(format!(
-            "ARM_NEON_STATE64 has {} bytes; expected at least {ARM_NEON_STATE64_MIN_BYTES}",
-            state.len()
-        )));
-    }
-    let mut v = [[0_u8; 16]; 32];
-    for (index, slot) in v.iter_mut().enumerate() {
-        *slot = bytes_at::<16>(state, index * 16)?;
-    }
-    Ok(aarch64::FloatingRegisters {
-        v,
-        fpsr: u32_at(state, 512)?,
-        fpcr: u32_at(state, 516)?,
-    })
 }
 
 fn read_note_slice<'data, R: ReadRef<'data>>(
@@ -452,16 +479,20 @@ fn read_note_slice<'data, R: ReadRef<'data>>(
 }
 
 fn parse_addrable_bits(payload: &[u8]) -> Option<u32> {
-    let version = u32_at(payload, 0).ok()?;
-    let bits = match version {
-        3 => u32_at(payload, 4).ok()?,
+    let (version, _) = U32::ref_from_prefix(payload).ok()?;
+    let bits = match version.get() {
+        3 => AddrableBitsV3Raw::ref_from_prefix(payload)
+            .ok()?
+            .0
+            .bits
+            .get(),
         4 => {
-            let lowmem = u32_at(payload, 4).ok()?;
-            let highmem = u32_at(payload, 8).ok()?;
+            let (raw, _) = AddrableBitsV4Raw::ref_from_prefix(payload).ok()?;
+            let lowmem = raw.lowmem.get();
             if (1..=64).contains(&lowmem) {
                 lowmem
             } else {
-                highmem
+                raw.highmem.get()
             }
         }
         _ => return None,
@@ -474,24 +505,23 @@ fn parse_all_image_infos<'data, R: ReadRef<'data>>(
     file_len: u64,
     payload: &[u8],
 ) -> Result<Vec<MachoCoreImage>, CoreError> {
-    if payload.len() < 24 {
-        return Err(invalid("LC_NOTE 'all image infos' header is truncated"));
-    }
-    let version = u32_at(payload, 0)?;
+    let (header, _) = AllImageInfosHeaderRaw::ref_from_prefix(payload)
+        .map_err(|_| invalid("LC_NOTE 'all image infos' header is truncated"))?;
+    let version = header.version.get();
     if version != 1 {
         return Err(invalid(format!(
             "unsupported 'all image infos' note version {version}"
         )));
     }
-    let imgcount = usize::try_from(u32_at(payload, 4)?)
+    let imgcount = usize::try_from(header.imgcount.get())
         .map_err(|_| invalid("'all image infos' image count overflows"))?;
     if imgcount > MAX_CORE_IMAGES {
         return Err(invalid(format!(
             "'all image infos' declares {imgcount} images (limit {MAX_CORE_IMAGES})"
         )));
     }
-    let entries_fileoff = u64_at(payload, 8)?;
-    let entries_size = u64::from(u32_at(payload, 16)?);
+    let entries_fileoff = header.entries_fileoff.get();
+    let entries_size = u64::from(header.entries_size.get());
     if entries_size < 48 {
         return Err(invalid(
             "'all image infos' image_entry size is smaller than 48 bytes",
@@ -503,14 +533,15 @@ fn parse_all_image_infos<'data, R: ReadRef<'data>>(
         let entry_off = entries_fileoff
             .checked_add((index as u64).saturating_mul(entries_size))
             .ok_or_else(|| invalid("'all image infos' entry offset overflows"))?;
-        let entry = read_note_slice(data, file_len, entry_off, 48)?;
+        let entry_bytes = read_note_slice(data, file_len, entry_off, 48)?;
+        let entry = AllImageInfoEntryRaw::ref_from_bytes(entry_bytes)
+            .map_err(|_| invalid("'all image infos' entry is truncated"))?;
 
-        let filepath_offset = u64_at(entry, 0)?;
-        let uuid_raw = bytes_at::<16>(entry, 8)?;
-        let uuid = uuid_raw.iter().any(|&b| b != 0).then_some(uuid_raw);
-        let raw_load_address = u64_at(entry, 24)?;
-        let seg_addrs_offset = u64_at(entry, 32)?;
-        let segment_count = usize::try_from(u32_at(entry, 40)?)
+        let filepath_offset = entry.filepath_offset.get();
+        let uuid = entry.uuid.iter().any(|&b| b != 0).then_some(entry.uuid);
+        let raw_load_address = entry.load_address.get();
+        let seg_addrs_offset = entry.seg_addrs_offset.get();
+        let segment_count = usize::try_from(entry.segment_count.get())
             .map_err(|_| invalid("'all image infos' segment count overflows"))?;
         if segment_count > MAX_IMAGE_SEGMENTS {
             return Err(invalid(format!(
@@ -530,12 +561,11 @@ fn parse_all_image_infos<'data, R: ReadRef<'data>>(
                 .checked_mul(32)
                 .ok_or_else(|| invalid("'all image infos' segment table size overflows"))?;
             let table = read_note_slice(data, file_len, seg_addrs_offset, table_size)?;
-            for seg_idx in 0..segment_count {
-                let base = seg_idx * 32;
-                let seg_name =
-                    String::from_utf8_lossy(trim_cstr(&bytes_at::<16>(table, base)?)).into_owned();
-                let vmaddr = u64_at(table, base + 16)?;
-                segments.push((seg_name, vmaddr));
+            let seg_entries = <[AllImageSegmentEntryRaw]>::ref_from_bytes(table)
+                .map_err(|_| invalid("'all image infos' segment table is malformed"))?;
+            for seg in seg_entries {
+                let seg_name = String::from_utf8_lossy(trim_cstr(&seg.name)).into_owned();
+                segments.push((seg_name, seg.vmaddr.get()));
             }
         }
 
@@ -575,21 +605,16 @@ fn read_cstr_path<'data, R: ReadRef<'data>>(
     let bytes = data
         .read_bytes_at(offset, avail)
         .map_err(|()| invalid("'all image infos' filepath cannot be read"))?;
-    let trimmed = bytes.split(|&b| b == 0).next().unwrap_or(bytes);
-    Ok(PathBuf::from(OsStr::from_bytes(trimmed)))
+    Ok(PathBuf::from(OsStr::from_bytes(trim_cstr(bytes))))
 }
 
 fn parse_main_bin_spec(payload: &[u8]) -> Option<MachoCoreImage> {
-    if payload.len() < 40 {
+    let (raw, _) = MainBinSpecRaw::ref_from_prefix(payload).ok()?;
+    if raw.version.get() != 1 {
         return None;
     }
-    let version = u32_at(payload, 0).ok()?;
-    if version != 1 {
-        return None;
-    }
-    let uuid_raw = bytes_at::<16>(payload, 8).ok()?;
-    let uuid = uuid_raw.iter().any(|&b| b != 0).then_some(uuid_raw);
-    let address = u64_at(payload, 32).ok()?;
+    let uuid = raw.uuid.iter().any(|&b| b != 0).then_some(raw.uuid);
+    let address = raw.address.get();
     if address == u64::MAX {
         return None;
     }
@@ -1074,23 +1099,7 @@ pub fn fuzz(data: &[u8]) {
 }
 
 pub(super) fn trim_cstr(bytes: &[u8]) -> &[u8] {
-    bytes.split(|&byte| byte == 0).next().unwrap_or(bytes)
-}
-
-fn bytes_at<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], CoreError> {
-    bytes
-        .get(offset..)
-        .and_then(<[u8]>::first_chunk::<N>)
-        .copied()
-        .ok_or_else(|| invalid("a Mach-O core field lies past the end of its buffer"))
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, CoreError> {
-    Ok(u32::from_le_bytes(bytes_at(bytes, offset)?))
-}
-
-pub(super) fn u64_at(bytes: &[u8], offset: usize) -> Result<u64, CoreError> {
-    Ok(u64::from_le_bytes(bytes_at(bytes, offset)?))
+    c_string_bytes(bytes)
 }
 
 #[cfg(test)]

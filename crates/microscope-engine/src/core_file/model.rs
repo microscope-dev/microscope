@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use object::{ReadCache, ReadRef, elf};
+use zerocopy::little_endian::{U32, U64};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
+use crate::arch::aarch64;
 use crate::arch::x86_64::FLOATING_REGISTERS_SIZE;
 use crate::arch::{FloatingRegisters, Registers};
 
@@ -516,5 +519,121 @@ impl CoreMemory {
         let target = &mut buffer[..count];
         target.copy_from_slice(source);
         Ok(count)
+    }
+}
+
+pub(super) const CONTENT_COMPARE_CHUNK: u64 = 64 * 1024;
+
+pub(super) fn c_string_bytes(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&byte| byte == 0).next().unwrap_or(bytes)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "segment bounds and metadata are validated together before inserting into CoreSegment"
+)]
+pub(super) fn push_checked_segment(
+    segments: &mut Vec<CoreSegment>,
+    label: &str,
+    start: u64,
+    memory_size: u64,
+    file_offset: u64,
+    file_size: u64,
+    file_len: u64,
+    flags: u32,
+) -> Result<(), CoreError> {
+    if file_size > memory_size {
+        return Err(invalid(format!(
+            "{label} at {start:#x} saves more bytes than it maps"
+        )));
+    }
+    if memory_size == 0 {
+        return Ok(());
+    }
+    let end = start
+        .checked_add(memory_size)
+        .ok_or_else(|| invalid(format!("{label} at {start:#x} overflows")))?;
+    file_offset
+        .checked_add(file_size)
+        .ok_or_else(|| invalid(format!("{label} at {start:#x} overflows")))?;
+    let saved = file_size.min(file_len.saturating_sub(file_offset));
+    segments.push(CoreSegment {
+        start,
+        end,
+        file_offset,
+        recorded: file_size,
+        saved,
+        flags,
+    });
+    Ok(())
+}
+
+pub(super) fn finalize_segments(
+    segments: &mut [CoreSegment],
+    label: &str,
+) -> Result<(), CoreError> {
+    segments.sort_by_key(|segment| segment.start);
+    if let Some((first, second)) = segments
+        .iter()
+        .zip(segments.iter().skip(1))
+        .find(|(first, second)| first.end > second.start)
+    {
+        return Err(invalid(format!(
+            "{label} at {:#x} and {:#x} overlap",
+            first.start, second.start
+        )));
+    }
+    Ok(())
+}
+
+/// Binary layout shared by Linux `AArch64` `user_pt_regs` (`NT_PRSTATUS`) and
+/// Darwin `arm_thread_state64_t` (`LC_THREAD` flavor `ARM_THREAD_STATE64`).
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct Arm64ThreadRegsRaw {
+    pub(super) x: [U64; 29],
+    pub(super) fp: U64,
+    pub(super) lr: U64,
+    pub(super) sp: U64,
+    pub(super) pc: U64,
+    pub(super) cpsr: U32,
+    pub(super) _pad: U32,
+}
+
+const _: () = assert!(std::mem::size_of::<Arm64ThreadRegsRaw>() == 272);
+
+impl Arm64ThreadRegsRaw {
+    pub(super) fn to_registers(&self) -> aarch64::Registers {
+        aarch64::Registers {
+            x: self.x.map(U64::get),
+            fp: self.fp.get(),
+            lr: self.lr.get(),
+            sp: self.sp.get(),
+            pc: self.pc.get(),
+            cpsr: self.cpsr.get(),
+            tpidrro: 0,
+        }
+    }
+}
+
+/// Binary layout shared by Linux `AArch64` `user_fpsimd_state` (`NT_PRFPREG`)
+/// and Darwin `arm_neon_state64_t` (`LC_THREAD` flavor `ARM_NEON_STATE64`).
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
+pub(super) struct Arm64FpRegsRaw {
+    pub(super) v: [[u8; 16]; 32],
+    pub(super) fpsr: U32,
+    pub(super) fpcr: U32,
+}
+
+const _: () = assert!(std::mem::size_of::<Arm64FpRegsRaw>() == 520);
+
+impl Arm64FpRegsRaw {
+    pub(super) const fn to_floating_registers(&self) -> aarch64::FloatingRegisters {
+        aarch64::FloatingRegisters {
+            v: self.v,
+            fpsr: self.fpsr.get(),
+            fpcr: self.fpcr.get(),
+        }
     }
 }
