@@ -2,8 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn gcc_o2_entry_policy_does_not_execute_a_real_first_statement() {
-    let fixture = "stepping-boundaries-gcc-o2";
-    let mut scenario = Scenario::new("GCC O2 zero-length prologue", Scenario::fixture(fixture));
+    let mut scenario = Scenario::launch("stepping-boundaries-gcc-o2");
     let raw_entry = {
         let image = scenario.handle().module_image();
         let function = image.function_named("no_prologue").expect("no_prologue");
@@ -17,25 +16,19 @@ async fn gcc_o2_entry_policy_does_not_execute_a_real_first_statement() {
             .start
     };
 
-    let breakpoint = scenario.add_breakpoint("no_prologue").await;
+    let breakpoint = scenario.bp("no_prologue").await;
     assert_eq!(
         single_image_breakpoint_address(&breakpoint),
         raw_entry,
         "the conservative GCC fallback skipped the first store"
     );
-
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
-    let location = scenario
-        .operation(
-            "zero-prologue location",
-            scenario.handle().current_location(),
-        )
-        .await;
-    assert_eq!(location.image.address, raw_entry);
+    let loc = location(&scenario).await;
+    assert_eq!(loc.image.address, raw_entry);
 
     let sink = scenario
         .handle()
@@ -43,21 +36,18 @@ async fn gcc_o2_entry_policy_does_not_execute_a_real_first_statement() {
         .symbol_named("boundary_sink")
         .expect("boundary_sink symbol")
         .address();
-
-    let sink = relocate_image_address(sink, &location);
+    let sink = relocate_image_address(sink, &loc);
     let word = scenario
         .operation(
             "boundary sink before first instruction",
             scenario.handle().read_word(sink),
         )
         .await;
-
     assert_eq!(
         u32::try_from(word).expect("boundary sink value fits u32"),
         22,
         "no_prologue's first store executed before its entry stop"
     );
-
     scenario.shutdown().await;
 }
 
@@ -75,23 +65,20 @@ async fn source_line_and_file_qualified_function_breakpoints_stop_where_they_nam
             scenario.resume_or_run().await,
             StopReason::Breakpoint { .. }
         ));
-
         let context = scenario
             .operation("source context", scenario.handle().source_context(0))
             .await;
-
         assert_eq!(context.line.get(), expected);
         assert!(context.recorded.ends_with("tests/fixtures/c/basic.c"));
     }
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
     let mut scenario = Scenario::launch("basic");
-    let first = scenario.add_breakpoint("main").await;
-    let second = scenario.add_breakpoint("breakpoint_target").await;
+    let first = scenario.bp("main").await;
+    let second = scenario.bp("breakpoint_target").await;
     let revision = scenario.snapshot().await.revision;
     assert_eq!(scenario.remove_all_breakpoints().await, vec![first, second]);
     let before = scenario.snapshot().await;
@@ -110,7 +97,6 @@ async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
         path: path.into(),
         line: microscope::LineNumber::new(line).unwrap(),
     };
-
     assert!(matches!(
         scenario
             .handle()
@@ -118,7 +104,6 @@ async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
             .await,
         Err(Error::SourceFileNotFound(_))
     ));
-
     assert!(matches!(
         scenario
             .handle()
@@ -131,7 +116,7 @@ async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
     assert_eq!(after.revision, before.revision);
     assert_eq!(after.breakpoints, before.breakpoints);
 
-    let function = scenario.add_breakpoint("breakpoint_target").await;
+    let function = scenario.bp("breakpoint_target").await;
     let source = scenario.add_source_breakpoint("basic.c", 6).await;
     assert_eq!(function.locations[0].location, source.locations[0].location);
     let revision = scenario.snapshot().await.revision;
@@ -145,11 +130,7 @@ async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
     ));
 
     scenario.remove_breakpoint(source.id).await;
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -159,45 +140,27 @@ async fn breakpoint_edits_publish_one_revision_or_change_nothing() {
     reason = "one stop checks its snapshot, registers, breakpoints, and memory together"
 )]
 async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
-    let mut scenario = Scenario::new("breakpoint lifecycle", Scenario::fixture("basic"));
-
+    let mut scenario = Scenario::launch("basic");
     assert!(matches!(
         scenario.handle().registers().await,
         Err(Error::NotRunning)
     ));
 
-    let mut breakpoint = scenario.add_breakpoint("breakpoint_target").await;
+    let mut breakpoint = scenario.bp("breakpoint_target").await;
     let first = scenario.run_to_stop().await;
+    let first_address = support::breakpoint_address(&first);
 
-    let first_address = match first {
-        StopReason::Breakpoint {
-            address: Some(address),
-            ..
-        } => address,
-        other => panic!("expected breakpoint, got {other:?}"),
-    };
+    let loc = location(&scenario).await;
+    assert_eq!(loc.address, first_address);
+    assert_eq!(location_function(&loc), Some("breakpoint_target"));
 
-    let location = scenario
-        .operation("current location", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location.address, first_address);
-    assert_eq!(location_function(&location), Some("breakpoint_target"));
-
-    let source = location
-        .image
-        .source
-        .as_ref()
-        .expect("source location")
-        .clone();
-
+    let source = loc.image.source.as_ref().expect("source location").clone();
     let source_file = scenario
         .handle()
         .module_image()
         .source_file(source.file)
         .expect("source file")
         .clone();
-
     assert!(source_file.path.ends_with("basic.c"));
     assert!(source_file.path.is_absolute());
     assert!(source.line.get() > 0);
@@ -205,11 +168,9 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
     let context = scenario
         .operation("source context", scenario.handle().source_context(3))
         .await;
-
     assert_basic_source_context(&context, &source_file, &source);
 
     let image_address = single_image_breakpoint_address(&breakpoint);
-
     assert_ne!(
         first_address.get(),
         image_address.get(),
@@ -217,7 +178,6 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
     );
 
     let snapshot = scenario.snapshot().await;
-
     assert_eq!(snapshot.revision, scenario.last_revision());
     assert!(matches!(
         &snapshot.inferior,
@@ -233,19 +193,15 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
     let registers = scenario
         .operation("read registers", scenario.handle().registers())
         .await;
-
     assert_register_snapshot(&registers, &snapshot, first_address);
 
-    let duplicate = scenario.add_breakpoint("breakpoint_target").await;
-
-    assert_eq!(duplicate, breakpoint);
+    assert_eq!(scenario.bp("breakpoint_target").await, breakpoint);
     assert_eq!(
         scenario.snapshot().await.breakpoints.as_ref(),
         std::slice::from_ref(&breakpoint)
     );
 
-    let main_breakpoint = scenario.add_breakpoint("main").await;
-
+    let main_breakpoint = scenario.bp("main").await;
     assert_eq!(
         scenario.snapshot().await.breakpoints.as_ref(),
         &[breakpoint.clone(), main_breakpoint]
@@ -257,7 +213,6 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
             scenario.handle().runtime_address("microscope_value"),
         )
         .await;
-
     assert_eq!(
         scenario
             .operation(
@@ -274,17 +229,14 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
             scenario.handle().read_memory(value_address, 8),
         )
         .await;
-
     assert_eq!(
         value_bytes.bytes.as_ref(),
         0x1122_3344_5566_7788_u64.to_le_bytes()
     );
-
     assert_eq!(
         value_bytes.completion,
         microscope::MemoryReadCompletion::Complete
     );
-
     assert_eq!(value_bytes.revision, scenario.last_revision());
     assert_eq!(Some(value_bytes.stop_id), snapshot.stop_id);
     assert_eq!(
@@ -298,20 +250,18 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
             scenario.handle().read_memory(first_address, 1),
         )
         .await;
-
     assert_eq!(
         breakpoint_bytes.completion,
         microscope::MemoryReadCompletion::Complete
     );
-
     assert_ne!(breakpoint_bytes.bytes.as_ref(), [0xcc]);
+
     let empty = scenario
         .operation(
             "read an empty memory range",
             scenario.handle().read_memory(value_address, 0),
         )
         .await;
-
     assert!(empty.bytes.is_empty());
     assert_eq!(empty.completion, microscope::MemoryReadCompletion::Complete);
     assert!(matches!(
@@ -321,7 +271,6 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
             maximum: 65_536,
         })
     ));
-
     assert!(matches!(
         scenario
             .handle()
@@ -334,18 +283,13 @@ async fn breakpoint_memory_and_event_state_follow_one_consistent_scenario() {
         support::breakpoint_address(&scenario.resume_to_stop().await),
         first_address
     );
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn shutdown_kills_and_reaps_a_running_inferior() {
-    let mut running = Scenario::new("shutdown running", Scenario::fixture("spin"));
+    let mut running = Scenario::launch("spin");
     assert!(matches!(
         running.handle().variables().await,
         Err(Error::NotRunning)
@@ -356,24 +300,20 @@ async fn shutdown_kills_and_reaps_a_running_inferior() {
         running.snapshot().await.inferior,
         InferiorState::Running { .. }
     ));
-
     assert!(matches!(
         running.handle().registers().await,
         Err(Error::NotStopped)
     ));
-
     assert!(matches!(
         running.handle().variables().await,
         Err(Error::NotStopped)
     ));
 
     let status = running.shutdown().await.expect("inferior exit event");
-
     assert!(matches!(
         status,
         ExitStatus::Terminated(exception) if exception.code == 9
     ));
-
     assert!(matches!(
         run.await.expect("run task"),
         Ok(StopReason::Exited(ExitStatus::Terminated(exception))) if exception.code == 9
@@ -382,32 +322,27 @@ async fn shutdown_kills_and_reaps_a_running_inferior() {
 
 #[tokio::test]
 async fn stops_in_a_shared_library_show_that_librarys_own_source() {
-    let mut scenario = Scenario::new("library stop", Scenario::fixture("module-frames-gcc-o0"));
-    scenario.add_breakpoint("main").await;
-    scenario.run_to_stop().await;
+    let mut scenario = Scenario::launch("module-frames-gcc-o0");
+    scenario.run_to("main").await;
     let modules = scenario
         .operation("modules", scenario.handle().loaded_modules())
         .await;
-
     let library = modules
         .modules
         .iter()
         .find(|record| record.path.ends_with("libmodule-frames.so"))
         .expect("library is loaded");
-
     let image = scenario
         .operation(
             "library image",
             scenario.handle().loaded_module_image(library.module.id),
         )
         .await;
-
     let function = image.function_named("dso_apply").expect("dso_apply");
     let entry = image
         .instances_for_function(function.id())
         .find_map(microscope::CodeInstance::breakpoint_entry)
         .expect("dso_apply entry");
-
     let address = library
         .module
         .virtual_address(entry.address)
@@ -416,33 +351,24 @@ async fn stops_in_a_shared_library_show_that_librarys_own_source() {
     scenario
         .add_breakpoint_spec(BreakpointSpec::Address(address))
         .await;
-
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location.module, library.module.id);
-    assert_eq!(
-        location.image.function.map(|function| function.name),
-        Some(Arc::from("dso_apply"))
-    );
+    let loc = location(&scenario).await;
+    assert_eq!(loc.module, library.module.id);
+    assert_eq!(location_function(&loc), Some("dso_apply"));
 
     let context = scenario
         .operation("source", scenario.handle().source_context(1))
         .await;
-
     assert!(
         context
             .recorded
             .ends_with("tests/fixtures/c/module-frames/library.c"),
         "{context:#?}"
     );
-
     assert!(
         context
             .lines
@@ -450,7 +376,6 @@ async fn stops_in_a_shared_library_show_that_librarys_own_source() {
             .any(|line| line.text.contains("callback(adjusted)")),
         "{context:#?}"
     );
-
     scenario.shutdown().await;
 }
 
@@ -463,24 +388,21 @@ async fn inline_function_breakpoints_resolve_every_concrete_instance() {
         "inline-clang-o2",
     ] {
         let mut scenario = Scenario::launch(fixture);
-
         let expected_instances = {
             let image = scenario.handle().module_image();
             let function = image.function_named("leaf").expect("leaf function");
-
             image
                 .instances_for_function(function.id())
                 .map(microscope::CodeInstance::id)
                 .collect::<BTreeSet<_>>()
         };
 
-        let breakpoint = scenario.add_breakpoint("leaf").await;
+        let breakpoint = scenario.bp("leaf").await;
         let resolved_instances = breakpoint
             .locations
             .iter()
             .flat_map(|location| location.code_instances.iter().copied())
             .collect::<BTreeSet<_>>();
-
         let resolved_addresses = breakpoint
             .locations
             .iter()
@@ -493,7 +415,6 @@ async fn inline_function_breakpoints_resolve_every_concrete_instance() {
             breakpoint.locations.len(),
             "{fixture} retained duplicate physical sites"
         );
-
         assert!(
             breakpoint
                 .locations
@@ -502,14 +423,12 @@ async fn inline_function_breakpoints_resolve_every_concrete_instance() {
             "{fixture} function breakpoint was not image-relative"
         );
 
-        let duplicate = scenario.add_breakpoint("leaf").await;
-        assert_eq!(duplicate, breakpoint, "{fixture}");
+        assert_eq!(scenario.bp("leaf").await, breakpoint, "{fixture}");
         assert_eq!(
             scenario.snapshot().await.breakpoints.as_ref(),
             &[breakpoint],
             "{fixture} duplicated one logical breakpoint"
         );
-
         scenario.shutdown().await;
     }
 }
@@ -523,20 +442,14 @@ async fn inline_breakpoint_hits_select_the_matching_concrete_instance() {
         "inline-clang-o2",
     ] {
         let mut scenario = Scenario::launch(fixture);
-        let breakpoint = scenario.add_breakpoint("leaf").await;
+        let breakpoint = scenario.bp("leaf").await;
         let mut reason = scenario.run_to_stop().await;
         let mut hits = 0;
         let mut hit_instances = BTreeSet::new();
 
         while let StopReason::Breakpoint { .. } = reason {
             hits += 1;
-            let location = scenario
-                .operation(
-                    "inline breakpoint location",
-                    scenario.handle().current_location(),
-                )
-                .await;
-
+            let loc = location(&scenario).await;
             let snapshot = scenario.snapshot().await;
             let microscope::PresentedFrame::Inline(selected) = snapshot
                 .presentation
@@ -550,15 +463,11 @@ async fn inline_breakpoint_hits_select_the_matching_concrete_instance() {
             let resolved = breakpoint
                 .locations
                 .iter()
-                .find(|resolved| {
-                    resolved.location == BreakpointLocation::Image(location.image.address)
-                })
+                .find(|resolved| resolved.location == BreakpointLocation::Image(loc.image.address))
                 .expect("hit one resolved breakpoint location");
-
             assert!(resolved.code_instances.contains(&selected), "{fixture}");
             hit_instances.insert(selected);
-            assert_eq!(location_function(&location), Some("leaf"), "{fixture}");
-
+            assert_eq!(location_function(&loc), Some("leaf"), "{fixture}");
             reason = scenario.resume_to_stop().await;
         }
 
@@ -584,7 +493,6 @@ async fn inline_breakpoint_hits_select_the_matching_concrete_instance() {
                 })
                 .count()
         };
-
         assert_eq!(same_line_instances, 2, "{fixture}");
         scenario.shutdown().await;
     }
@@ -593,21 +501,15 @@ async fn inline_breakpoint_hits_select_the_matching_concrete_instance() {
 #[tokio::test]
 async fn a_child_from_outside_the_session_never_delays_its_end() {
     let _outsider = support::ExternalProcess::spawn(&Scenario::fixture("attach"));
-    let mut scenario = Scenario::new("outsider", Scenario::fixture("basic"));
-    assert!(matches!(
+    let mut scenario = Scenario::launch("basic");
+    assert_eq!(
         scenario.run_to_stop().await,
         StopReason::Exited(ExitStatus::Code(0))
-    ));
-
+    );
     scenario.shutdown().await;
 
-    let mut stopped = Scenario::new("outsider at a stop", Scenario::fixture("basic"));
-    stopped.add_breakpoint("breakpoint_target").await;
-    assert!(matches!(
-        stopped.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
+    let mut stopped = Scenario::launch("basic");
+    stopped.run_to("breakpoint_target").await;
     stopped.shutdown().await;
 }
 
@@ -616,7 +518,6 @@ async fn linux_wait_ownership_allows_only_one_session_per_host_process() {
     let fixture = Scenario::fixture("basic");
     let first = Debugger::new(&fixture).expect("initialize first debugger");
     assert!(matches!(Debugger::new(&fixture), Err(Error::Backend(_))));
-
     first.shutdown().await.expect("shut down first debugger");
 
     let replacement = Debugger::new(&fixture).expect("initialize replacement debugger");
@@ -628,37 +529,34 @@ async fn linux_wait_ownership_allows_only_one_session_per_host_process() {
 
 #[tokio::test]
 async fn pthread_breakpoint_establishes_a_coherent_all_stop_snapshot() {
-    let mut scenario = Scenario::new("pthread all-stop", Scenario::fixture("threads"));
-    let breakpoint = scenario.add_breakpoint("worker_breakpoint").await;
-
+    let mut scenario = Scenario::launch("threads");
+    let breakpoint = scenario.bp("worker_breakpoint").await;
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
     let snapshot = scenario.snapshot().await;
-    let (process_id, stop_id, selected) = match snapshot.inferior {
-        InferiorState::Stopped {
-            process_id,
-            stop_id,
-            thread_id,
-            ..
-        } => (process_id, stop_id, thread_id),
-        other => panic!("expected all-stop snapshot, got {other:?}"),
+    let InferiorState::Stopped {
+        process_id,
+        stop_id,
+        thread_id: selected,
+        ..
+    } = snapshot.inferior
+    else {
+        panic!("expected all-stop snapshot, got {:?}", snapshot.inferior);
     };
-
     assert_ne!(
         selected.get(),
         process_id.get(),
         "worker thread was selected"
     );
-
     assert_eq!(snapshot.threads.len(), 3);
     assert!(
         snapshot
             .threads
             .iter()
-            .all(|thread| { matches!(thread.state, ThreadState::Stopped { .. }) })
+            .all(|thread| matches!(thread.state, ThreadState::Stopped { .. }))
     );
 
     for thread in snapshot.threads.iter() {
@@ -668,15 +566,10 @@ async fn pthread_breakpoint_establishes_a_coherent_all_stop_snapshot() {
                 scenario.handle().select_context(thread.id),
             )
             .await;
-
         let registers = scenario
             .operation("inspect stopped thread", scenario.handle().registers())
             .await;
-
-        let backtrace = scenario
-            .operation("unwind stopped thread", scenario.handle().backtrace())
-            .await;
-
+        let backtrace = scenario.bt().await;
         assert_eq!(registers.context, thread.id.into());
         assert_eq!(backtrace.context, thread.id.into());
         assert!(!backtrace.frames.is_empty());
@@ -694,7 +587,6 @@ async fn pthread_breakpoint_establishes_a_coherent_all_stop_snapshot() {
             scenario.handle().select_context(unknown).await,
             Err(Error::UnknownThread(thread)) if thread == unknown
         ));
-
         assert!(matches!(
             scenario
                 .handle()
@@ -709,7 +601,6 @@ async fn pthread_breakpoint_establishes_a_coherent_all_stop_snapshot() {
     }
 
     assert_eq!(scenario.snapshot().await.stop_id, Some(stop_id));
-
     finish_worker_hits(&mut scenario, breakpoint.id).await;
     scenario.shutdown().await;
 }
@@ -736,20 +627,14 @@ async fn finish_worker_hits(scenario: &mut Scenario, breakpoint: microscope::Bre
         .find(|candidate| candidate.id == breakpoint)
         .expect("worker breakpoint")
         .hit_count;
-
     assert_eq!(hits, 2, "each worker hit its breakpoint once");
 }
 
 #[tokio::test]
 async fn repeated_thread_creation_and_exit_loses_no_breakpoint_events() {
-    let mut scenario = Scenario::new("thread registry churn", Scenario::fixture("thread-stress"));
-    scenario.add_breakpoint("churn_breakpoint").await;
+    let mut scenario = Scenario::launch("thread-stress");
     let mut lagging = scenario.handle().subscribe();
-
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to("churn_breakpoint").await;
 
     for iteration in 1..64 {
         assert!(
@@ -760,11 +645,7 @@ async fn repeated_thread_creation_and_exit_loses_no_breakpoint_events() {
             "missing breakpoint for iteration {iteration}"
         );
     }
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
+    assert_exits_zero(&mut scenario).await;
 
     // With EVENT_CAPACITY = 4096 (#56), 64 thread-churn iterations fit without
     // overflowing unless MICROSCOPE_EVENT_CAPACITY is reduced; verify the
@@ -797,25 +678,23 @@ async fn repeated_thread_creation_and_exit_loses_no_breakpoint_events() {
         ),
         "{ended:?}"
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_thread_scoped_continue_stops_cleanly_when_its_thread_exits() {
-    let mut scenario = Scenario::new("thread scoped exit", Scenario::fixture("threads"));
-    let breakpoint = scenario.add_breakpoint("worker_breakpoint").await;
+    let mut scenario = Scenario::launch("threads");
+    let breakpoint = scenario.bp("worker_breakpoint").await;
     scenario.run_to_stop().await;
 
-    let snapshot = scenario.snapshot().await;
-    let (process, stop, thread) = match snapshot.inferior {
-        InferiorState::Stopped {
-            process_id,
-            stop_id,
-            thread_id,
-            ..
-        } => (process_id, stop_id, thread_id),
-        other => panic!("expected stopped inferior, got {other:?}"),
+    let InferiorState::Stopped {
+        process_id: process,
+        stop_id: stop,
+        thread_id: thread,
+        ..
+    } = scenario.snapshot().await.inferior
+    else {
+        panic!("expected stopped inferior");
     };
 
     let mut events = scenario.handle().subscribe();
@@ -853,10 +732,8 @@ async fn a_thread_scoped_continue_stops_cleanly_when_its_thread_exits() {
             status: ExitStatus::Code(0),
         } if thread_id == thread
     ));
-
-    let stopped = scenario.snapshot().await;
     assert!(matches!(
-        stopped.inferior,
+        scenario.snapshot().await.inferior,
         InferiorState::Stopped {
             process_id,
             ..
@@ -869,66 +746,50 @@ async fn a_thread_scoped_continue_stops_cleanly_when_its_thread_exits() {
 
 #[tokio::test]
 async fn signal_delivery_is_preserved_and_user_sigtrap_is_not_a_breakpoint() {
-    let mut scenario = Scenario::new("signal pass", Scenario::fixture("signals"));
-    scenario.add_breakpoint("signal_point").await;
-    scenario.run_to_stop().await;
-
+    let mut scenario = Scenario::launch("signals");
+    scenario.run_to("signal_point").await;
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 10
     ));
-
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 5
     ));
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 
-    let mut suppressed = Scenario::new("signal suppress", Scenario::fixture("signals"));
-    suppressed.add_breakpoint("signal_point").await;
-    suppressed.run_to_stop().await;
+    let mut suppressed = Scenario::launch("signals");
+    suppressed.run_to("signal_point").await;
     assert!(matches!(
         suppressed.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 10
     ));
-
     assert!(matches!(
         suppressed
             .resume_with_exception(microscope::ExceptionDisposition::Suppress)
             .await,
         StopReason::Exception(exception) if exception.code == 5
     ));
-
     assert_eq!(
         suppressed.resume_to_stop().await,
         StopReason::Exited(ExitStatus::Code(42))
     );
-
     suppressed.shutdown().await;
 }
 
 #[tokio::test]
 async fn synchronous_faults_are_retained_and_delivered() {
-    let mut scenario = Scenario::new("fatal signal", Scenario::fixture("fatal-signal"));
-    scenario.add_breakpoint("fault").await;
-    scenario.run_to_stop().await;
-
+    let mut scenario = Scenario::launch("fatal-signal");
+    scenario.run_to("fault").await;
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 11
     ));
-
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Exited(ExitStatus::Terminated(exception)) if exception.code == 11
     ));
-
     scenario.shutdown().await;
 }
 
@@ -936,16 +797,8 @@ async fn synchronous_faults_are_retained_and_delivered() {
 async fn forked_children_are_released_without_inherited_breakpoints() {
     let mut scenario = Scenario::launch("fork");
     let mut events = scenario.handle().subscribe();
-    scenario.add_breakpoint("shared_work").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
+    scenario.run_to("shared_work").await;
+    assert_exits_zero(&mut scenario).await;
 
     let mut launched = None;
     let mut released = Vec::new();
@@ -965,22 +818,15 @@ async fn forked_children_are_released_without_inherited_breakpoints() {
         matches!(released.as_slice(), [(from, child)] if *from == parent && *child != parent),
         "one released child of {parent:?}, got {released:?}"
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn stops_survive_executable_mappings_that_name_no_file() {
-    let mut scenario = Scenario::new("memfd mapping", Scenario::fixture("memfd-exec"));
-    scenario.add_breakpoint("after_mapping").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    let mut scenario = Scenario::launch("memfd-exec");
+    scenario.run_to("after_mapping").await;
 
-    let trace = scenario
-        .operation("backtrace", scenario.handle().backtrace())
-        .await;
+    let trace = scenario.bt().await;
     let functions = trace
         .frames
         .iter()
@@ -996,36 +842,27 @@ async fn stops_survive_executable_mappings_that_name_no_file() {
     scenario
         .operation("modules", scenario.handle().loaded_modules())
         .await;
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn job_control_stops_are_classified_without_inventing_a_pending_signal() {
-    let mut scenario = Scenario::new("job control", Scenario::fixture("job-control"));
-
+    let mut scenario = Scenario::launch("job-control");
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Exception(exception) if exception.code == 19
     ));
-
     assert!(matches!(
         scenario.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 19
     ));
 
-    let process = match scenario.snapshot().await.inferior {
-        InferiorState::Stopped { process_id, .. } => process_id,
-        other => panic!("expected stopped inferior, got {other:?}"),
+    let InferiorState::Stopped { process_id, .. } = scenario.snapshot().await.inferior else {
+        panic!("expected stopped inferior");
     };
-
     kill(
-        Pid::from_raw(i32::try_from(process.get()).expect("process ID fits i32")),
+        Pid::from_raw(i32::try_from(process_id.get()).expect("process ID fits i32")),
         Signal::SIGCONT,
     )
     .expect("continue stopped process group");
@@ -1034,26 +871,18 @@ async fn job_control_stops_are_classified_without_inventing_a_pending_signal() {
         scenario.resume_to_stop().await,
         StopReason::Exception(exception) if exception.code == 18
     ));
-
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn nonleader_exec_rewrites_the_thread_registry_and_invalidates_the_image() {
-    let mut scenario = Scenario::new("nonleader exec", Scenario::fixture("thread-exec"));
-
+    let mut scenario = Scenario::launch("thread-exec");
     assert_eq!(
         scenario.run_to_stop().await,
         StopReason::Exec { followed: false }
     );
-
-    let snapshot = scenario.snapshot().await;
-    assert_eq!(snapshot.threads.len(), 1);
+    assert_eq!(scenario.snapshot().await.threads.len(), 1);
 
     let refusal = scenario.handle().resume().await;
     let Err(Error::Backend(message)) = &refusal else {
@@ -1064,22 +893,18 @@ async fn nonleader_exec_rewrites_the_thread_registry_and_invalidates_the_image()
         message.contains("/memfd:true") && message.contains("it was deleted"),
         "{message}"
     );
-
     assert!(matches!(
         scenario.handle().variables().await,
         Err(Error::Backend(_))
     ));
-
     assert!(matches!(
         scenario.handle().backtrace().await,
         Err(Error::Backend(_))
     ));
-
     assert!(matches!(
         scenario.handle().current_location().await,
         Err(Error::Backend(_))
     ));
-
     assert!(matches!(
         scenario.snapshot().await.presentation,
         Some(microscope::FramePresentation {
@@ -1087,24 +912,21 @@ async fn nonleader_exec_rewrites_the_thread_registry_and_invalidates_the_image()
             ..
         })
     ));
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn stale_stop_tokens_allow_exactly_one_client_to_resume() {
-    let mut scenario = Scenario::new("competing clients", Scenario::fixture("basic"));
-    scenario.add_breakpoint("breakpoint_target").await;
-    scenario.run_to_stop().await;
+    let mut scenario = Scenario::launch("basic");
+    scenario.run_to("breakpoint_target").await;
 
-    let snapshot = scenario.snapshot().await;
-    let (process, stop) = match snapshot.inferior {
-        InferiorState::Stopped {
-            process_id,
-            stop_id,
-            ..
-        } => (process_id, stop_id),
-        other => panic!("expected stopped inferior, got {other:?}"),
+    let InferiorState::Stopped {
+        process_id: process,
+        stop_id: stop,
+        ..
+    } = scenario.snapshot().await.inferior
+    else {
+        panic!("expected stopped inferior");
     };
 
     let first = scenario.handle().clone();
@@ -1129,14 +951,12 @@ async fn stale_stop_tokens_allow_exactly_one_client_to_resume() {
         matches!(rejected, Err(Error::NotStopped | Error::StaleStop)),
         "unexpected competing resume result: {rejected:?}"
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn launch_options_start_the_program_with_its_arguments_environment_directory_and_streams() {
-    use std::io::Read as _;
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::process::Stdio;
 
     let directory = support::ScratchDir::new("launch-directory");
@@ -1167,7 +987,6 @@ async fn launch_options_start_the_program_with_its_arguments_environment_directo
             stop_at_entry: false,
         })
         .await;
-
     assert_eq!(reason, StopReason::Exited(ExitStatus::Code(3)));
     scenario.shutdown().await;
 
@@ -1184,7 +1003,6 @@ async fn launch_options_start_the_program_with_its_arguments_environment_directo
         .path()
         .canonicalize()
         .expect("canonical scratch directory");
-
     assert_eq!(
         stdout,
         format!(
@@ -1192,7 +1010,6 @@ async fn launch_options_start_the_program_with_its_arguments_environment_directo
             directory.display()
         )
     );
-
     assert_eq!(stderr, "input: typed line\n");
 }
 
@@ -1202,44 +1019,34 @@ async fn launched_programs_run_at_the_same_addresses_every_time() {
     let mut layouts = Vec::new();
     for _ in 0..2 {
         let mut scenario = Scenario::launch("basic");
-        scenario.add_breakpoint("main").await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
+        scenario.run_to("main").await;
         let InferiorState::Stopped { process_id, .. } = scenario.snapshot().await.inferior else {
             panic!("the program stopped in main");
         };
-
         layouts.push(
             fs::read_to_string(format!("/proc/{}/maps", process_id.get()))
                 .expect("read the program's mappings"),
         );
-
         scenario.shutdown().await;
     }
-
     assert_eq!(layouts[0], layouts[1]);
 }
 
 #[tokio::test]
 async fn stop_at_entry_ends_the_launch_before_the_loader_runs() {
     let mut scenario = Scenario::launch("basic");
-    scenario.add_breakpoint("main").await;
+    scenario.bp("main").await;
     let reason = scenario
         .run_with_to_stop(LaunchOptions {
             stop_at_entry: true,
             ..LaunchOptions::default()
         })
         .await;
-
     assert_eq!(reason, StopReason::Entry);
 
     let registers = scenario
         .operation("entry registers", scenario.handle().registers())
         .await;
-
     let pc = register_u64(&registers, RegisterRole::ProgramCounter);
     let description = scenario
         .operation(
@@ -1247,12 +1054,10 @@ async fn stop_at_entry_ends_the_launch_before_the_loader_runs() {
             scenario.handle().describe_address(VirtualAddress::new(pc)),
         )
         .await;
-
     let module = description
         .module
         .as_ref()
         .expect("the entry is in a loaded module");
-
     assert!(
         module.path.to_string_lossy().contains("ld-linux"),
         "the entry stop is not in the dynamic loader: {description:?}"
@@ -1261,7 +1066,6 @@ async fn stop_at_entry_ends_the_launch_before_the_loader_runs() {
     let modules = scenario
         .operation("entry modules", scenario.handle().loaded_modules())
         .await;
-
     assert!(
         !modules
             .modules
@@ -1274,37 +1078,25 @@ async fn stop_at_entry_ends_the_launch_before_the_loader_runs() {
         scenario.resume_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
-
-    assert_eq!(
-        scenario
-            .operation("main location", scenario.handle().current_location())
-            .await
-            .image
-            .function
-            .map(|function| function.name.to_string()),
-        Some("main".to_owned())
-    );
-
+    assert_eq!(location_function(&location(&scenario).await), Some("main"));
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn pause_during_launch_ends_the_launch_execution_in_a_coherent_stop() {
-    let mut scenario = Scenario::new("pause during launch", Scenario::fixture("spin"));
+    let mut scenario = Scenario::launch("spin");
     let run = scenario.start_launching().await;
 
     let reason = timeout(support::DEADLINE, scenario.handle().pause())
         .await
         .expect("pause timed out")
         .expect("pause failed");
-
     assert_eq!(reason, StopReason::Pause);
     let launched = timeout(support::DEADLINE, run)
         .await
         .expect("run timed out")
         .expect("run task panicked")
         .expect("run failed");
-
     assert_eq!(launched, StopReason::Pause);
     assert!(matches!(
         scenario.snapshot().await.inferior,
@@ -1313,11 +1105,9 @@ async fn pause_during_launch_ends_the_launch_execution_in_a_coherent_stop() {
             ..
         }
     ));
-
     scenario
         .operation("read paused registers", scenario.handle().registers())
         .await;
-
     scenario.shutdown().await;
 }
 
@@ -1328,10 +1118,11 @@ async fn pause_stops_a_process_whose_main_thread_exited() {
     let InferiorState::Running { process_id, .. } = scenario.snapshot().await.inferior else {
         panic!("the inferior is not running");
     };
-
     wait_for_zombie(process_id);
-    let reason = scenario.operation("pause", scenario.handle().pause()).await;
-    assert_eq!(reason, StopReason::Pause);
+    assert_eq!(
+        scenario.operation("pause", scenario.handle().pause()).await,
+        StopReason::Pause
+    );
 
     let snapshot = scenario.snapshot().await;
     assert_eq!(snapshot.threads.len(), 1, "{:?}", snapshot.threads);
@@ -1339,7 +1130,6 @@ async fn pause_stops_a_process_whose_main_thread_exited() {
         snapshot.threads[0].state,
         ThreadState::Stopped { .. }
     ));
-
     scenario
         .operation("read the worker's registers", scenario.handle().registers())
         .await;
@@ -1350,27 +1140,23 @@ async fn pause_stops_a_process_whose_main_thread_exited() {
         matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.iter().map(|hit| hit.breakpoint).eq([breakpoint.id])),
         "{reason:?}"
     );
-
     scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn pause_cancels_an_active_source_execution_plan() {
-    let mut scenario = Scenario::new("pause source plan", Scenario::fixture("step"));
-    scenario.add_breakpoint("step_forever").await;
-    scenario.run_to_stop().await;
-
+    let mut scenario = Scenario::launch("step");
+    scenario.run_to("step_forever").await;
     scenario.remove_all_breakpoints().await;
 
-    let snapshot = scenario.snapshot().await;
-    let (process, stop, thread) = match snapshot.inferior {
-        InferiorState::Stopped {
-            process_id,
-            stop_id,
-            thread_id,
-            ..
-        } => (process_id, stop_id, thread_id),
-        other => panic!("expected stopped inferior, got {other:?}"),
+    let InferiorState::Stopped {
+        process_id: process,
+        stop_id: stop,
+        thread_id: thread,
+        ..
+    } = scenario.snapshot().await.inferior
+    else {
+        panic!("expected stopped inferior");
     };
 
     scenario
@@ -1391,7 +1177,6 @@ async fn pause_cancels_an_active_source_execution_plan() {
         .await
         .expect("pause timed out")
         .expect("pause failed");
-
     assert_eq!(reason, StopReason::Pause);
     assert!(
         scenario
@@ -1408,7 +1193,6 @@ async fn pause_cancels_an_active_source_execution_plan() {
             scenario.handle().runtime_address("step_release"),
         )
         .await;
-
     scenario
         .operation(
             "release step loop",
@@ -1421,7 +1205,6 @@ async fn pause_cancels_an_active_source_execution_plan() {
         StopReason::Exited(ExitStatus::Code(0)),
         "a canceled source-step plan left state that interrupted execution"
     );
-
     assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
 }
 
@@ -1432,11 +1215,7 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
     use support::ScratchDir;
 
     let mut scenario = Scenario::launch("basic-relocated");
-    scenario.add_source_breakpoint("basic.c", 11).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
+    scenario.run_to_line("basic.c", 11).await;
 
     let recorded = PathBuf::from("/nonexistent/microscope/tests/fixtures/c/basic.c");
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1445,7 +1224,6 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
         for (from, to) in rules {
             map.push(from, to).unwrap();
         }
-
         scenario.handle().clone().with_source_paths(map)
     };
 
@@ -1480,11 +1258,9 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
         ),
         (Path::new("/nonexistent"), repository.parent().unwrap()),
     ]);
-
     let context = scenario
         .operation("mapped source", handle.source_context(1))
         .await;
-
     assert_eq!(*context.path, copied);
     assert_eq!(*context.recorded, recorded);
     assert_eq!(context.line.get(), 11);
@@ -1494,7 +1270,6 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
     );
 
     let handle = map(&[(Path::new("/nonexistent/microscope"), &absent)]);
-
     assert!(matches!(
         handle.source_context(0).await,
         Err(Error::SourceFileMissing { path, tried })
@@ -1507,7 +1282,6 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
         (Path::new("/nonexistent/microscope"), &unreadable),
         (Path::new("/nonexistent/microscope"), repository),
     ]);
-
     assert!(matches!(
         handle.source_context(0).await,
         Err(Error::SourceFileRead { path, .. }) if path == unreadable.join("tests/fixtures/c/basic.c")
@@ -1521,13 +1295,8 @@ async fn source_path_maps_find_sources_of_programs_built_elsewhere() {
             .path,
         repository.join("tests/fixtures/c/basic.c")
     );
-
     assert!(scenario.handle().source_context(0).await.is_err());
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(microscope::ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -1541,7 +1310,6 @@ async fn function_breakpoints_stop_at_every_function_with_the_name() {
         image.function_named("helper"),
         Err(Error::DuplicateFunction(name)) if name == "helper"
     ));
-
     assert!(matches!(
         scenario
             .handle()
@@ -1550,9 +1318,9 @@ async fn function_breakpoints_stop_at_every_function_with_the_name() {
         Err(Error::FunctionNotFound(name)) if name == "absent"
     ));
 
-    let helper = scenario.add_breakpoint("helper").await;
+    let helper = scenario.bp("helper").await;
     assert_eq!(helper.locations.len(), 2, "{helper:?}");
-    let shared = scenario.add_breakpoint("shared_entry").await;
+    let shared = scenario.bp("shared_entry").await;
     assert_eq!(shared.locations.len(), 1, "{shared:?}");
 
     for (breakpoint, file) in [
@@ -1565,26 +1333,16 @@ async fn function_breakpoints_stop_at_every_function_with_the_name() {
             matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.iter().map(|hit| hit.breakpoint).eq([breakpoint.id])),
             "{reason:?}"
         );
-
-        let location = scenario
-            .operation("location", scenario.handle().current_location())
-            .await;
-
-        let source = location.image.source.expect("source");
+        let source = location(&scenario).await.image.source.expect("source");
         let path = image
             .source_file(source.file)
             .expect("source file")
             .path
             .clone();
-
         assert!(path.ends_with(file), "{path:?} is not {file}");
     }
 
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -1607,13 +1365,11 @@ async fn source_breakpoints_move_to_the_next_line_with_code_in_their_function() 
     for requested in [comment, blank, code] {
         assert_eq!(image.breakpoint_line(file, requested), Some(code));
     }
-
     assert_eq!(image.breakpoint_line(file, between), None);
     let last = microscope::LineNumber::new(u64::MAX).expect("line");
     let lines = image
         .breakpoint_lines(file, microscope::LineNumber::new(1).expect("line")..=last)
         .collect::<Vec<_>>();
-
     assert!(lines.contains(&code) && lines.contains(&line("int doubled")));
     assert!(!lines.contains(&comment) && !lines.contains(&blank) && !lines.contains(&between));
 
@@ -1631,28 +1387,24 @@ async fn source_breakpoints_move_to_the_next_line_with_code_in_their_function() 
     let moved = scenario
         .add_source_breakpoint("line-sliding.c", comment.get())
         .await;
-
     let exact = scenario
         .add_source_breakpoint("line-sliding.c", code.get())
         .await;
-
     assert_eq!(moved.locations, exact.locations);
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { hits, .. }
             if hits.iter().map(|hit| hit.breakpoint).eq([moved.id, exact.id])
     ));
-
-    let location = scenario
-        .operation("location", scenario.handle().current_location())
-        .await;
-
-    assert_eq!(location.image.source.map(|source| source.line), Some(code));
     assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
+        location(&scenario)
+            .await
+            .image
+            .source
+            .map(|source| source.line),
+        Some(code)
     );
-
+    assert_exits_zero(&mut scenario).await;
     scenario.shutdown().await;
 }
 
@@ -1663,22 +1415,23 @@ async fn killing_ends_the_inferior_but_keeps_the_session() {
         scenario.handle().kill().await,
         Err(Error::NotRunning)
     ));
-    let breakpoint = scenario.add_breakpoint("breakpoint_target").await;
+    let breakpoint = scenario.bp("breakpoint_target").await;
     assert!(matches!(
         scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
     let mut events = scenario.handle().subscribe();
-    let first = match scenario.snapshot().await.inferior {
-        InferiorState::Stopped { process_id, .. } => process_id,
-        other => panic!("not stopped: {other:?}"),
+    let InferiorState::Stopped {
+        process_id: first, ..
+    } = scenario.snapshot().await.inferior
+    else {
+        panic!("not stopped");
     };
 
     scenario
         .operation("kill a stopped inferior", scenario.handle().kill())
         .await;
-
     let ended = scenario.snapshot().await.inferior;
     assert!(
         matches!(
@@ -1697,7 +1450,6 @@ async fn killing_ends_the_inferior_but_keeps_the_session() {
             _ => None,
         })
         .collect::<Vec<_>>();
-
     assert!(
         matches!(
             exits.as_slice(),
@@ -1705,7 +1457,6 @@ async fn killing_ends_the_inferior_but_keeps_the_session() {
         ),
         "{exits:?}"
     );
-
     assert!(!std::path::Path::new(&format!("/proc/{first}")).exists());
 
     let relaunched = scenario.run_to_stop().await;
@@ -1713,7 +1464,6 @@ async fn killing_ends_the_inferior_but_keeps_the_session() {
         matches!(&relaunched, StopReason::Breakpoint { hits, .. } if hits.iter().map(|hit| hit.breakpoint).eq([breakpoint.id])),
         "{relaunched:?}"
     );
-
     scenario.shutdown().await;
 }
 
@@ -1724,7 +1474,6 @@ async fn killing_a_running_or_attached_process_ends_it() {
     scenario
         .operation("kill a running inferior", scenario.handle().kill())
         .await;
-
     let ended = scenario.snapshot().await.inferior;
     assert!(
         matches!(
@@ -1733,7 +1482,6 @@ async fn killing_a_running_or_attached_process_ends_it() {
         ),
         "{ended:?}"
     );
-
     scenario.shutdown().await;
 
     let child = support::ExternalProcess::spawn(&Scenario::fixture("attach"));
@@ -1744,7 +1492,6 @@ async fn killing_a_running_or_attached_process_ends_it() {
         .await
         .expect("kill timed out")
         .expect("kill the attached process");
-
     assert!(
         std::iter::from_fn(|| events.try_recv().ok()).any(|event| matches!(
             event,
@@ -1755,9 +1502,7 @@ async fn killing_a_running_or_attached_process_ends_it() {
             } if process_id == process && info.code == 9
         ))
     );
-
     debugger.shutdown().await.expect("shut down");
-
     assert!(!std::path::Path::new(&format!("/proc/{process}")).exists());
 }
 
@@ -1773,18 +1518,12 @@ async fn terminating_asks_the_program_to_end_without_stopping_it() {
         "SIGTERM stops by default"
     );
 
-    scenario.add_breakpoint("terminate_tick").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
+    scenario.run_to("terminate_tick").await;
     scenario.remove_all_breakpoints().await;
     let running = scenario.start_resuming().await;
     scenario
         .operation("terminate", scenario.handle().terminate())
         .await;
-
     assert_eq!(
         timeout(support::DEADLINE, running)
             .await
@@ -1794,18 +1533,12 @@ async fn terminating_asks_the_program_to_end_without_stopping_it() {
         StopReason::Exited(ExitStatus::Code(7))
     );
 
-    scenario.add_breakpoint("terminate_tick").await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
+    scenario.run_to("terminate_tick").await;
     scenario.remove_all_breakpoints().await;
     let mut events = scenario.handle().subscribe();
     scenario
         .operation("terminate", scenario.handle().terminate())
         .await;
-
     loop {
         match timeout(support::DEADLINE, events.recv())
             .await
@@ -1822,7 +1555,6 @@ async fn terminating_asks_the_program_to_end_without_stopping_it() {
             _ => {}
         }
     }
-
     scenario.shutdown().await;
 }
 
@@ -1836,7 +1568,6 @@ async fn a_line_breakpoint_stops_where_the_line_begins_not_at_its_later_statemen
     let file = image
         .source_file_matching("reexec.c".as_ref())
         .expect("source");
-
     let line = microscope::LineNumber::new(header).expect("line");
     assert!(image.statement_addresses(file.id, line).count() > 1);
     let loop_start = scenario.add_source_breakpoint("reexec.c", header).await;
@@ -1846,7 +1577,6 @@ async fn a_line_breakpoint_stops_where_the_line_begins_not_at_its_later_statemen
         .add_source_breakpoint("reexec.c", line_of("puts(argv[index]);"))
         .await;
     let mut hits = Vec::new();
-
     loop {
         match scenario.resume_or_run().await {
             StopReason::Breakpoint { hits: stop, .. } => hits.push(stop[0].breakpoint),
@@ -1855,7 +1585,6 @@ async fn a_line_breakpoint_stops_where_the_line_begins_not_at_its_later_statemen
             other => panic!("stopped for {other:?}"),
         }
     }
-
     assert_eq!(hits, [loop_start.id, body.id]);
     scenario.shutdown().await;
 }
@@ -1870,7 +1599,6 @@ fn assert_basic_source_context(
         .iter()
         .find(|line| line.number == context.line)
         .expect("current source line");
-
     assert_eq!(context.recorded, source_file.path);
     assert_eq!(context.line, source.line);
     assert_eq!(context.column, source.column);
@@ -1885,7 +1613,6 @@ fn assert_basic_source_context(
             .get(),
         3
     );
-
     assert_eq!(
         context.lines.last().expect("last source line").number.get(),
         9
@@ -1908,12 +1635,10 @@ fn assert_register_snapshot(
             _ => panic!("inferior was not stopped"),
         }
     );
-
     assert_eq!(
         register_u64(registers, RegisterRole::ProgramCounter),
         instruction.get()
     );
-
     assert_ne!(register_u64(registers, RegisterRole::StackPointer), 0);
     assert_ne!(register_u64(registers, RegisterRole::FramePointer), 0);
     assert!(registers.registers.iter().any(|value| {
