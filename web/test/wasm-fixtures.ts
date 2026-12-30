@@ -1,13 +1,14 @@
 /**
- * Pure-TypeScript WebAssembly binary builder for unit, browser, and E2E tests.
- * Builds zero-import `microscope_visual_v1` guest modules (including hostile
- * modules for import rejection, OOB trap, memory exhaustion, infinite loop,
- * panic messages, controls, and instance isolation).
+ * Test fixtures for `microscope_visual_v1` Wasm visualizers: answer encoder,
+ * dynamic payload modules (`staticVisualizerWasm`, `hostilePanicWasm`), and
+ * pre-encoded hostile / isolation modules.
  */
 
 const UTF8 = new TextEncoder();
+const DATA_PTR = 0x8000;
+const SCRATCH = new DataView(new ArrayBuffer(8));
 
-function uleb(value: number): number[] {
+const uleb = (value: number): number[] => {
   const out: number[] = [];
   let v = value >>> 0;
   do {
@@ -17,23 +18,9 @@ function uleb(value: number): number[] {
     out.push(byte);
   } while (v !== 0);
   return out;
-}
+};
 
-function sleb(value: number): number[] {
-  const out: number[] = [];
-  let v = Math.trunc(value);
-  for (;;) {
-    const byte = v & 0x7f;
-    v >>= 7;
-    if ((v === 0 && (byte & 0x40) === 0) || (v === -1 && (byte & 0x40) !== 0)) {
-      out.push(byte);
-      return out;
-    }
-    out.push(byte | 0x80);
-  }
-}
-
-function sleb64(value: bigint): number[] {
+const sleb64 = (value: bigint): number[] => {
   const out: number[] = [];
   let v = value;
   for (;;) {
@@ -45,47 +32,53 @@ function sleb64(value: bigint): number[] {
     }
     out.push(byte | 0x80);
   }
-}
+};
 
-function section(id: number, body: number[]): number[] {
-  return [id, ...uleb(body.length), ...body];
-}
+const section = (id: number, body: number[]): number[] => [id, ...uleb(body.length), ...body];
+const fromBase64 = (b64: string): number[] => [...atob(b64)].map((ch) => ch.codePointAt(0) ?? 0);
 
-function strBytes(s: string): number[] {
-  const b = [...UTF8.encode(s)];
-  return [...uleb(b.length), ...b];
-}
+const withNames = (moduleBytes: number[], names: string | string[]): Uint8Array => {
+  const list = Array.isArray(names) ? names : [names];
+  const label = UTF8.encode("microscope.visualizers");
+  const custom = section(0, [
+    ...uleb(label.length),
+    ...label,
+    ...UTF8.encode(`${list.join("\n")}\n`),
+  ]);
+  return new Uint8Array([...moduleBytes, ...custom]);
+};
 
-function customSection(name: string, payload: Uint8Array | number[]): number[] {
-  return section(0, [...strBytes(name), ...payload]);
-}
+const u32 = (v: number): number[] => [
+  v & 0xff,
+  (v >>> 8) & 0xff,
+  (v >>> 16) & 0xff,
+  (v >>> 24) & 0xff,
+];
 
-function f64Bytes(value: number): number[] {
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setFloat64(0, value, true);
-  return [...new Uint8Array(buf)];
-}
-
-function u32Bytes(value: number): number[] {
-  const buf = new ArrayBuffer(4);
-  new DataView(buf).setUint32(0, value >>> 0, true);
-  return [...new Uint8Array(buf)];
-}
-
-function i128Bytes(value: bigint): number[] {
-  let v = BigInt.asUintN(128, value);
+const f64 = (...values: number[]): number[] => {
   const out: number[] = [];
-  for (let i = 0; i < 16; i++) {
-    out.push(Number(v & 0xffn));
-    v >>= 8n;
+  for (const v of values) {
+    SCRATCH.setFloat64(0, v, true);
+    out.push(...new Uint8Array(SCRATCH.buffer));
   }
   return out;
-}
+};
 
-function wireStr(out: number[], s: string): void {
+const i128 = (value: bigint): number[] => {
+  let v = BigInt.asUintN(128, value);
+  return Array.from({ length: 16 }, () => {
+    const byte = Number(v & 0xffn);
+    v >>= 8n;
+    return byte;
+  });
+};
+
+const wireStr = (s: string): number[] => {
   const b = UTF8.encode(s);
-  out.push(...u32Bytes(b.length), ...b);
-}
+  return [...u32(b.length), ...b];
+};
+
+const optStr = (s?: string): number[] => (s === undefined ? [0] : [1, ...wireStr(s)]);
 
 export interface SimpleControl {
   kind: "slider" | "toggle" | "choice";
@@ -130,26 +123,17 @@ export function encodeSimpleAnswer(options: {
   const out: number[] = [];
   const controls = options.controls ?? [];
   if (controls.length > 0) {
-    out.push(2, ...u32Bytes(controls.length));
+    out.push(2, ...u32(controls.length));
     for (const c of controls) {
-      wireStr(out, c.name);
+      out.push(...wireStr(c.name));
       if (c.kind === "slider") {
-        out.push(
-          0,
-          ...f64Bytes(c.least ?? 0),
-          ...f64Bytes(c.most ?? 100),
-          ...f64Bytes(Number(c.now)),
-        );
+        out.push(0, ...f64(c.least ?? 0, c.most ?? 100, Number(c.now)));
       } else if (c.kind === "toggle") {
         out.push(1, c.now ? 1 : 0);
       } else {
         const opts = c.options ?? [String(c.now)];
-        out.push(
-          2,
-          ...u32Bytes(Math.max(0, opts.indexOf(String(c.now)))),
-          ...u32Bytes(opts.length),
-        );
-        for (const opt of opts) wireStr(out, opt);
+        out.push(2, ...u32(Math.max(0, opts.indexOf(String(c.now)))), ...u32(opts.length));
+        for (const opt of opts) out.push(...wireStr(opt));
       }
     }
   }
@@ -157,481 +141,126 @@ export function encodeSimpleAnswer(options: {
     out.push(1, ...UTF8.encode(options.error));
     return new Uint8Array(out);
   }
-  out.push(0, ...f64Bytes(options.width ?? 100), ...f64Bytes(options.height ?? 40));
-  if (options.caption === undefined) {
-    out.push(0);
-  } else {
-    out.push(1);
-    wireStr(out, options.caption);
-  }
   const marks = options.marks ?? [];
-  out.push(...u32Bytes(marks.length));
+  out.push(
+    0,
+    ...f64(options.width ?? 100, options.height ?? 40),
+    ...optStr(options.caption),
+    ...u32(marks.length),
+  );
   for (const m of marks) {
-    // fill, stroke, strokeWidth, opacity, dash(0), tooltip, meaning
-    if (m.fill) {
-      // Colors are u32 little-endian 0x00RRGGBB.
-      out.push(1, m.fill[2], m.fill[1], m.fill[0], 0);
-    } else {
-      out.push(0);
-    }
-    out.push(0, 0, 0, ...u32Bytes(0));
-    if (m.kind === "rect" && m.tooltip !== undefined) {
-      out.push(1);
-      wireStr(out, m.tooltip);
-    } else {
-      out.push(0);
-    }
+    // fill (0x00RRGGBB LE), stroke(0), strokeWidth(0), opacity(0), dash(0), tooltip, meaning
+    out.push(
+      ...(m.fill ? [1, m.fill[2], m.fill[1], m.fill[0], 0] : [0]),
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      ...optStr(m.kind === "rect" ? m.tooltip : undefined),
+    );
     if (m.kind === "rect" && m.showsTime !== undefined) {
-      out.push(2, ...i128Bytes(m.showsTime[0]), ...i128Bytes(m.showsTime[1]));
-    } else if (m.kind === "rect" && m.select !== undefined) {
-      out.push(1);
-      wireStr(out, m.select);
+      out.push(2, ...i128(m.showsTime[0]), ...i128(m.showsTime[1]));
     } else {
-      out.push(0);
+      out.push(...optStr(m.kind === "rect" ? m.select : undefined));
     }
     if (m.kind === "rect") {
-      out.push(
-        0,
-        ...f64Bytes(m.x),
-        ...f64Bytes(m.y),
-        ...f64Bytes(m.w),
-        ...f64Bytes(m.h),
-        ...f64Bytes(0),
-      );
+      out.push(0, ...f64(m.x, m.y, m.w, m.h, 0));
     } else {
-      out.push(6, ...f64Bytes(m.x), ...f64Bytes(m.y));
-      wireStr(out, m.text);
-      out.push(...f64Bytes(12), 0, 0, 0, 0);
+      out.push(6, ...f64(m.x, m.y), ...wireStr(m.text), ...f64(12), 0, 0, 0, 0);
     }
   }
   return new Uint8Array(out);
 }
 
-/**
- * Builds a valid zero-import Wasm visualizer module returning fixed answer bytes.
- * Supports exporting one or multiple visualizer names in `microscope.visualizers`.
- */
-export function staticVisualizerWasm(names: string | string[], answer: Uint8Array): Uint8Array {
-  const list = Array.isArray(names) ? names : [names];
-  const answerPtr = 0x8000;
-  const packed = (BigInt(answerPtr) << 32n) | BigInt(answer.byteLength);
-  // Types: 0=(i32)->(i32), 1=(i32)->(i64), 2=()->(i64)
-  const types = section(1, [3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e, 0x60, 0, 1, 0x7e]);
-  const funcs = section(3, [3, 0, 1, 2]);
-  const pages = Math.max(2, Math.ceil((answerPtr + answer.byteLength) / 65536) + 1);
-  const mem = section(5, [1, 0, ...uleb(pages)]);
-  const exports = section(7, [
-    4,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-    ...strBytes("last_panic"),
-    0,
-    2,
-  ]);
-  const bodyReserve = [0, 0x41, ...sleb(0x1000), 0x0b];
-  const bodyDraw = [0, 0x42, ...sleb64(packed), 0x0b];
-  const bodyPanic = [0, 0x42, 0, 0x0b];
+// Magic + types (reserve: i32->i32, draw: i32->i64, last_panic: ()->i64) + func section.
+const DATA_MODULE_PREFIX = fromBase64("AGFzbQEAAAABDwNgAX8Bf2ABfwF+YAABfgMEAwABAg==");
+// Exports: memory, reserve (0), draw (1), last_panic (2).
+const DATA_MODULE_EXPORTS = fromBase64("BygEBm1lbW9yeQIAB3Jlc2VydmUAAARkcmF3AAEKbGFzdF9wYW5pYwAC");
+// `reserve` body: `i32.const 0x1000`.
+const RESERVE_BODY = [0, 0x41, 0x80, 0x20, 0x0b];
+// Active data segment prefix at linear memory offset 0x8000 (sleb128: 0x80 0x80 0x02).
+const DATA_SEGMENT_HEAD = [1, 0, 0x41, 0x80, 0x80, 0x02, 0x0b];
+
+/** Shared skeleton exporting memory, reserve, draw, and last_panic, with payload data at 0x8000. */
+function moduleWithData(
+  names: string | string[],
+  payload: Uint8Array,
+  drawBody: number[],
+  panicBody: number[],
+): Uint8Array {
+  const pages = Math.max(2, Math.ceil((DATA_PTR + payload.byteLength) / 65536) + 1);
   const code = section(10, [
     3,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-    ...uleb(bodyPanic.length),
-    ...bodyPanic,
+    ...uleb(RESERVE_BODY.length),
+    ...RESERVE_BODY,
+    ...uleb(drawBody.length),
+    ...drawBody,
+    ...uleb(panicBody.length),
+    ...panicBody,
   ]);
-  const data = section(11, [
-    1,
-    0,
-    0x41,
-    ...sleb(answerPtr),
-    0x0b,
-    ...uleb(answer.byteLength),
-    ...answer,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${list.join("\n")}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...data,
-    ...custom,
-  ]);
+  const data = section(11, [...DATA_SEGMENT_HEAD, ...uleb(payload.byteLength), ...payload]);
+  return withNames(
+    [
+      ...DATA_MODULE_PREFIX,
+      ...section(5, [1, 0, ...uleb(pages)]),
+      ...DATA_MODULE_EXPORTS,
+      ...code,
+      ...data,
+    ],
+    names,
+  );
 }
 
-/** Hostile Wasm module that tries to import a host function `env.exfil`. */
-export function hostileImportWasm(name = "imports"): Uint8Array {
-  const types = section(1, [3, 0x60, 0, 0, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e]);
-  const imports = section(2, [1, ...strBytes("env"), ...strBytes("exfil"), 0, 0]);
-  const funcs = section(3, [2, 1, 2]);
-  const mem = section(5, [1, 0, 1]);
-  const exports = section(7, [
-    3,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    1,
-    ...strBytes("draw"),
-    0,
-    2,
-  ]);
-  const bodyReserve = [0, 0x41, 0, 0x0b];
-  const bodyDraw = [0, 0x10, 0, 0x42, 0, 0x0b];
-  const code = section(10, [
-    2,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...imports,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...custom,
-  ]);
-}
+const packedSlice = (length: number): number[] => [
+  0,
+  0x42,
+  ...sleb64((BigInt(DATA_PTR) << 32n) | BigInt(length)),
+  0x0b,
+];
 
-/** Hostile Wasm module whose `draw` runs an infinite loop. */
-export function hostileLoopWasm(name = "loop"): Uint8Array {
-  const types = section(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e]);
-  const funcs = section(3, [2, 0, 1]);
-  const mem = section(5, [1, 0, 1]);
-  const exports = section(7, [
-    3,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-  ]);
-  const bodyReserve = [0, 0x41, 0, 0x0b];
-  // (loop (br 0)) i64.const 0
-  const bodyDraw = [0, 0x03, 0x40, 0x0c, 0, 0x0b, 0x42, 0, 0x0b];
-  const code = section(10, [
-    2,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...custom,
-  ]);
-}
+/** Valid zero-import Wasm visualizer returning fixed answer bytes for one or more names. */
+export const staticVisualizerWasm = (names: string | string[], answer: Uint8Array): Uint8Array =>
+  moduleWithData(names, answer, packedSlice(answer.byteLength), [0, 0x42, 0, 0x0b]);
 
-/** Hostile Wasm module whose `draw` reads wildly out of bounds. */
-export function hostileOobWasm(name = "oob"): Uint8Array {
-  const types = section(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e]);
-  const funcs = section(3, [2, 0, 1]);
-  const mem = section(5, [1, 0, 1]);
-  const exports = section(7, [
-    3,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-  ]);
-  const bodyReserve = [0, 0x41, 0, 0x0b];
-  // i32.const 0x100000; i32.load; drop; i64.const 0
-  const bodyDraw = [0, 0x41, ...sleb(0x100000), 0x28, 2, 0, 0x1a, 0x42, 0, 0x0b];
-  const code = section(10, [
-    2,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...custom,
-  ]);
-}
+/** Wasm module that reports `message` via `last_panic` and traps in `draw` with `unreachable`. */
+export const hostilePanicWasm = (name: string, message: string): Uint8Array => {
+  const bytes = UTF8.encode(message);
+  return moduleWithData(name, bytes, [0, 0x00, 0x0b], packedSlice(bytes.byteLength));
+};
 
-/** Hostile Wasm module that tries to grow memory until OOM, then traps. */
-export function hostileMemoryWasm(name = "oom"): Uint8Array {
-  const types = section(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e]);
-  const funcs = section(3, [2, 0, 1]);
-  // No max limit: tries to grow 256 pages at a time until memory.grow returns -1, then traps.
-  const mem = section(5, [1, 0, 1]);
-  const exports = section(7, [
-    3,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-  ]);
-  const bodyReserve = [0, 0x41, 0, 0x0b];
-  // loop: memory.grow(256) != -1 -> br 0; end; unreachable
-  const bodyDraw = [
-    0,
-    0x03,
-    0x40,
-    0x41,
-    ...sleb(256),
-    0x40,
-    0x00,
-    0x41,
-    ...sleb(-1),
-    0x47,
-    0x0d,
-    0,
-    0x0b,
-    0x00,
-    0x0b,
-  ];
-  const code = section(10, [
-    2,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...custom,
-  ]);
-}
+// Pre-encoded fixed Wasm modules (memory + reserve + draw, without the trailing custom section):
 
-/** Wasm module that records a panic message via `last_panic` and traps with `unreachable`. */
-export function hostilePanicWasm(name: string, message: string): Uint8Array {
-  const msgBytes = UTF8.encode(message);
-  const msgPtr = 0x8000;
-  const packed = (BigInt(msgPtr) << 32n) | BigInt(msgBytes.byteLength);
-  const types = section(1, [3, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e, 0x60, 0, 1, 0x7e]);
-  const funcs = section(3, [3, 0, 1, 2]);
-  const mem = section(5, [1, 0, 2]);
-  const exports = section(7, [
-    4,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-    ...strBytes("last_panic"),
-    0,
-    2,
-  ]);
-  const bodyReserve = [0, 0x41, ...sleb(0x1000), 0x0b];
-  const bodyDraw = [0, 0x00, 0x0b];
-  const bodyPanic = [0, 0x42, ...sleb64(packed), 0x0b];
-  const code = section(10, [
-    3,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-    ...uleb(bodyPanic.length),
-    ...bodyPanic,
-  ]);
-  const data = section(11, [
-    1,
-    0,
-    0x41,
-    ...sleb(msgPtr),
-    0x0b,
-    ...uleb(msgBytes.byteLength),
-    ...msgBytes,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...exports,
-    ...code,
-    ...data,
-    ...custom,
-  ]);
-}
+// Imports `env.exfil () -> ()` and calls it from `draw` — rejected by the zero-import check.
+const HOSTILE_IMPORT = fromBase64(
+  "AGFzbQEAAAABDgNgAABgAX8Bf2ABfwF+Ag0BA2VudgVleGZpbAAAAwMCAQIFAwEAAQcbAwZtZW1vcnkCAAdyZXNlcnZlAAEEZHJhdwACCg0CBABBAAsGABAAQgAL",
+);
+export const hostileImportWasm = (name = "imports"): Uint8Array => withNames(HOSTILE_IMPORT, name);
 
-/**
- * Wasm module with a mutable counter global that increments on every `draw` and
- * patches the single ASCII digit of the caption (`count 1`, `count 2`, ...).
- * Proves each draw runs in a fresh `WebAssembly.Instance` (always returns `count 1`).
- */
-export function instanceIsolationWasm(name = "count"): Uint8Array {
-  const answer = encodeSimpleAnswer({ width: 10, height: 10, caption: "count 0" });
-  const answerPtr = 0x8000;
-  const digitOffset = answerPtr + answer.byteLength - 1;
-  // Find exact offset of '0' (0x30) in caption inside answer
-  const digitIdx = answer.lastIndexOf(0x30);
-  const patchAddr = answerPtr + (digitIdx >= 0 ? digitIdx : answer.byteLength - 1);
-  const packed = (BigInt(answerPtr) << 32n) | BigInt(answer.byteLength);
+// `draw` executes `(loop (br 0))` — tests worker draw-timeout termination.
+const HOSTILE_LOOP = fromBase64(
+  "AGFzbQEAAAABCwJgAX8Bf2ABfwF+AwMCAAEFAwEAAQcbAwZtZW1vcnkCAAdyZXNlcnZlAAAEZHJhdwABChACBABBAAsJAANADAALQgAL",
+);
+export const hostileLoopWasm = (name = "loop"): Uint8Array => withNames(HOSTILE_LOOP, name);
 
-  const types = section(1, [2, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e]);
-  const funcs = section(3, [2, 0, 1]);
-  const mem = section(5, [1, 0, 2]);
-  // One mutable i32 global initialized to 0
-  const globals = section(6, [1, 0x7f, 1, 0x41, 0, 0x0b]);
-  const exports = section(7, [
-    3,
-    ...strBytes("memory"),
-    2,
-    0,
-    ...strBytes("reserve"),
-    0,
-    0,
-    ...strBytes("draw"),
-    0,
-    1,
-  ]);
-  const bodyReserve = [0, 0x41, ...sleb(0x1000), 0x0b];
-  // global.set 0 (global.get 0 + 1); i32.store8[patchAddr] = 0x30 + global.get 0; return packed
-  const bodyDraw = [
-    0,
-    0x23,
-    0,
-    0x41,
-    1,
-    0x6a,
-    0x24,
-    0,
-    0x41,
-    ...sleb(patchAddr),
-    0x41,
-    0x30,
-    0x23,
-    0,
-    0x6a,
-    0x3a,
-    0,
-    0,
-    0x42,
-    ...sleb64(packed),
-    0x0b,
-  ];
-  const code = section(10, [
-    2,
-    ...uleb(bodyReserve.length),
-    ...bodyReserve,
-    ...uleb(bodyDraw.length),
-    ...bodyDraw,
-  ]);
-  const data = section(11, [
-    1,
-    0,
-    0x41,
-    ...sleb(answerPtr),
-    0x0b,
-    ...uleb(answer.byteLength),
-    ...answer,
-  ]);
-  const custom = customSection("microscope.visualizers", UTF8.encode(`${name}\n`));
-  void digitOffset;
-  return new Uint8Array([
-    0x00,
-    0x61,
-    0x73,
-    0x6d,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    ...types,
-    ...funcs,
-    ...mem,
-    ...globals,
-    ...exports,
-    ...code,
-    ...data,
-    ...custom,
-  ]);
-}
+// `draw` loads i32 at 0x100000 (past 1-page memory) — tests out-of-bounds trap handling.
+const HOSTILE_OOB = fromBase64(
+  "AGFzbQEAAAABCwJgAX8Bf2ABfwF+AwMCAAEFAwEAAQcbAwZtZW1vcnkCAAdyZXNlcnZlAAAEZHJhdwABChQCBABBAAsNAEGAgMAAKAIAGkIACw==",
+);
+export const hostileOobWasm = (name = "oob"): Uint8Array => withNames(HOSTILE_OOB, name);
+
+// `draw` loops `memory.grow(256)` until -1, then `unreachable` — tests OOM trap recovery.
+const HOSTILE_MEMORY = fromBase64(
+  "AGFzbQEAAAABCwJgAX8Bf2ABfwF+AwMCAAEFAwEAAQcbAwZtZW1vcnkCAAdyZXNlcnZlAAAEZHJhdwABChcCBABBAAsQAANAQYACQABBf0cNAAsACw==",
+);
+export const hostileMemoryWasm = (name = "oom"): Uint8Array => withNames(HOSTILE_MEMORY, name);
+
+// Mutable global counter increments on `draw` and patches caption "count 0" -> "count 1";
+// always returning "count 1" proves every draw runs in a fresh WebAssembly.Instance.
+const INSTANCE_ISOLATION = fromBase64(
+  "AGFzbQEAAAABCwJgAX8Bf2ABfwF+AwMCAAEFAwEAAgYGAX8BQQALBxsDBm1lbW9yeQIAB3Jlc2VydmUAAARkcmF3AAEKJQIFAEGAIAsdACMAQQFqJABBnIACQTAjAGo6AABCoYCAgICAIAsLKQEAQYCAAgshAAAAAAAAACRAAAAAAAAAJEABBwAAAGNvdW50IDAAAAAA",
+);
+export const instanceIsolationWasm = (name = "count"): Uint8Array =>
+  withNames(INSTANCE_ISOLATION, name);
