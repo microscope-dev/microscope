@@ -261,7 +261,8 @@ pub(super) fn match_template(
 ) -> Option<Vec<Instruction>> {
     let actual = decode_strict(bytes, address)?;
     let expected = decode_strict(template, 0)?;
-    if actual.len() != expected.len() {
+    let count = expected.len();
+    if actual.len() != count {
         return None;
     }
     for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
@@ -274,9 +275,7 @@ pub(super) fn match_template(
             let target = match mode {
                 TemplateBranchMode::NormalizeAll => expected.near_branch_target(),
                 TemplateBranchMode::PreserveInternal { base, tail } => {
-                    if actual.flow_control() == FlowControl::Call
-                        || (tail && index + 1 == expected.len())
-                    {
+                    if actual.flow_control() == FlowControl::Call || (tail && index + 1 == count) {
                         expected.near_branch_target()
                     } else {
                         actual.near_branch_target().checked_sub(base)?
