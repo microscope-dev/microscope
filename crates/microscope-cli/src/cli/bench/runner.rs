@@ -1,9 +1,9 @@
-//! Paired benchmark runner, calibration, validation, optional follow-up
-//! profiling explanation, and text/JSON rendering for `microscope bench`.
+//! Paired benchmark runner, calibration, per-invocation output validation,
+//! optional follow-up profiling, and multi-candidate ranking for `microscope bench`.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -12,106 +12,23 @@ use microscope_engine::backend::{
     open_bench_pmu, sha256_file_hex, sha256_hex,
 };
 use microscope_engine::profiler::{
-    Granularity, HwCounters, KernelStacks, Look, Preset, Profile, Query, RecordOptions, Side,
-    Source, Watch, diff_costs, record_watched, symbol_norm,
+    HwCounters, KernelStacks, Preset, Profile, RecordOptions, Watch, record_watched,
 };
-use serde::Serialize;
 
 use super::args::{BenchArgs, BenchEnvVar};
+use super::report::{
+    BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, CandidateBenchReport,
+    ExecutableIdentity, ProfileExplanation, explain_profile_diff,
+};
 use super::stats::{
-    PairObservation, PairOrder, PairedComparisonStats, SideMeasurement, Verdict,
-    balanced_pair_order, evaluate_pairs, paired_pct_change, parse_order_list,
+    PairObservation, PairOrder, SideMeasurement, Verdict, balanced_pair_order, evaluate_pairs,
+    paired_pct_change, parse_order_list,
 };
 
-pub const BENCH_SCHEMA_VERSION: u32 = 1;
 const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
 const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct ExecutableIdentity {
-    pub command: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resolved_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct BenchEnvironmentMeta {
-    pub cwd: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub requested_cpu: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effective_cpu: Option<String>,
-    pub cpu_model: String,
-    pub os: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kernel_release: Option<String>,
-    pub process_startup_included: bool,
-    pub startup_note: &'static str,
-    pub workload_equivalence: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workload_label: Option<String>,
-    pub shared_args: Vec<String>,
-    pub shared_args_sha256: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub declared_work_per_invocation: Option<u64>,
-    pub work_count_per_pair_side: u64,
-    pub warmup_per_build: u32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProfileDeltaRow {
-    pub function: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_name: Option<String>,
-    pub status: &'static str,
-    pub before_own_ns: u64,
-    pub after_own_ns: u64,
-    pub delta_own_ns: i128,
-    pub share_before_pct: f64,
-    pub share_after_pct: f64,
-    pub sampled_estimate: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProfileExplanation {
-    pub baseline_profile: String,
-    pub candidate_profile: String,
-    pub unit: String,
-    pub work_denominator: u64,
-    pub total_before_ns: u64,
-    pub total_after_ns: u64,
-    pub total_delta_ns: i128,
-    pub unmatched_symbols: usize,
-    pub note: &'static str,
-    pub top_changes: Vec<ProfileDeltaRow>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CandidateBenchReport {
-    pub candidate_index: usize,
-    pub candidate: ExecutableIdentity,
-    pub stats: PairedComparisonStats,
-    pub pairs: Vec<PairObservation>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_explanation: Option<ProfileExplanation>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct BenchReport {
-    pub schema_version: u32,
-    pub reader_version: String,
-    pub reader_build_id: String,
-    pub baseline: ExecutableIdentity,
-    pub environment: BenchEnvironmentMeta,
-    pub candidates: Vec<CandidateBenchReport>,
-    pub overall_verdict: Verdict,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub winner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub winner_note: Option<String>,
-}
+static VALIDATOR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
     let direct = Path::new(program);
@@ -264,14 +181,91 @@ fn run_single_invocation(
     })
 }
 
+/// Computes a boundary-preserving digest over an ordered sequence of invocation
+/// `(stdout_len, stdout_sha256)` records so `["ab", "c"]` and `["a", "bc"]`
+/// always produce distinct batch digests. For a single invocation, returns its
+/// plain SHA-256 hex digest directly.
+pub(crate) fn framed_batch_sha256(invocations: &[(usize, String)]) -> Option<String> {
+    if invocations.is_empty() {
+        return None;
+    }
+    if let [(_, only)] = invocations {
+        return Some(only.clone());
+    }
+    let mut framed = Vec::with_capacity(8 + invocations.len() * 72);
+    framed.extend_from_slice(&(invocations.len() as u64).to_le_bytes());
+    for (byte_len, digest) in invocations {
+        framed.extend_from_slice(&(*byte_len as u64).to_le_bytes());
+        framed.extend_from_slice(digest.as_bytes());
+    }
+    Some(sha256_hex(&framed))
+}
+
+/// Compares baseline and candidate per-invocation SHA-256 sequences in order.
+/// Returns `Some((1-indexed invocation, diagnostic message))` on the first mismatch.
+pub(crate) fn compare_batch_outputs(
+    pair_num: u32,
+    work_count: u64,
+    base_m: &SideMeasurement,
+    cand_m: &SideMeasurement,
+) -> Option<(u64, String)> {
+    let min_len = base_m
+        .invocation_output_sha256
+        .len()
+        .min(cand_m.invocation_output_sha256.len());
+    for idx in 0..min_len {
+        let base_h = base_m
+            .invocation_output_sha256
+            .get(idx)
+            .map_or("none", String::as_str);
+        let cand_h = cand_m
+            .invocation_output_sha256
+            .get(idx)
+            .map_or("none", String::as_str);
+        if base_h != cand_h {
+            let inv_num = u64::try_from(idx + 1).unwrap_or(u64::MAX);
+            return Some((
+                inv_num,
+                format!(
+                    "pair {pair_num} invocation {inv_num} of {work_count}: output SHA-256 mismatch (baseline={base_h}, candidate={cand_h})"
+                ),
+            ));
+        }
+    }
+    if base_m.invocation_output_sha256.len() != cand_m.invocation_output_sha256.len() {
+        let inv_num = u64::try_from(min_len + 1).unwrap_or(u64::MAX);
+        return Some((
+            inv_num,
+            format!(
+                "pair {pair_num} invocation {inv_num} of {work_count}: mismatched batch invocation count (baseline={}, candidate={})",
+                base_m.invocation_output_sha256.len(),
+                cand_m.invocation_output_sha256.len(),
+            ),
+        ));
+    }
+    if base_m.output_sha256 != cand_m.output_sha256 {
+        return Some((
+            1,
+            format!(
+                "pair {pair_num} invocation 1 of {work_count}: batch output SHA-256 mismatch (baseline={}, candidate={})",
+                base_m.output_sha256.as_deref().unwrap_or("none"),
+                cand_m.output_sha256.as_deref().unwrap_or("none"),
+            ),
+        ));
+    }
+    None
+}
+
 fn run_validator(
     validator_cmd: &str,
     role: &str,
+    invocation: u64,
     exit_code: Option<i32>,
     stdout: &[u8],
 ) -> Result<(), String> {
+    let seq = VALIDATOR_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "microscope-bench-val-{}-{role}.out",
+        "microscope-bench-val-{}-{role}-{seq}.out",
         std::process::id()
     ));
     std::fs::write(&tmp, stdout).map_err(|err| format!("writing validator output file: {err}"))?;
@@ -280,6 +274,7 @@ fn run_validator(
         .arg(validator_cmd)
         .env("MICROSCOPE_BENCH_OUTPUT_FILE", &tmp)
         .env("MICROSCOPE_BENCH_ROLE", role)
+        .env("MICROSCOPE_BENCH_INVOCATION", invocation.to_string())
         .env(
             "MICROSCOPE_BENCH_EXIT_CODE",
             exit_code.map_or_else(|| "signal".to_owned(), |c| c.to_string()),
@@ -305,8 +300,12 @@ fn run_validator(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "explicit measurement inputs")]
-fn measure_side(
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "explicit measurement inputs with per-invocation validation and batch hashing"
+)]
+pub(crate) fn measure_side(
     program: &Path,
     role: &str,
     work_count: u64,
@@ -329,11 +328,13 @@ fn measure_side(
     let mut last_exit_code = Some(0);
     let mut last_signal = None;
     let mut timed_out = false;
-    let mut last_stdout = Vec::new();
     let mut failure_detail: Option<String> = None;
+    let mut failed_invocation: Option<u64> = None;
     let mut check_ok = true;
+    let mut inv_digests: Vec<(usize, String)> = Vec::new();
 
     for iter in 0..work_count {
+        let inv_num = iter + 1;
         let inv = run_single_invocation(
             program,
             shared_args,
@@ -363,12 +364,18 @@ fn measure_side(
         last_signal = inv.signal;
         timed_out |= inv.timed_out;
 
+        if check_output {
+            inv_digests.push((inv.stdout.len(), sha256_hex(&inv.stdout)));
+        }
+
         if inv.timed_out {
-            failure_detail = Some(format!(
-                "{role} ({}) timed out on work iteration {}",
-                program.display(),
-                iter + 1
-            ));
+            if failure_detail.is_none() {
+                failed_invocation = Some(inv_num);
+                failure_detail = Some(format!(
+                    "{role} ({}) invocation {inv_num} of {work_count}: timed out",
+                    program.display()
+                ));
+            }
             check_ok = false;
             break;
         }
@@ -377,34 +384,44 @@ fn measure_side(
                 .chars()
                 .take(MAX_DIAGNOSTIC_STDERR_BYTES)
                 .collect();
-            failure_detail = Some(format!(
-                "{role} ({}) failed (exit {:?}, signal {:?}){}",
-                program.display(),
-                inv.exit_code,
-                inv.signal,
-                if stderr_snippet.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", stderr_snippet.trim())
-                }
-            ));
+            if failure_detail.is_none() {
+                failed_invocation = Some(inv_num);
+                failure_detail = Some(format!(
+                    "{role} ({}) invocation {inv_num} of {work_count}: failed (exit {:?}, signal {:?}){}",
+                    program.display(),
+                    inv.exit_code,
+                    inv.signal,
+                    if stderr_snippet.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", stderr_snippet.trim())
+                    }
+                ));
+            }
             check_ok = false;
             break;
         }
         if let Some(cmd) = validator
-            && let Err(reason) = run_validator(cmd, role, inv.exit_code, &inv.stdout)
+            && let Err(reason) = run_validator(cmd, role, inv_num, inv.exit_code, &inv.stdout)
         {
-            failure_detail = Some(format!("{role}: {reason}"));
+            if failure_detail.is_none() {
+                failed_invocation = Some(inv_num);
+                failure_detail = Some(format!(
+                    "{role} ({}) invocation {inv_num} of {work_count}: {reason}",
+                    program.display()
+                ));
+            }
             check_ok = false;
-            break;
-        }
-        if iter + 1 == work_count {
-            last_stdout = inv.stdout;
+            // Continue remaining invocations so call counters stay aligned while
+            // never letting a later passing execution clear `check_ok` or `failure_detail`.
         }
     }
 
-    let output_sha256 =
-        (check_output && failure_detail.is_none()).then(|| sha256_hex(&last_stdout));
+    let output_sha256 = check_output
+        .then(|| framed_batch_sha256(&inv_digests))
+        .flatten();
+    let invocation_output_sha256: Vec<String> = inv_digests.into_iter().map(|(_, h)| h).collect();
+
     Ok(SideMeasurement {
         wall_ns: total_wall_ns,
         cpu_ns: have_cpu.then_some(total_cpu_ns),
@@ -416,6 +433,8 @@ fn measure_side(
         signal: last_signal,
         timed_out,
         output_sha256,
+        invocation_output_sha256,
+        failed_invocation,
         check_ok,
         failure_detail,
     })
@@ -531,123 +550,6 @@ fn record_followup_profile(
         .write(out_path)
         .with_context(|| format!("writing follow-up profile {}", out_path.display()))?;
     Ok(recording.profile)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "share percentages need f64 precision"
-)]
-fn explain_profile_diff(
-    base: &Profile,
-    cand: &Profile,
-    base_path: &Path,
-    cand_path: &Path,
-    work_denominator: u64,
-) -> ProfileExplanation {
-    let denom = work_denominator.max(1);
-    let query = Query {
-        source: Source::Samples,
-        look: Look::Code,
-        ..Query::default()
-    };
-    let base_keys = base.keys(Granularity::Function);
-    let cand_keys = cand.keys(Granularity::Function);
-    let mut base_costs = base_keys.functions(&query);
-    let mut cand_costs = cand_keys.functions(&query);
-
-    let div = |v: u64| {
-        if denom <= 1 {
-            v
-        } else {
-            u64::try_from((u128::from(v) + u128::from(denom) / 2) / u128::from(denom))
-                .unwrap_or(u64::MAX)
-        }
-    };
-    base_costs.weight = div(base_costs.weight);
-    for row in &mut base_costs.rows {
-        row.own = div(row.own);
-        row.total = div(row.total);
-    }
-    cand_costs.weight = div(cand_costs.weight);
-    for row in &mut cand_costs.rows {
-        row.own = div(row.own);
-        row.total = div(row.total);
-    }
-
-    let mut paired = symbol_norm::pair_normalized_diffs(
-        diff_costs((&cand_keys, &cand_costs), (&base_keys, &base_costs)),
-        &cand_keys,
-        &base_keys,
-        true,
-    );
-    paired.retain(|row| row.cost.own > 0 || row.cost.base_own > 0);
-    paired.sort_by_key(|row| {
-        (
-            std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)),
-            std::cmp::Reverse(row.cost.own),
-        )
-    });
-
-    let mut unmatched_symbols = 0usize;
-    let base_total = base_costs.weight.max(1) as f64;
-    let cand_total = cand_costs.weight.max(1) as f64;
-    let mut top_changes = Vec::new();
-    for entry in paired {
-        let row = entry.cost;
-        let status = if row.base_own == 0 && row.base_total == 0 {
-            unmatched_symbols += 1;
-            "new"
-        } else if row.side == Side::Base || (row.own == 0 && row.total == 0) {
-            unmatched_symbols += 1;
-            "gone"
-        } else {
-            "changed"
-        };
-        if top_changes.len() < 15 {
-            let owner = match row.side {
-                Side::Current => &cand_keys,
-                Side::Base => &base_keys,
-            };
-            let (function, base_name) = match &entry.matched {
-                symbol_norm::PairedMatch::Exact => (owner.exact_name(row.key), None),
-                symbol_norm::PairedMatch::Renamed { base_key } => {
-                    (owner.exact_name(row.key), Some(base_keys.name(*base_key)))
-                }
-                symbol_norm::PairedMatch::Grouped {
-                    normalized_name,
-                    before_count,
-                    after_count,
-                } => (
-                    symbol_norm::grouped_display_name(normalized_name, *before_count, *after_count),
-                    None,
-                ),
-            };
-            top_changes.push(ProfileDeltaRow {
-                function,
-                base_name,
-                status,
-                before_own_ns: row.base_own,
-                after_own_ns: row.own,
-                delta_own_ns: i128::from(row.own) - i128::from(row.base_own),
-                share_before_pct: row.base_own as f64 * 100.0 / base_total,
-                share_after_pct: row.own as f64 * 100.0 / cand_total,
-                sampled_estimate: true,
-            });
-        }
-    }
-
-    ProfileExplanation {
-        baseline_profile: base_path.to_string_lossy().into_owned(),
-        candidate_profile: cand_path.to_string_lossy().into_owned(),
-        unit: "nanoseconds".to_owned(),
-        work_denominator: denom,
-        total_before_ns: base_costs.weight,
-        total_after_ns: cand_costs.weight,
-        total_delta_ns: i128::from(cand_costs.weight) - i128::from(base_costs.weight),
-        unmatched_symbols,
-        note: "Follow-up profiles were recorded in a separate phase after timing; function costs are sampled estimates ranked by absolute own-cost change.",
-        top_changes,
-    }
 }
 
 /// Executes the full paired benchmark workflow and returns the structured report.
@@ -775,13 +677,12 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                         .as_deref()
                         .unwrap_or("candidate execution failed")
                 ));
-            } else if args.check_output && base_m.output_sha256 != cand_m.output_sha256 {
+            } else if args.check_output
+                && let Some((inv_num, msg)) =
+                    compare_batch_outputs(pair_num, work_count, &base_m, &cand_m)
+            {
                 cand_m.check_ok = false;
-                let msg = format!(
-                    "pair {pair_num}: output SHA-256 mismatch (baseline={}, candidate={})",
-                    base_m.output_sha256.as_deref().unwrap_or("none"),
-                    cand_m.output_sha256.as_deref().unwrap_or("none"),
-                );
+                cand_m.failed_invocation = Some(inv_num);
                 cand_m.failure_detail = Some(msg.clone());
                 exclusion_reason = Some(msg);
             }
@@ -884,15 +785,22 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             |p| p.to_string_lossy().into_owned(),
         );
     let shared_args_joined = args.args.join("\0");
-    let workload_equivalence = if args.validator.is_some() {
-        "verified_by_validator"
-    } else if args.check_output {
-        "verified_by_stdout_sha256"
-    } else if args.work.is_some() {
-        "declared_work_count"
-    } else {
-        "unverified"
-    };
+    let any_verification_failed = overall_verdict == Verdict::Invalid
+        || candidates.iter().any(|c| c.pairs.iter().any(|p| !p.usable));
+    let workload_equivalence =
+        if (args.validator.is_some() || args.check_output) && any_verification_failed {
+            "verification_failed"
+        } else if args.validator.is_some() && args.check_output {
+            "verified_by_stdout_sha256_and_validator"
+        } else if args.validator.is_some() {
+            "verified_by_validator"
+        } else if args.check_output {
+            "verified_by_stdout_sha256"
+        } else if args.work.is_some() {
+            "declared_work_count"
+        } else {
+            "unverified"
+        };
 
     Ok(BenchReport {
         schema_version: BENCH_SCHEMA_VERSION,
@@ -923,7 +831,13 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     })
 }
 
-fn summarize_overall(
+/// Summarizes overall verdict and optional clear winner across all candidates.
+///
+/// A candidate is only declared the clear winner if it is `Faster`, no
+/// candidate is `Invalid`, and its 95% confidence interval upper bound lies
+/// strictly below the 95% confidence interval lower bound of EVERY other
+/// contender (regardless of candidate ordering or median rank).
+pub(crate) fn summarize_overall(
     candidates: &[CandidateBenchReport],
 ) -> (Verdict, Option<String>, Option<String>) {
     if candidates.len() == 1
@@ -967,510 +881,70 @@ fn summarize_overall(
             ),
         );
     }
-    if faster.len() == 1
-        && let Some(win) = faster.first()
-    {
-        return (
-            Verdict::Faster,
-            Some(win.candidate.command.clone()),
-            Some(format!(
-                "{} is the only candidate proven faster than baseline.",
-                win.candidate.command
-            )),
-        );
+
+    // Check whether any `Faster` candidate has a 95% CI strictly below EVERY
+    // other contender's 95% CI (order-invariant: if such a candidate exists it
+    // is mathematically unique).
+    for cand in &faster {
+        let Some(best_ci) = cand.stats.paired_wall_pct_ci.as_ref() else {
+            continue;
+        };
+        let beats_all = candidates
+            .iter()
+            .filter(|other| other.candidate_index != cand.candidate_index)
+            .all(|other| {
+                other
+                    .stats
+                    .paired_wall_pct_ci
+                    .as_ref()
+                    .is_some_and(|other_ci| best_ci.high_pct < other_ci.low_pct)
+            });
+        if beats_all {
+            return (
+                Verdict::Faster,
+                Some(cand.candidate.command.clone()),
+                Some(format!(
+                    "{} has a non-overlapping 95% interval [{:+.2}%, {:+.2}%] strictly below every other contender.",
+                    cand.candidate.command, best_ci.low_pct, best_ci.high_pct
+                )),
+            );
+        }
     }
-    // Multiple faster candidates: only name a winner if the best CI is strictly
-    // below every other candidate's CI lower bound.
+
+    // Decline to name a winner and explain which contenders overlap the proposed leader.
     let mut ranked = faster;
     ranked.sort_by(|a, b| {
         let ma = a.stats.paired_wall_pct_median.unwrap_or(f64::INFINITY);
         let mb = b.stats.paired_wall_pct_median.unwrap_or(f64::INFINITY);
         ma.total_cmp(&mb)
+            .then_with(|| a.candidate_index.cmp(&b.candidate_index))
     });
-    if let (Some(best), Some(second)) = (ranked.first(), ranked.get(1))
-        && let (Some(best_ci), Some(sec_ci)) = (
-            best.stats.paired_wall_pct_ci.as_ref(),
-            second.stats.paired_wall_pct_ci.as_ref(),
-        )
-        && best_ci.high_pct < sec_ci.low_pct
+    let overlap_note = if let Some(leader) = ranked.first()
+        && let Some(leader_ci) = leader.stats.paired_wall_pct_ci.as_ref()
     {
-        return (
-            Verdict::Faster,
-            Some(best.candidate.command.clone()),
-            Some(format!(
-                "{} has a non-overlapping 95% interval below all other candidates.",
-                best.candidate.command
-            )),
-        );
-    }
-    (
-        Verdict::Faster,
-        None,
-        Some(
-            "Multiple candidates beat baseline with overlapping uncertainty intervals; declining to name a single winner."
-                .to_owned(),
-        ),
-    )
-}
-
-fn fmt_ns(ns: f64) -> String {
-    if ns >= 1_000_000_000.0 {
-        format!("{:.3} s", ns / 1e9)
-    } else if ns >= 1_000_000.0 {
-        format!("{:.2} ms", ns / 1e6)
-    } else if ns >= 1_000.0 {
-        format!("{:.1} us", ns / 1e3)
-    } else {
-        format!("{ns:.0} ns")
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "formats summary header, per-candidate tables, verdicts, and optional profile diff"
-)]
-pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
-    writeln!(
-        out,
-        "Microscope bench  {} ({})",
-        report.reader_version, report.reader_build_id
-    )?;
-    writeln!(
-        out,
-        "Primary metric    wall time per completed process (process startup included)"
-    )?;
-    writeln!(out, "Baseline          {}", report.baseline.command)?;
-    if let Some(cpu) = &report.environment.effective_cpu {
-        writeln!(
-            out,
-            "CPU affinity      {} (requested: {})",
-            cpu,
-            report
-                .environment
-                .requested_cpu
-                .as_deref()
-                .unwrap_or("inherited")
-        )?;
-    }
-    writeln!(
-        out,
-        "Workload check    {}",
-        report.environment.workload_equivalence
-    )?;
-    if report.environment.work_count_per_pair_side > 1 {
-        writeln!(
-            out,
-            "Calibrated batch  {} sequential invocations per pair side ({})",
-            report.environment.work_count_per_pair_side, report.environment.startup_note
-        )?;
-    }
-    writeln!(out)?;
-
-    for cand in &report.candidates {
-        let s = &cand.stats;
-        if report.candidates.len() > 1 {
-            writeln!(
-                out,
-                "=== Candidate {}: {} ===",
-                cand.candidate_index, cand.candidate.command
-            )?;
-        } else {
-            writeln!(out, "Candidate         {}", cand.candidate.command)?;
-        }
-        writeln!(
-            out,
-            "Measured pairs    {} of {} usable       Warmups excluded    {} per build",
-            s.usable_pairs, s.total_pairs, report.environment.warmup_per_build
-        )?;
-        writeln!(
-            out,
-            "Order             {} AB, {} BA          Outlier removal     {}",
-            s.ab_pairs, s.ba_pairs, s.outlier_removal
-        )?;
-        writeln!(out)?;
-
-        let mut table = crate::present::table::Table::new(vec![
-            crate::present::table::Column::left("Metric"),
-            crate::present::table::Column::right("Baseline median (IQR)"),
-            crate::present::table::Column::right("Candidate median (IQR)"),
-        ]);
-        if let (Some(bw), Some(cw)) = (&s.baseline_wall, &s.candidate_wall) {
-            table.row(vec![
-                "Wall time".to_owned(),
-                format!("{} ({})", fmt_ns(bw.median), fmt_ns(bw.iqr)),
-                format!("{} ({})", fmt_ns(cw.median), fmt_ns(cw.iqr)),
-            ]);
-        }
-        if let (Some(bc), Some(cc)) = (&s.baseline_cpu, &s.candidate_cpu) {
-            table.row(vec![
-                "CPU time".to_owned(),
-                format!("{} ({})", fmt_ns(bc.median), fmt_ns(bc.iqr)),
-                format!("{} ({})", fmt_ns(cc.median), fmt_ns(cc.iqr)),
-            ]);
-        }
-        if let (Some(bc), Some(cc)) = (&s.baseline_cycles, &s.candidate_cycles) {
-            table.row(vec![
-                "Cycles".to_owned(),
-                format!("{:.0} ({:.0})", bc.median, bc.iqr),
-                format!("{:.0} ({:.0})", cc.median, cc.iqr),
-            ]);
-        }
-        if let (Some(bi), Some(ci)) = (&s.baseline_instructions, &s.candidate_instructions) {
-            table.row(vec![
-                "Instructions".to_owned(),
-                format!("{:.0} ({:.0})", bi.median, bi.iqr),
-                format!("{:.0} ({:.0})", ci.median, ci.iqr),
-            ]);
-        }
-        if let (Some(bi), Some(ci)) = (s.baseline_ipc_median, s.candidate_ipc_median) {
-            table.row(vec![
-                "IPC".to_owned(),
-                format!("{bi:.2}"),
-                format!("{ci:.2}"),
-            ]);
-        }
-        writeln!(out, "{}", table.render())?;
-        if let Some(reason) = &s.pmu_unavailable_reason {
-            writeln!(out, "PMU counters      unavailable ({reason})")?;
-        }
-        writeln!(out)?;
-
-        if let Some(pct) = s.paired_wall_pct_median {
-            let ci_text = s.paired_wall_pct_ci.as_ref().map_or_else(
-                || "95% interval unavailable (< 6 usable pairs)".to_owned(),
-                |ci| {
-                    format!(
-                        "95% interval [{:+.2}%, {:+.2}%] ({}; achieved {:.1}%)",
-                        ci.low_pct,
-                        ci.high_pct,
-                        ci.method,
-                        ci.achieved_coverage * 100.0
-                    )
-                },
-            );
-            writeln!(out, "Paired wall-time change  {pct:+.2}%    {ci_text}")?;
-        }
-        writeln!(
-            out,
-            "Decision                 {}    Practical threshold ±{:.1}%",
-            s.verdict.label(),
-            s.threshold_pct
-        )?;
-        writeln!(out, "Basis                    {}", s.verdict_reason)?;
-        if s.invalid_pairs > 0 {
-            for pair in cand.pairs.iter().filter(|p| !p.usable).take(5) {
-                if let Some(reason) = &pair.exclusion_reason {
-                    writeln!(out, "  Invalid pair {}: {reason}", pair.pair_index)?;
-                }
-            }
-        }
-        if let Some(exp) = &cand.profile_explanation {
-            writeln!(out)?;
-            writeln!(
-                out,
-                "Follow-up profile diff (saved: {} vs {}):",
-                exp.baseline_profile, exp.candidate_profile
-            )?;
-            writeln!(out, "  {}", exp.note)?;
-            let mut ptable = crate::present::table::Table::new(vec![
-                crate::present::table::Column::right("before"),
-                crate::present::table::Column::right("after"),
-                crate::present::table::Column::right("delta"),
-                crate::present::table::Column::right("share"),
-                crate::present::table::Column::left("function (sampled estimate)"),
-            ]);
-            for row in &exp.top_changes {
-                let sign = if row.delta_own_ns < 0 { "-" } else { "+" };
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-                let delta_abs = fmt_ns(row.delta_own_ns.unsigned_abs() as f64);
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-                ptable.row(vec![
-                    fmt_ns(row.before_own_ns as f64),
-                    fmt_ns(row.after_own_ns as f64),
-                    format!("{sign}{delta_abs}"),
-                    format!(
-                        "{:.1}% -> {:.1}%",
-                        row.share_before_pct, row.share_after_pct
-                    ),
-                    if row.status == "changed" {
-                        row.function.clone()
-                    } else {
-                        format!("{} [{}]", row.function, row.status)
-                    },
-                ]);
-            }
-            writeln!(out, "{}", ptable.render())?;
-        }
-        writeln!(out)?;
-    }
-
-    if let Some(note) = &report.winner_note {
-        writeln!(out, "Multi-candidate summary: {note}")?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::Parser as _;
-
-    #[derive(clap::Parser)]
-    struct BenchWrap {
-        #[command(flatten)]
-        args: BenchArgs,
-    }
-
-    fn parse_bench(argv: &[&str]) -> BenchArgs {
-        BenchWrap::try_parse_from(argv).expect("parse bench").args
-    }
-
-    #[test]
-    #[expect(clippy::too_many_lines, reason = "end-to-end trust test matrix")]
-    fn end_to_end_bench_self_slowdown_broken_candidate_and_replay_order() {
-        let dir = std::env::temp_dir().join(format!("microscope-bench-e2e-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let make_script = |name: &str, body: &str| -> PathBuf {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mut perms = std::fs::metadata(&path).unwrap().permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&path, perms).unwrap();
-            }
-            path
-        };
-
-        let fast = make_script("fast.sh", "printf 'checksum-ok\\n'");
-        // sleep-ok: workload (controlled 50ms slowdown for paired bench verdict test)
-        let slow = make_script("slow.sh", "sleep 0.05; printf 'checksum-ok\\n'");
-        let wrong_out = make_script("wrong.sh", "printf 'checksum-BAD\\n'");
-        let crashing = make_script("crash.sh", "echo boom >&2; exit 7");
-
-        // 1. Controlled slowdown (fast vs slow -> Slower; slow vs fast -> Faster).
-        let slower_report = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            fast.to_str().unwrap(),
-            "--candidate",
-            slow.to_str().unwrap(),
-            "--warmup",
-            "1",
-            "--repeat",
-            "6",
-            "--check-output",
-            "--json",
-        ]))
-        .unwrap();
-        assert_eq!(slower_report.overall_verdict, Verdict::Slower);
-        assert_eq!(
-            slower_report.environment.workload_equivalence,
-            "verified_by_stdout_sha256"
-        );
-        assert_eq!(slower_report.reader_version, microscope_engine::VERSION);
-        assert_eq!(slower_report.reader_build_id, microscope_engine::BUILD_ID);
-
-        let faster_report = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            slow.to_str().unwrap(),
-            "--candidate",
-            fast.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "6",
-            "--check-output",
-        ]))
-        .unwrap();
-        assert_eq!(faster_report.overall_verdict, Verdict::Faster);
-
-        // Save JSON and replay its exact recorded pair order.
-        let saved_json = dir.join("prior.json");
-        std::fs::write(
-            &saved_json,
-            serde_json::to_string_pretty(&slower_report).unwrap(),
+        let overlaps: Vec<String> = candidates
+            .iter()
+            .filter(|other| other.candidate_index != leader.candidate_index)
+            .filter_map(|other| match other.stats.paired_wall_pct_ci.as_ref() {
+                Some(other_ci) if leader_ci.high_pct >= other_ci.low_pct => Some(format!(
+                    "{} [{:+.2}%, {:+.2}%]",
+                    other.candidate.command, other_ci.low_pct, other_ci.high_pct
+                )),
+                None => Some(format!("{} (no 95% interval)", other.candidate.command)),
+                Some(_) => None,
+            })
+            .collect();
+        format!(
+            "Declining to name a single winner: leading candidate {} [{:+.2}%, {:+.2}%] overlaps with {}.",
+            leader.candidate.command,
+            leader_ci.low_pct,
+            leader_ci.high_pct,
+            overlaps.join(", ")
         )
-        .unwrap();
-        let replayed = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            fast.to_str().unwrap(),
-            "--candidate",
-            fast.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--replay-order",
-            saved_json.to_str().unwrap(),
-        ]))
-        .unwrap();
-        let orig_order: Vec<PairOrder> = slower_report.candidates[0]
-            .pairs
-            .iter()
-            .map(|p| p.order)
-            .collect();
-        let rep_order: Vec<PairOrder> = replayed.candidates[0]
-            .pairs
-            .iter()
-            .map(|p| p.order)
-            .collect();
-        assert_eq!(orig_order, rep_order);
-        assert_eq!(replayed.environment.workload_equivalence, "unverified");
+    } else {
+        "Multiple candidates beat baseline with overlapping uncertainty intervals; declining to name a single winner."
+            .to_owned()
+    };
 
-        // 2. Trust test 3: candidate returning wrong output is caught by --check-output.
-        let bad_out = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            slow.to_str().unwrap(),
-            "--candidate",
-            wrong_out.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "6",
-            "--check-output",
-        ]))
-        .unwrap();
-        assert_eq!(bad_out.overall_verdict, Verdict::Invalid);
-        assert_eq!(bad_out.overall_verdict.exit_code(), 4);
-
-        // 3. Crashing candidate preserves diagnostics and prevents speedup verdict.
-        let crashed = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            slow.to_str().unwrap(),
-            "--candidate",
-            crashing.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "2",
-        ]))
-        .unwrap();
-        assert_eq!(crashed.overall_verdict, Verdict::Invalid);
-        assert!(
-            crashed.candidates[0].pairs[0]
-                .exclusion_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("boom") && r.contains("Some(7)")),
-            "{:?}",
-            crashed.candidates[0].pairs[0].exclusion_reason
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn bench_profile_explanation_ranks_absolute_own_cost_even_when_share_rises() {
-        use microscope_data::capture::fixture::CaptureFixture;
-
-        // Baseline: hot_fn = 20ms (20% of 100ms), other_fn = 80ms (80%).
-        let mut base_cap = CaptureFixture::new();
-        base_cap.setting("weight", "nanoseconds");
-        base_cap.sample_stack(&["hot_fn"], 20_000_000);
-        base_cap.sample_stack(&["other_fn"], 80_000_000);
-        let mut base_bytes = Vec::new();
-        microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
-        let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
-
-        // Candidate: hot_fn = 15ms (30% of 50ms — share rose, but absolute cost dropped 5ms!),
-        // other_fn = 35ms (70%).
-        let mut cand_cap = CaptureFixture::new();
-        cand_cap.setting("weight", "nanoseconds");
-        cand_cap.sample_stack(&["hot_fn"], 15_000_000);
-        cand_cap.sample_stack(&["other_fn"], 35_000_000);
-        let mut cand_bytes = Vec::new();
-        microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
-        let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
-
-        let exp = explain_profile_diff(
-            &base_prof,
-            &cand_prof,
-            Path::new("base.usprof"),
-            Path::new("cand.usprof"),
-            1,
-        );
-        // other_fn saved 45ms (#1 by abs delta), hot_fn saved 5ms (#2) while share rose 20% -> 30%.
-        let hot = exp
-            .top_changes
-            .iter()
-            .find(|r| r.function == "hot_fn")
-            .expect("hot_fn row");
-        assert_eq!(hot.before_own_ns, 20_000_000);
-        assert_eq!(hot.after_own_ns, 15_000_000);
-        assert_eq!(hot.delta_own_ns, -5_000_000);
-        assert!((hot.share_before_pct - 20.0).abs() < 0.1);
-        assert!((hot.share_after_pct - 30.0).abs() < 0.1);
-        assert!(hot.sampled_estimate);
-    }
-
-    #[test]
-    fn bench_multi_candidate_declines_winner_on_overlapping_intervals_and_validator_works() {
-        let dir =
-            std::env::temp_dir().join(format!("microscope-bench-multi-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let make_script = |name: &str, body: &str| -> PathBuf {
-            let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let mut perms = std::fs::metadata(&path).unwrap().permissions();
-                perms.set_mode(0o755);
-                std::fs::set_permissions(&path, perms).unwrap();
-            }
-            path
-        };
-
-        let ok = make_script("ok.sh", "printf '42\\n'");
-        let bad = make_script("bad.sh", "printf '99\\n'");
-
-        // Multi-candidate self-comparison declines to name a winner.
-        let multi = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            ok.to_str().unwrap(),
-            "--candidate",
-            ok.to_str().unwrap(),
-            "--candidate",
-            ok.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "6",
-        ]))
-        .unwrap();
-        assert_eq!(multi.candidates.len(), 2);
-        assert!(multi.winner.is_none());
-        assert!(multi.winner_note.is_some());
-
-        // Custom --validator catches incorrect output even when exit code is 0.
-        let validated = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            ok.to_str().unwrap(),
-            "--candidate",
-            bad.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "2",
-            "--validator",
-            "grep -qx 42 \"$MICROSCOPE_BENCH_OUTPUT_FILE\"",
-        ]))
-        .unwrap();
-        assert_eq!(validated.overall_verdict, Verdict::Invalid);
-        assert_eq!(
-            validated.environment.workload_equivalence,
-            "verified_by_validator"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    (Verdict::Faster, None, Some(overlap_note))
 }

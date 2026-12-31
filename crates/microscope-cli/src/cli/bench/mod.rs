@@ -1,8 +1,11 @@
 //! Paired benchmark workflow (`microscope bench`).
 
 mod args;
+pub mod report;
 mod runner;
 pub mod stats;
+#[cfg(test)]
+mod tests;
 
 use std::process::ExitCode;
 
@@ -18,7 +21,7 @@ pub fn run_bench(args: &BenchArgs) -> ExitCode {
                     .and_then(|json| super::print(&json).map_err(anyhow::Error::from))
             } else {
                 let mut out = std::io::stdout().lock();
-                runner::write_text(&report, &mut out)
+                report::write_text(&report, &mut out)
             };
             if let Err(error) = write_res {
                 return super::failed(&error);

@@ -84,6 +84,10 @@ pub struct SideMeasurement {
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invocation_output_sha256: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_invocation: Option<u64>,
     pub check_ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_detail: Option<String>,
@@ -214,8 +218,9 @@ pub struct PairedComparisonStats {
     pub outlier_removal: &'static str,
 }
 
-/// Paired percentage change for elapsed time: `100 * (after / before - 1)`.
-/// Returns `None` when `before == 0` (invalid denominator).
+/// Paired percentage change for elapsed time: `100 * (after - before) / before`.
+/// Computes the integer difference before dividing to avoid floating-point
+/// cancellation near exact threshold boundaries. Returns `None` when `before == 0`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "percentage ratio needs f64 precision"
@@ -225,7 +230,8 @@ pub fn paired_pct_change(before: u64, after: u64) -> Option<f64> {
     if before == 0 {
         return None;
     }
-    Some(100.0 * (after as f64 / before as f64 - 1.0))
+    let delta_pct_num = (i128::from(after) - i128::from(before)).saturating_mul(100);
+    Some(delta_pct_num as f64 / before as f64)
 }
 
 #[must_use]
@@ -288,9 +294,12 @@ pub fn summarize_metric(values: &[f64], unit: &str) -> Option<MetricSummary> {
 }
 
 /// Exact distribution-free 95% confidence interval for the population median
-/// using the binomial sign test on order statistics `[x_(k), x_(n-1-k)]`.
+/// using the binomial sign test on sorted zero-based order statistics
+/// `[x_(k), x_(n-1-k)]`.
 ///
-/// Requires `n >= 6` (for `n <= 5`, even `[min, max]` has coverage `1 - 2*(0.5)^n < 0.95`).
+/// Coverage is `1 - 2 * sum_{i=0..=k} C(n, i) / 2^n`; picks the largest `k`
+/// whose coverage is at least 0.95. Requires `n >= 6` (for `n <= 5`, even
+/// `[min, max]` has coverage `1 - 2 / 2^n < 0.95`).
 #[must_use]
 pub fn median_confidence_interval_95(values: &[f64]) -> Option<ConfidenceInterval> {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
@@ -300,44 +309,72 @@ pub fn median_confidence_interval_95(values: &[f64]) -> Option<ConfidenceInterva
     }
     sorted.sort_by(f64::total_cmp);
 
-    // Compute exact binomial lower tail P(Bin(n, 0.5) <= k) using log-space
-    // recurrence so it stays exact for arbitrarily large n.
-    let mut ln_total_fact = 0.0_f64;
-    for i in 2..=n {
-        #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
-        {
-            ln_total_fact += (i as f64).ln();
-        }
-    }
-    #[expect(clippy::cast_precision_loss, reason = "sample count fits in f64")]
-    let log_half_n = -(n as f64) * std::f64::consts::LN_2;
-
-    let mut cumulative = 0.0_f64;
-    let mut chosen_k = 0usize;
-    let mut achieved_tail = 0.0_f64;
-    let mut ln_chosen_fact = 0.0_f64;
-    let mut ln_rem_fact = ln_total_fact;
-
-    for k in 0..=n / 2 {
-        if k > 0 {
-            #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
-            {
-                ln_chosen_fact += (k as f64).ln();
-                ln_rem_fact -= ((n - k + 1) as f64).ln();
+    let (chosen_k, achieved_coverage) = if n <= 120 {
+        // Exact integer arithmetic avoids floating-point boundary drift:
+        // 1 - 2 * sum / 2^n >= 0.95  <=>  40 * sum <= 2^n.
+        let denom: u128 = 1_u128 << n;
+        let mut binom: u128 = 1;
+        let mut sum: u128 = 0;
+        let mut chosen: Option<(usize, u128)> = None;
+        for k in 0..=n / 2 {
+            if k > 0 {
+                binom = binom * (n - k + 1) as u128 / k as u128;
+            }
+            let next_sum = sum + binom;
+            if next_sum.saturating_mul(40) <= denom && 2 * k < n {
+                chosen = Some((k, next_sum));
+                sum = next_sum;
+            } else {
+                break;
             }
         }
-        let pmf = (ln_total_fact - ln_chosen_fact - ln_rem_fact + log_half_n).exp();
-        let next = cumulative + pmf;
-        if next <= 0.025 {
-            chosen_k = k + 1;
-            achieved_tail = next;
-            cumulative = next;
-        } else {
-            break;
+        let (k, tail_sum) = chosen?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "converting exact integer binomial ratio to f64 for display"
+        )]
+        let coverage = (1.0 - (2.0 * tail_sum as f64) / (denom as f64)).clamp(0.0, 1.0);
+        (k, coverage)
+    } else {
+        // Log-space recurrence for large n (> 120).
+        let mut ln_total_fact = 0.0_f64;
+        for i in 2..=n {
+            #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
+            {
+                ln_total_fact += (i as f64).ln();
+            }
         }
-    }
-    let lower_idx = chosen_k.min(n - 1);
-    let upper_idx = (n - 1).saturating_sub(chosen_k);
+        #[expect(clippy::cast_precision_loss, reason = "sample count fits in f64")]
+        let log_half_n = -(n as f64) * std::f64::consts::LN_2;
+
+        let mut cumulative = 0.0_f64;
+        let mut chosen: Option<(usize, f64)> = None;
+        let mut ln_chosen_fact = 0.0_f64;
+        let mut ln_rem_fact = ln_total_fact;
+
+        for k in 0..=n / 2 {
+            if k > 0 {
+                #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
+                {
+                    ln_chosen_fact += (k as f64).ln();
+                    ln_rem_fact -= ((n - k + 1) as f64).ln();
+                }
+            }
+            let pmf = (ln_total_fact - ln_chosen_fact - ln_rem_fact + log_half_n).exp();
+            let next = cumulative + pmf;
+            if next <= 0.025 && 2 * k < n {
+                chosen = Some((k, next));
+                cumulative = next;
+            } else {
+                break;
+            }
+        }
+        let (k, achieved_tail) = chosen?;
+        (k, 2.0_f64.mul_add(-achieved_tail, 1.0).clamp(0.0, 1.0))
+    };
+
+    let lower_idx = chosen_k;
+    let upper_idx = n - 1 - chosen_k;
     if lower_idx > upper_idx {
         return None;
     }
@@ -347,7 +384,7 @@ pub fn median_confidence_interval_95(values: &[f64]) -> Option<ConfidenceInterva
         low_pct,
         high_pct,
         nominal_level: 0.95,
-        achieved_coverage: 2.0_f64.mul_add(-achieved_tail, 1.0).clamp(0.0, 1.0),
+        achieved_coverage,
         method: "exact_binomial_sign_test_95".to_owned(),
     })
 }
@@ -547,6 +584,8 @@ mod tests {
             signal: None,
             timed_out: false,
             output_sha256: None,
+            invocation_output_sha256: Vec::new(),
+            failed_invocation: None,
             check_ok: true,
             failure_detail: None,
         }
@@ -647,6 +686,187 @@ mod tests {
         let few_stats = evaluate_pairs(&too_few, 2.0);
         assert_eq!(few_stats.verdict, Verdict::Inconclusive);
         assert!(few_stats.verdict_reason.contains("at least 6"));
+    }
+
+    #[test]
+    fn round2_a_exact_binomial_ci_ranks_and_coverage_for_n_5_through_100() {
+        // n <= 5 cannot achieve 95% coverage.
+        for n in 0..=5usize {
+            let vals: Vec<f64> = (1..=n).map(|i| i as f64).collect();
+            assert!(
+                median_confidence_interval_95(&vals).is_none(),
+                "n={n} must not return a 95% interval"
+            );
+        }
+
+        // Independent Pascal-triangle exact integer binomial reference for n = 6..=100.
+        let mut pascal: Vec<u128> = vec![1];
+        for n in 1..=100usize {
+            let mut next_row = vec![1_u128; n + 1];
+            for j in 1..n {
+                next_row[j] = pascal[j - 1] + pascal[j];
+            }
+            pascal = next_row;
+            if n < 6 {
+                continue;
+            }
+            let two_pow_n: u128 = 1_u128 << n;
+            let mut prefix: u128 = 0;
+            let mut ref_k: usize = 0;
+            let mut ref_sum: u128 = 0;
+            for (i, &c) in pascal.iter().enumerate().take(n / 2 + 1) {
+                prefix += c;
+                if prefix * 40 <= two_pow_n {
+                    ref_k = i;
+                    ref_sum = prefix;
+                } else {
+                    break;
+                }
+            }
+            let expected_low_1based = (ref_k + 1) as f64;
+            let expected_high_1based = (n - ref_k) as f64;
+            #[expect(clippy::cast_precision_loss, reason = "reference coverage f64")]
+            let expected_coverage = 1.0 - (2.0 * ref_sum as f64) / (two_pow_n as f64);
+
+            // Pass unsorted values (1..=n reversed) to also verify sorting.
+            let vals: Vec<f64> = (1..=n).rev().map(|i| i as f64).collect();
+            let ci = median_confidence_interval_95(&vals)
+                .unwrap_or_else(|| panic!("expected CI for n={n}"));
+            assert!(
+                (ci.low_pct - expected_low_1based).abs() < 1e-12,
+                "n={n}: low got {}, expected {}",
+                ci.low_pct,
+                expected_low_1based
+            );
+            assert!(
+                (ci.high_pct - expected_high_1based).abs() < 1e-12,
+                "n={n}: high got {}, expected {}",
+                ci.high_pct,
+                expected_high_1based
+            );
+            assert!(
+                (ci.achieved_coverage - expected_coverage).abs() < 1e-12,
+                "n={n}: coverage got {}, expected {}",
+                ci.achieved_coverage,
+                expected_coverage
+            );
+            assert!(
+                ci.achieved_coverage >= 0.95,
+                "n={n}: coverage {} < 0.95",
+                ci.achieved_coverage
+            );
+            if n == 6 {
+                assert!((ci.low_pct - 1.0).abs() < 1e-12);
+                assert!((ci.high_pct - 6.0).abs() < 1e-12);
+                assert!((ci.achieved_coverage - 62.0 / 64.0).abs() < 1e-12);
+            }
+            if n == 30 {
+                assert!((ci.low_pct - 10.0).abs() < 1e-12);
+                assert!((ci.high_pct - 21.0).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn round2_a_six_pair_outlier_is_inconclusive_and_boundary_cases_are_exact() {
+        // Exact regression from Round 2 A: [-57, -56, -55, -54, -53, +144] at 2% threshold.
+        let pcts = [-57_i64, -56, -55, -54, -53, 144];
+        let pairs: Vec<PairObservation> = pcts
+            .iter()
+            .enumerate()
+            .map(|(i, &pct)| {
+                let before = 100_000_000_u64;
+                let after = u64::try_from(1_000_000 * (100 + pct)).unwrap();
+                let order = if i % 2 == 0 {
+                    PairOrder::AB
+                } else {
+                    PairOrder::BA
+                };
+                make_pair(u32::try_from(i).unwrap() + 1, order, before, after)
+            })
+            .collect();
+        let stats = evaluate_pairs(&pairs, 2.0);
+        let ci = stats.paired_wall_pct_ci.as_ref().expect("6-pair CI");
+        assert!((ci.low_pct - (-57.0)).abs() < 1e-9);
+        assert!((ci.high_pct - 144.0).abs() < 1e-9);
+        assert!((ci.achieved_coverage - 0.96875).abs() < 1e-12);
+        assert_eq!(stats.verdict, Verdict::Inconclusive);
+        assert_eq!(stats.verdict.exit_code(), 5);
+        assert_eq!(stats.total_pairs, 6);
+        assert_eq!(stats.usable_pairs, 6);
+
+        // Five pairs: no 95% CI, Inconclusive exit 5.
+        let five_stats = evaluate_pairs(&pairs[..5], 2.0);
+        assert!(five_stats.paired_wall_pct_ci.is_none());
+        assert_eq!(five_stats.verdict, Verdict::Inconclusive);
+        assert_eq!(five_stats.verdict.exit_code(), 5);
+
+        // Reversing labels on the 6-pair outlier still stays Inconclusive.
+        let reversed: Vec<PairObservation> = pairs
+            .iter()
+            .map(|p| {
+                make_pair(
+                    p.pair_index,
+                    p.order,
+                    p.candidate.wall_ns,
+                    p.baseline.wall_ns,
+                )
+            })
+            .collect();
+        let rev_stats = evaluate_pairs(&reversed, 2.0);
+        assert_eq!(rev_stats.verdict, Verdict::Inconclusive);
+        assert_eq!(rev_stats.verdict.exit_code(), 5);
+
+        // Ties at exact threshold boundary:
+        // [-2.0%, -2.0%] touches -threshold -> PracticallyEquivalent (not Faster, since high == -threshold).
+        let at_neg_boundary: Vec<PairObservation> = (1..=6)
+            .map(|i| make_pair(i, PairOrder::AB, 100_000_000, 98_000_000))
+            .collect();
+        let neg_b_stats = evaluate_pairs(&at_neg_boundary, 2.0);
+        assert_eq!(neg_b_stats.verdict, Verdict::PracticallyEquivalent);
+        assert_eq!(neg_b_stats.verdict.exit_code(), 0);
+
+        // [-3.0%, -2.0%] touches -threshold from below -> Inconclusive (not Faster, not Equivalent).
+        let touching_below: Vec<PairObservation> = [97_u64, 97, 97, 97, 97, 98]
+            .iter()
+            .enumerate()
+            .map(|(i, &after)| {
+                make_pair(
+                    u32::try_from(i).unwrap() + 1,
+                    PairOrder::AB,
+                    100_000_000,
+                    after * 1_000_000,
+                )
+            })
+            .collect();
+        let touch_below_stats = evaluate_pairs(&touching_below, 2.0);
+        assert_eq!(touch_below_stats.verdict, Verdict::Inconclusive);
+        assert_eq!(touch_below_stats.verdict.exit_code(), 5);
+
+        // Unrounded boundary check: -2.001% is strictly below -2.0% -> Faster even though it formats near -2.00%.
+        let barely_faster: Vec<PairObservation> = (1..=6)
+            .map(|i| make_pair(i, PairOrder::AB, 100_000_000, 97_999_000))
+            .collect();
+        let barely_stats = evaluate_pairs(&barely_faster, 2.0);
+        assert_eq!(barely_stats.verdict, Verdict::Faster);
+        assert_eq!(barely_stats.verdict.exit_code(), 0);
+
+        // [+2.0%, +3.0%] touches +threshold from above -> Inconclusive (not Slower).
+        let touching_above: Vec<PairObservation> = [102_u64, 103, 103, 103, 103, 103]
+            .iter()
+            .enumerate()
+            .map(|(i, &after)| {
+                make_pair(
+                    u32::try_from(i).unwrap() + 1,
+                    PairOrder::AB,
+                    100_000_000,
+                    after * 1_000_000,
+                )
+            })
+            .collect();
+        let touch_above_stats = evaluate_pairs(&touching_above, 2.0);
+        assert_eq!(touch_above_stats.verdict, Verdict::Inconclusive);
+        assert_eq!(touch_above_stats.verdict.exit_code(), 5);
     }
 
     proptest! {
