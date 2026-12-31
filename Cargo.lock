@@ -2293,6 +2293,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "duckdb",
+ "flate2",
  "getrandom 0.3.4",
  "http-body",
  "microscope-cloud-wire",

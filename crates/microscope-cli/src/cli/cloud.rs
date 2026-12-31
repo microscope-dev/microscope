@@ -391,6 +391,7 @@ pub fn post_json_authed(
         .post(server.url(path))
         .header("authorization", &format!("Bearer {token}"))
         .header("content-type", "application/json")
+        .header("accept-encoding", "gzip")
         .send(&payload)
         .with_context(|| format!("request to {path} failed"))?;
     let status = resp.status().as_u16();
@@ -401,12 +402,36 @@ pub fn post_json_authed(
     serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
 }
 
+fn is_gzip_encoded(resp: &ureq::http::Response<ureq::Body>) -> bool {
+    resp.headers()
+        .get_all("content-encoding")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("gzip"))
+}
+
+fn decode_body_bytes(raw: &[u8], gzip: bool, limit: u64) -> String {
+    use std::io::Read as _;
+
+    if !gzip {
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+        return String::from_utf8_lossy(&raw[..raw.len().min(cap)]).into_owned();
+    }
+    let mut decoder = flate2::read::GzDecoder::new(raw).take(limit);
+    let mut out = Vec::new();
+    if decoder.read_to_end(&mut out).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn read_body(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> String {
-    resp.body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_string()
-        .unwrap_or_default()
+    let gzip = is_gzip_encoded(resp);
+    let Ok(raw) = resp.body_mut().with_config().limit(limit).read_to_vec() else {
+        return String::new();
+    };
+    decode_body_bytes(&raw, gzip, limit)
 }
 
 pub fn format_missing_project_error(
@@ -594,5 +619,21 @@ mod tests {
             fallback.contains("microscope profile dimensions"),
             "{fallback}"
         );
+    }
+
+    #[test]
+    fn decode_body_bytes_handles_plain_gzip_and_size_limit() {
+        use std::io::Write as _;
+
+        let payload = r#"{"ok":true,"data":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        assert_eq!(decode_body_bytes(payload.as_bytes(), false, 1024), payload);
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(payload.as_bytes()).expect("gzip write");
+        let gz = enc.finish().expect("gzip finish");
+
+        assert_eq!(decode_body_bytes(&gz, true, 1024), payload);
+        assert_eq!(decode_body_bytes(&gz, true, 10), &payload[..10]);
+        assert_eq!(decode_body_bytes(b"not-valid-gzip", true, 1024), "");
     }
 }
