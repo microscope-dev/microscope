@@ -215,7 +215,7 @@ pub struct PairedComparisonStats {
     pub paired_wall_pct_ci: Option<ConfidenceInterval>,
     pub verdict: Verdict,
     pub verdict_reason: String,
-    pub outlier_removal: &'static str,
+    pub outlier_removal: String,
 }
 
 /// Paired percentage change for elapsed time: `100 * (after - before) / before`.
@@ -564,7 +564,7 @@ pub fn evaluate_pairs(pairs: &[PairObservation], threshold_pct: f64) -> PairedCo
         paired_wall_pct_ci,
         verdict,
         verdict_reason,
-        outlier_removal: "none (all raw pairs retained)",
+        outlier_removal: "none (all raw pairs retained)".to_owned(),
     }
 }
 

@@ -3,9 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(test)]
-use anyhow::bail;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 
 use crate::cli::config::state_directory;
 
@@ -63,7 +61,8 @@ pub fn write_run_json<T: serde::Serialize>(run_dir: &Path, report: &T) -> Result
     Ok(path)
 }
 
-#[cfg(test)]
+/// Finds the newest local benchmark run directory containing `bench.json` inside `root`.
+#[must_use]
 pub fn find_latest_bench_json_in(root: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(root).ok()?;
     let mut best: Option<(std::time::SystemTime, String, PathBuf)> = None;
@@ -94,7 +93,6 @@ pub fn find_latest_bench_json_in(root: &Path) -> Option<PathBuf> {
 
 /// Resolves a benchmark report reference using an explicit runs root (for testing
 /// or default `$XDG_STATE_HOME/microscope/bench`).
-#[cfg(test)]
 pub fn resolve_bench_report_in(spec: &str, root: Option<&Path>) -> Result<PathBuf> {
     if spec == "latest" {
         return root.and_then(find_latest_bench_json_in).ok_or_else(|| {

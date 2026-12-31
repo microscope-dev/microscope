@@ -324,3 +324,143 @@ fn lifecycle_hooks_and_stdin_input_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bench_show_rerenders_and_reevaluates_threshold_offline() {
+    let dir = temp_dir("show");
+    let state_root = dir.join("state-bench");
+
+    // Slowdown ~40ms vs ~1ms -> huge positive percentage; test synthetic saved JSON
+    // with exact 10% slowdown pairs to verify deterministic threshold crossings.
+    let base = make_script(&dir, "base.sh", "printf 'ok\\n'");
+    let cand = make_script(&dir, "cand.sh", "printf 'ok\\n'");
+    let args = parse_bench(&[
+        "microscope",
+        base.to_str().unwrap(),
+        cand.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "8",
+    ]);
+    let mut report = execute_bench_in_store(&args, Some(&state_root)).unwrap();
+    // Overwrite pairs with deterministic -10.0% speedup so 95% CI is exactly [-10%, -10%].
+    for pair in &mut report.candidates[0].pairs {
+        pair.usable = true;
+        pair.exclusion_reason = None;
+        pair.baseline.wall_ns = 10_000_000;
+        pair.candidate.wall_ns = 9_000_000;
+        pair.paired_wall_pct_change = Some(-10.0);
+    }
+    super::show::reevaluate_report(&mut report, 2.0);
+    assert_eq!(report.overall_verdict, Verdict::Faster);
+
+    let saved_path = PathBuf::from(report.environment.report_path.as_deref().unwrap());
+    std::fs::write(&saved_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+
+    // Re-evaluate via `bench show latest --threshold 15.0` -> PracticallyEquivalent (CI [-10%,-10%] within [-15%,+15%]).
+    let show_args = parse_bench(&["microscope", "show", "latest", "--threshold", "15.0"]);
+    let Some(super::BenchCommand::Show(s)) = show_args.subcommand else {
+        panic!("expected Show subcommand");
+    };
+    let loaded = super::show::load_and_prepare(&s, Some(&state_root)).unwrap();
+    assert_eq!(loaded.overall_verdict(), Verdict::PracticallyEquivalent);
+
+    // Re-evaluate at threshold 10.0% -> boundary crosses (CI [-10%,-10%] is NOT strictly < -10%),
+    // and at 5.0% -> Faster.
+    let show_fast = parse_bench(&[
+        "microscope",
+        "show",
+        saved_path.to_str().unwrap(),
+        "--threshold",
+        "5.0",
+        "--markdown",
+    ]);
+    let Some(super::BenchCommand::Show(sf)) = show_fast.subcommand else {
+        panic!("expected Show subcommand");
+    };
+    let loaded_fast = super::show::load_and_prepare(&sf, None).unwrap();
+    assert_eq!(loaded_fast.overall_verdict(), Verdict::Faster);
+
+    let mut md = Vec::new();
+    super::show::write_artifact_markdown(&loaded_fast, &mut md).unwrap();
+    let md_text = String::from_utf8(md).unwrap();
+    assert!(md_text.contains("Faster"), "{md_text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parameter_sweep_runs_cartesian_product_and_renders_matrix() {
+    let dir = temp_dir("sweep");
+    let state_root = dir.join("state-sweep");
+
+    // Baseline sleeps 0.04s when mode=heavy, 0s when mode=light; candidate is always fast.
+    let base = make_script(
+        &dir,
+        "base.sh",
+        // sleep-ok: workload (controlled 40ms slowdown for heavy sweep case)
+        "if [ \"$1\" = \"heavy\" ]; then sleep 0.04; fi; printf '%s:%s\\n' \"$1\" \"$2\"",
+    );
+    let cand = make_script(&dir, "cand.sh", "printf '%s:%s\\n' \"$1\" \"$2\"");
+
+    let args = parse_bench(&[
+        "microscope",
+        base.to_str().unwrap(),
+        cand.to_str().unwrap(),
+        "--no-config",
+        "-n",
+        "before",
+        "-n",
+        "after",
+        "-L",
+        "mode=light,heavy",
+        "-L",
+        "n=1,2",
+        "-w",
+        "0",
+        "-r",
+        "6",
+        "--check-output",
+        "--",
+        "{mode}",
+        "{n}",
+    ]);
+    let sweep = super::sweep::execute_sweep_in_store(&args, Some(&state_root)).unwrap();
+    assert_eq!(sweep.kind, "bench_sweep");
+    assert_eq!(sweep.parameters.len(), 2);
+    assert_eq!(sweep.cases.len(), 4);
+    assert_eq!(sweep.cases[0].label, "mode=light, n=1");
+    assert_eq!(sweep.cases[3].label, "mode=heavy, n=2");
+    // Both heavy cases must be clearly Faster.
+    assert_eq!(sweep.cases[2].report.overall_verdict, Verdict::Faster);
+    assert_eq!(sweep.cases[3].report.overall_verdict, Verdict::Faster);
+
+    // Saved sweep JSON round-trips through `bench show` as BenchArtifact::Sweep.
+    let report_path = PathBuf::from(sweep.report_path.as_deref().expect("sweep report_path"));
+    assert!(report_path.is_file());
+    let loaded = super::show::load_artifact(&report_path).unwrap();
+    assert!(matches!(loaded, super::report::BenchArtifact::Sweep(_)));
+
+    let mut text_buf = Vec::new();
+    super::show::write_artifact_text(
+        &loaded,
+        &crate::present::terminal::Renderer::new(false),
+        &mut text_buf,
+    )
+    .unwrap();
+    let text = String::from_utf8(text_buf).unwrap();
+    assert!(text.contains("parameter sweep: 4 cases"), "{text}");
+    assert!(text.contains("heavy"), "{text}");
+    assert!(text.contains("light"), "{text}");
+    assert!(text.contains("Next steps:"), "{text}");
+
+    let mut md_buf = Vec::new();
+    super::show::write_artifact_markdown(&loaded, &mut md_buf).unwrap();
+    let md = String::from_utf8(md_buf).unwrap();
+    assert!(md.contains("| mode | n | Candidate |"), "{md}");
+    assert!(md.contains("| `heavy` | `2` | `after` |"), "{md}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

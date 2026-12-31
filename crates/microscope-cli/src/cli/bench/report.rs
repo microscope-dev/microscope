@@ -1,5 +1,6 @@
 //! Report types, follow-up profile diff formatting, and text rendering for `microscope bench`.
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::io::Write;
 use std::path::Path;
@@ -9,13 +10,13 @@ use anyhow::Result;
 use microscope_engine::profiler::{
     Granularity, Look, Profile, Query, Side, Source, diff_costs, symbol_norm,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::stats::{PairObservation, PairedComparisonStats, Verdict};
 
 pub const BENCH_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutableIdentity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -33,9 +34,9 @@ impl ExecutableIdentity {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhaseFailure {
-    pub phase: &'static str,
+    pub phase: String,
     pub build: String,
     pub command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,7 +51,7 @@ pub struct PhaseFailure {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildCalibration {
     pub build: String,
     pub command: String,
@@ -59,7 +60,7 @@ pub struct BuildCalibration {
     pub shortfall_ns: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationSummary {
     pub target_ns: u64,
     pub chosen_work_count: u64,
@@ -71,7 +72,7 @@ pub struct CalibrationSummary {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchEnvironmentMeta {
     pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -91,8 +92,8 @@ pub struct BenchEnvironmentMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_release: Option<String>,
     pub process_startup_included: bool,
-    pub startup_note: &'static str,
-    pub workload_equivalence: &'static str,
+    pub startup_note: String,
+    pub workload_equivalence: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workload_label: Option<String>,
     pub shared_args: Vec<String>,
@@ -105,12 +106,12 @@ pub struct BenchEnvironmentMeta {
     pub calibration: Option<CalibrationSummary>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileDeltaRow {
     pub function: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_name: Option<String>,
-    pub status: &'static str,
+    pub status: String,
     pub before_own_ns: f64,
     pub after_own_ns: f64,
     pub delta_own_ns: f64,
@@ -122,11 +123,11 @@ pub struct ProfileDeltaRow {
     pub sampled_estimate: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileExplanation {
     pub available: bool,
-    pub status: &'static str,
-    pub phase: &'static str,
+    pub status: String,
+    pub phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<PhaseFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -155,8 +156,8 @@ impl ProfileExplanation {
         );
         Self {
             available: false,
-            status: "unavailable",
-            phase: "profile",
+            status: "unavailable".to_owned(),
+            phase: "profile".to_owned(),
             failure: Some(failure),
             baseline_profile: None,
             candidate_profile: None,
@@ -179,26 +180,26 @@ impl ProfileExplanation {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateBenchReport {
     pub candidate_index: usize,
     pub candidate: ExecutableIdentity,
     pub stats: PairedComparisonStats,
     pub pairs: Vec<PairObservation>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phase_failures: Vec<PhaseFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_explanation: Option<ProfileExplanation>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchReport {
     pub schema_version: u32,
     pub reader_version: String,
     pub reader_build_id: String,
     pub baseline: ExecutableIdentity,
     pub environment: BenchEnvironmentMeta,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phase_failures: Vec<PhaseFailure>,
     pub candidates: Vec<CandidateBenchReport>,
     pub overall_verdict: Verdict,
@@ -206,6 +207,53 @@ pub struct BenchReport {
     pub winner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winner_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SweepParameter {
+    pub name: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchSweepCase {
+    pub case_index: usize,
+    pub parameters: BTreeMap<String, String>,
+    pub label: String,
+    pub report: BenchReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchSweepReport {
+    pub schema_version: u32,
+    pub kind: String,
+    pub reader_version: String,
+    pub reader_build_id: String,
+    pub parameters: Vec<SweepParameter>,
+    pub cases: Vec<BenchSweepCase>,
+    pub overall_verdict: Verdict,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_path: Option<String>,
+}
+
+/// Persisted benchmark artifact: either a `-L` parameter sweep or a single paired comparison.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BenchArtifact {
+    Sweep(BenchSweepReport),
+    Single(Box<BenchReport>),
+}
+
+impl BenchArtifact {
+    #[must_use]
+    pub const fn overall_verdict(&self) -> Verdict {
+        match self {
+            Self::Sweep(s) => s.overall_verdict,
+            Self::Single(r) => r.overall_verdict,
+        }
+    }
 }
 
 #[expect(
@@ -288,7 +336,7 @@ pub fn explain_profile_diff(
             top_changes.push(ProfileDeltaRow {
                 function,
                 base_name,
-                status,
+                status: status.to_owned(),
                 before_own_ns: before_norm,
                 after_own_ns: after_norm,
                 delta_own_ns: after_norm - before_norm,
@@ -308,8 +356,8 @@ pub fn explain_profile_diff(
     let total_after_ns = raw_total_after as f64 / denom_f;
     ProfileExplanation {
         available: true,
-        status: "available",
-        phase: "profile",
+        status: "available".to_owned(),
+        phase: "profile".to_owned(),
         failure: None,
         baseline_profile: Some(base_path.to_string_lossy().into_owned()),
         candidate_profile: Some(cand_path.to_string_lossy().into_owned()),

@@ -170,7 +170,7 @@ pub fn record_followup_profile(
         Ok(rec) => rec,
         Err(err) => {
             return Ok(FollowupOutcome::Failed(PhaseFailure {
-                phase: "profile",
+                phase: "profile".to_owned(),
                 build: role.to_owned(),
                 command: command_label.to_owned(),
                 round: None,
@@ -195,7 +195,7 @@ pub fn record_followup_profile(
 
     if was_timed_out {
         return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
+            phase: "profile".to_owned(),
             build: role.to_owned(),
             command: command_label.to_owned(),
             round: None,
@@ -213,7 +213,7 @@ pub fn record_followup_profile(
             .take(MAX_DIAGNOSTIC_STDERR_BYTES)
             .collect();
         return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
+            phase: "profile".to_owned(),
             build: role.to_owned(),
             command: command_label.to_owned(),
             round: None,
@@ -236,7 +236,7 @@ pub fn record_followup_profile(
         && let Err(reason) = run_validator(val_cmd, role, 1, exit_code, &stdout_bytes)
     {
         return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
+            phase: "profile".to_owned(),
             build: role.to_owned(),
             command: command_label.to_owned(),
             round: None,

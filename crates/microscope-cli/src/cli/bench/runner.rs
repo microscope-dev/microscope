@@ -582,7 +582,7 @@ fn phase_failure_from_side(
     side: &SideMeasurement,
 ) -> PhaseFailure {
     PhaseFailure {
-        phase,
+        phase: phase.to_owned(),
         build: build.to_owned(),
         command: command.to_owned(),
         round,
@@ -636,7 +636,7 @@ where
                     compare_batch_outputs("calibration", work, base_m, cand_m)
                 {
                     failures.push(PhaseFailure {
-                        phase: "calibration",
+                        phase: "calibration".to_owned(),
                         build: role.clone(),
                         command: command.clone(),
                         round: Some(round_num),
@@ -745,6 +745,7 @@ fn finalize_report(
     baseline_id: ExecutableIdentity,
     effective_cpu: Option<String>,
     run_dir: Option<&Path>,
+    write_json: bool,
     work_count: u64,
     calibration: Option<CalibrationSummary>,
     mut top_phase_failures: Vec<PhaseFailure>,
@@ -805,7 +806,11 @@ fn finalize_report(
             "unverified"
         };
 
-    let report_path = run_dir.map(|d| d.join("bench.json").to_string_lossy().into_owned());
+    let report_path = if write_json {
+        run_dir.map(|d| d.join("bench.json").to_string_lossy().into_owned())
+    } else {
+        None
+    };
     let report = BenchReport {
         schema_version: BENCH_SCHEMA_VERSION,
         reader_version: microscope_engine::VERSION.to_owned(),
@@ -826,8 +831,8 @@ fn finalize_report(
             os: std::env::consts::OS.to_owned(),
             kernel_release: Some(host_kernel_release()),
             process_startup_included: true,
-            startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.",
-            workload_equivalence,
+            startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.".to_owned(),
+            workload_equivalence: workload_equivalence.to_owned(),
             workload_label: args.workload_label.clone(),
             shared_args: args.args.clone(),
             shared_args_sha256: sha256_hex(shared_args_joined.as_bytes()),
@@ -842,7 +847,7 @@ fn finalize_report(
         winner,
         winner_note,
     };
-    if let Some(dir) = run_dir {
+    if write_json && let Some(dir) = run_dir {
         let _ = store::write_run_json(dir, &report)?;
     }
     Ok(report)
@@ -897,11 +902,21 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
 
 /// Executes the full paired benchmark workflow, optionally persisting `bench.json`
 /// and follow-up `.usprof` files into a new run directory under `state_root`.
+pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Result<BenchReport> {
+    let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
+    execute_bench_in_dir(args, run_dir.as_deref(), true)
+}
+
+/// Executes the full paired benchmark workflow inside an explicit optional `run_dir`.
 #[expect(
     clippy::too_many_lines,
     reason = "coordinates config, hooks, affinity, calibration, warmups, balanced pairs, and follow-up profiling"
 )]
-pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Result<BenchReport> {
+pub(super) fn execute_bench_in_dir(
+    args: &BenchArgs,
+    run_dir: Option<&Path>,
+    write_json: bool,
+) -> Result<BenchReport> {
     let settings = EffectiveBenchSettings::resolve(args)?;
     let (baseline_arg, candidate_args) = args.resolve_targets().map_err(anyhow::Error::msg)?;
     let (baseline_exec, baseline_id) = resolve_target(&baseline_arg, &settings.shell)?;
@@ -925,7 +940,6 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
         (None, None) => balanced_pair_order(settings.repeat, args.seed),
     };
 
-    let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
     let mut progress = Progress::detect(args.json);
 
     // Optional one-shot --setup hook before calibration and warmups.
@@ -954,7 +968,8 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
             &settings,
             baseline_id,
             effective_cpu,
-            run_dir.as_deref(),
+            run_dir,
+            write_json,
             1,
             None,
             failures,
@@ -1028,7 +1043,8 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
                     &settings,
                     baseline_id,
                     effective_cpu,
-                    run_dir.as_deref(),
+                    run_dir,
+                    write_json,
                     1,
                     None,
                     failures,
@@ -1103,7 +1119,7 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
                 )
             {
                 warmup_failures.push(PhaseFailure {
-                    phase: "warmup",
+                    phase: "warmup".to_owned(),
                     build: role,
                     command: cand_id.command.clone(),
                     round: Some(round),
@@ -1131,7 +1147,8 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
             &settings,
             baseline_id,
             effective_cpu,
-            run_dir.as_deref(),
+            run_dir,
+            write_json,
             work_count,
             calibration,
             warmup_failures,
@@ -1269,7 +1286,7 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
     if args.profile_enabled() {
         let dir = args
             .explicit_profile_dir()
-            .or_else(|| run_dir.clone())
+            .or_else(|| run_dir.map(Path::to_path_buf))
             .unwrap_or_else(|| {
                 std::env::temp_dir()
                     .join(format!("microscope-bench-profiles-{}", std::process::id()))
@@ -1346,7 +1363,7 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
                         } => {
                             if settings.check_output && base_sha != cand_sha {
                                 let failure = PhaseFailure {
-                                    phase: "profile",
+                                    phase: "profile".to_owned(),
                                     build: role,
                                     command: cand_id.command.clone(),
                                     round: None,
@@ -1423,7 +1440,8 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
         &settings,
         baseline_id,
         effective_cpu,
-        run_dir.as_deref(),
+        run_dir,
+        write_json,
         work_count,
         calibration,
         top_phase_failures,

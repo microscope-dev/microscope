@@ -104,7 +104,7 @@ fn synthetic_candidate(
             }),
             verdict,
             verdict_reason: "synthetic".to_owned(),
-            outlier_removal: "none (all raw pairs retained)",
+            outlier_removal: "none (all raw pairs retained)".to_owned(),
         },
         pairs: Vec::new(),
         phase_failures: Vec::new(),

@@ -16,6 +16,8 @@ Examples:
   microscope bench ./before ./after -w 3 -r 30 --cpu 2 -n scalar -n avx2 -- --input fixture.bin
   microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
   microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
+  microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
+  microscope bench show bench.json --threshold 5.0
   microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 
 Exit codes:
@@ -136,7 +138,7 @@ fn positive_duration(text: &str) -> Result<Duration, String> {
     Ok(parsed)
 }
 
-fn non_negative_threshold(text: &str) -> Result<f64, String> {
+pub(super) fn non_negative_threshold(text: &str) -> Result<f64, String> {
     let value: f64 = text
         .parse()
         .map_err(|_| format!("invalid threshold {text:?}: expected a percentage number"))?;
@@ -146,9 +148,19 @@ fn non_negative_threshold(text: &str) -> Result<f64, String> {
     Ok(value)
 }
 
-#[derive(Debug, clap::Args)]
-#[command(after_help = BENCH_EXAMPLES)]
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum BenchCommand {
+    /// Re-render a saved benchmark report or re-evaluate its verdict with a
+    /// different practical threshold without re-running benchmarks.
+    Show(super::show::ShowArgs),
+}
+
+#[derive(Debug, Clone, clap::Args)]
+#[command(after_help = BENCH_EXAMPLES, args_conflicts_with_subcommands = true)]
 pub struct BenchArgs {
+    #[command(subcommand)]
+    pub subcommand: Option<BenchCommand>,
+
     /// Executables (or shell snippets when `--shell` is set) to compare: the
     /// first is the baseline, followed by one or more candidates. Executed
     /// directly without shell evaluation unless `--shell` is set; pass shared
@@ -201,6 +213,17 @@ pub struct BenchArgs {
         help_heading = "Targets"
     )]
     pub shell: Option<ShellSpec>,
+
+    /// Parameter sweep `NAME=V1,V2,...` substituted for `{NAME}` across targets,
+    /// shared arguments, hooks, env values, and `--input` (repeatable for
+    /// Cartesian product sweeps producing a paired speedup matrix).
+    #[arg(
+        short = 'L',
+        long = "param",
+        value_name = "NAME=V1,V2,...",
+        help_heading = "Sweep"
+    )]
+    pub params: Vec<super::sweep::SweepParam>,
 
     /// Warmup executions per build before measured pairs begin (default: 3;
     /// configurable via `[bench].warmup`).

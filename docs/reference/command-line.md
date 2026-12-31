@@ -222,7 +222,10 @@ Compare two or more builds with paired unprofiled timings and optional profile d
 
 ```text
 microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
+       microscope bench <COMMAND>
 ```
+
+- [`show`](#microscope-bench-show): Re-render a saved benchmark report or re-evaluate its verdict with a different practical threshold without re-running benchmarks.
 
 **Arguments**
 
@@ -234,6 +237,10 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 - `--base <PROGRAM>`: Explicit baseline executable (optional; defaults to the first positional TARGET). Executed directly without shell evaluation unless `--shell` is set.
 - `-n`, `--name <NAME>`: Friendly display name for each target in order (repeatable, e.g. `-n scalar -n avx2`).
 - `-S`, `--shell <SHELL>`: Run each target through a shell (`sh -c` when passed without a value, `--shell=none` to disable, or `--shell=bash` / `--shell='bash --norc'`). Disabled by default so executable paths run directly without shell evaluation.
+
+**Sweep**
+
+- `-L`, `--param <NAME=V1,V2,...>`: Parameter sweep `NAME=V1,V2,...` substituted for `{NAME}` across targets, shared arguments, hooks, env values, and `--input` (repeatable for Cartesian product sweeps producing a paired speedup matrix).
 
 **Measurement**
 
@@ -300,6 +307,8 @@ microscope bench './my dir/before' './my dir/after' -- --input 'my fixture.bin'
 microscope bench ./before ./after -w 3 -r 30 --cpu 2 -n scalar -n avx2 -- --input fixture.bin
 microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
 microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
+microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
+microscope bench show bench.json --threshold 5.0
 microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 ```
 
@@ -313,6 +322,26 @@ Exit codes:
 5  inconclusive evidence (interval crosses threshold or too few usable pairs)
 6  measured regression (Slower verdict)
 ```
+
+### microscope bench show
+
+Re-render a saved benchmark report or re-evaluate its verdict with a different practical threshold without re-running benchmarks.
+
+```text
+microscope bench show [OPTIONS] [FILE|RUN]
+```
+
+**Arguments**
+
+- `FILE|RUN`: Benchmark JSON file, local bench run directory, run ID, or `latest` (default: `latest`). Default: `latest`.
+
+**Options**
+
+- `--threshold <PERCENT>`: Re-evaluate every candidate's verdict against a new practical equivalence threshold percentage without re-running benchmarks.
+- `--json`: Print the (possibly re-evaluated) report as JSON to stdout.
+- `--markdown`: Print a GitHub-flavored Markdown summary table to stdout.
+- `-o`, `--output <FILE>`: Write the (possibly re-evaluated) JSON report to FILE.
+- `--export-markdown <FILE>`: Write a Markdown summary table to FILE.
 
 ## microscope debug
 

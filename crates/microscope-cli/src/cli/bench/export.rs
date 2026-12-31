@@ -11,7 +11,7 @@ use super::stats::{ConfidenceInterval, Verdict};
 
 const FAST_INVOCATION_WARNING_NS: f64 = 5_000_000.0;
 
-const fn verdict_role(verdict: Verdict) -> Role {
+pub(super) const fn verdict_role(verdict: Verdict) -> Role {
     match verdict {
         Verdict::Faster => Role::Success,
         Verdict::Slower | Verdict::Invalid => Role::Error,
@@ -423,7 +423,7 @@ fn write_next_steps(
     Ok(())
 }
 
-fn shell_quote(raw: &str) -> String {
+pub(super) fn shell_quote(raw: &str) -> String {
     if raw
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'+'))

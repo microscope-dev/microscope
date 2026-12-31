@@ -180,7 +180,7 @@ pub fn run_hook(
     };
 
     Ok(Some(PhaseFailure {
-        phase,
+        phase: phase.to_owned(),
         build: build.to_owned(),
         command: command.to_owned(),
         round,
