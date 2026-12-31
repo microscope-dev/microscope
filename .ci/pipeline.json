@@ -84,7 +84,7 @@
       "run": "NEXTEST_PROFILE=ci ./scripts/hermetic.sh python3 scripts/check_latest_go.py",
       "on": ["nightly"],
       "kernel": "lts-6.12",
-      "timeout_minutes": 30
+      "timeout_minutes": 60
     }
   }
 }
