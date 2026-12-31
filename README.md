@@ -41,7 +41,7 @@ Development uses a pinned Nix shell (`./scripts/dev.sh`) and [`just`](https://gi
 
 ```sh
 ./scripts/dev.sh
-cargo build --release --bin microscope
+just build-release
 ```
 
 This builds `./target/release/microscope`. On macOS, sign a plain `cargo build` binary with `./scripts/sign.sh --debugger ./target/release/microscope` for PID attach and Mach debugging, or build a standalone signed release binary (static DuckDB, embedded web UI, Apple system dylibs only):
