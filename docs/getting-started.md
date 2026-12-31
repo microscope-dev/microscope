@@ -78,4 +78,4 @@ microscope config init
 microscope config show
 ```
 
-See [Configuration](/reference/configuration), [Command line](/reference/command-line), and [macOS](/macos).
+See [Configuration](/reference/configuration), [Command line](/reference/command-line), [Offline Linux](/offline-linux), and [macOS](/macos).

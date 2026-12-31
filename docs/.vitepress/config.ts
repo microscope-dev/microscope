@@ -24,6 +24,7 @@ export default defineConfig({
         text: "Start",
         items: [
           { text: "Getting started", link: "/getting-started" },
+          { text: "Offline Linux", link: "/offline-linux" },
           { text: "macOS", link: "/macos" },
           { text: "Debugging", link: "/debugging" },
           { text: "Editors", link: "/editors" },
