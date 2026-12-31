@@ -191,9 +191,10 @@ pub struct BenchReport {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "normalized per-unit costs and share percentages require f64 precision"
+    clippy::too_many_lines,
+    reason = "normalized per-unit costs, symbol pairing, and share percentages are built together"
 )]
-pub(crate) fn explain_profile_diff(
+pub fn explain_profile_diff(
     base: &Profile,
     cand: &Profile,
     base_path: &Path,
@@ -311,7 +312,7 @@ pub(crate) fn explain_profile_diff(
     }
 }
 
-pub(crate) fn fmt_ns(ns: f64) -> String {
+pub fn fmt_ns(ns: f64) -> String {
     let abs = ns.abs();
     if abs == 0.0 {
         return "0 ns".to_owned();
@@ -535,9 +536,7 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
         }
         if let Some(exp) = &cand.profile_explanation {
             writeln!(out)?;
-            if !exp.available {
-                writeln!(out, "Follow-up profile diff   unavailable ({})", exp.note)?;
-            } else {
+            if exp.available {
                 writeln!(
                     out,
                     "Follow-up profile diff (saved: {} vs {}, unit: {}):",
@@ -572,6 +571,8 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
                     ]);
                 }
                 writeln!(out, "{}", ptable.render())?;
+            } else {
+                writeln!(out, "Follow-up profile diff   unavailable ({})", exp.note)?;
             }
         }
         writeln!(out)?;

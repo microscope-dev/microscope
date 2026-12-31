@@ -1,6 +1,7 @@
 //! Paired benchmark workflow (`microscope bench`).
 
 mod args;
+mod followup;
 pub mod report;
 mod runner;
 pub mod stats;

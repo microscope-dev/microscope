@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -12,11 +11,10 @@ use microscope_engine::backend::{
     apply_bench_cpu_affinity, children_cpu_time_ns, host_cpu_model, host_kernel_release,
     open_bench_pmu, sha256_file_hex, sha256_hex,
 };
-use microscope_engine::profiler::{
-    HwCounters, KernelStacks, Preset, Profile, RecordOptions, Watch, record_watched,
-};
 
 use super::args::{BenchArgs, BenchEnvVar};
+pub use super::followup::summarize_overall;
+use super::followup::{FollowupOutcome, record_followup_profile};
 use super::report::{
     BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, BuildCalibration, CalibrationSummary,
     CandidateBenchReport, ExecutableIdentity, PhaseFailure, ProfileExplanation,
@@ -27,10 +25,14 @@ use super::stats::{
     paired_pct_change,
 };
 
-pub(crate) const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
-const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
+pub const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
+pub const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn next_temp_seq() -> u64 {
+    TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
     let direct = Path::new(program);
@@ -187,7 +189,7 @@ fn run_single_invocation(
 /// `(stdout_len, stdout_sha256)` records so `["ab", "c"]` and `["a", "bc"]`
 /// always produce distinct batch digests. For a single invocation, returns its
 /// plain SHA-256 hex digest directly.
-pub(crate) fn framed_batch_sha256(invocations: &[(usize, String)]) -> Option<String> {
+pub fn framed_batch_sha256(invocations: &[(usize, String)]) -> Option<String> {
     if invocations.is_empty() {
         return None;
     }
@@ -205,7 +207,7 @@ pub(crate) fn framed_batch_sha256(invocations: &[(usize, String)]) -> Option<Str
 
 /// Compares baseline and candidate per-invocation SHA-256 sequences in order.
 /// Returns `Some((1-indexed invocation, diagnostic message))` on the first mismatch.
-pub(crate) fn compare_batch_outputs(
+pub fn compare_batch_outputs(
     context: &str,
     work_count: u64,
     base_m: &SideMeasurement,
@@ -258,7 +260,7 @@ pub(crate) fn compare_batch_outputs(
     None
 }
 
-fn run_validator(
+pub fn run_validator(
     validator_cmd: &str,
     role: &str,
     invocation: u64,
@@ -307,7 +309,7 @@ fn run_validator(
     clippy::too_many_lines,
     reason = "explicit measurement inputs with per-invocation validation and batch hashing"
 )]
-pub(crate) fn measure_side(
+pub fn measure_side(
     program: &Path,
     role: &str,
     work_count: u64,
@@ -468,7 +470,7 @@ fn phase_failure_from_side(
 /// Calibrates a common `work_count` across ALL participating builds (baseline
 /// and every candidate) so the fastest build satisfies `target_ns` (or hits
 /// `max_work`), recording achieved durations and any cap/shortfall.
-pub(crate) fn calibrate_all_builds<F>(
+pub fn calibrate_all_builds<F>(
     target_ns: u64,
     max_work: u64,
     builds: &[(String, String)],
@@ -603,226 +605,6 @@ fn load_replay_order(path: &Path) -> Result<Vec<PairOrder>> {
     Ok(order)
 }
 
-enum FollowupOutcome {
-    Ok {
-        profile: Profile,
-        stdout_sha256: Option<String>,
-    },
-    Failed(PhaseFailure),
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "runs bounded follow-up profiling with optional timeout, exit-status checks, and output validation"
-)]
-fn record_followup_profile(
-    program: &Path,
-    role: &str,
-    command_label: &str,
-    shared_args: &[String],
-    cwd: Option<&Path>,
-    shared_env: &[BenchEnvVar],
-    role_env: &[BenchEnvVar],
-    cpus: Option<&microscope_engine::profiler::CpuList>,
-    timeout: Option<Duration>,
-    check_output: bool,
-    validator: Option<&str>,
-    out_path: &Path,
-) -> Result<FollowupOutcome> {
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let capture_stdout = check_output || validator.is_some();
-    let stdout_path = capture_stdout.then(|| {
-        std::env::temp_dir().join(format!(
-            "microscope-bench-prof-out-{}-{role}-{seq}.tmp",
-            std::process::id()
-        ))
-    });
-    let stderr_path = std::env::temp_dir().join(format!(
-        "microscope-bench-prof-err-{}-{role}-{seq}.tmp",
-        std::process::id()
-    ));
-
-    let mut cmd = Command::new(program);
-    cmd.args(shared_args);
-    if let Some(dir) = cwd {
-        cmd.current_dir(dir);
-    }
-    for var in shared_env.iter().chain(role_env) {
-        cmd.env(&var.key, &var.value);
-    }
-    cmd.stdin(Stdio::null());
-    if let Some(path) = &stdout_path {
-        let file = std::fs::File::create(path)
-            .with_context(|| format!("creating temp stdout file {}", path.display()))?;
-        cmd.stdout(Stdio::from(file));
-    } else {
-        cmd.stdout(Stdio::null());
-    }
-    let err_file = std::fs::File::create(&stderr_path)
-        .with_context(|| format!("creating temp stderr file {}", stderr_path.display()))?;
-    cmd.stderr(Stdio::from(err_file));
-
-    let mut opts = RecordOptions::preset(Preset::Development);
-    opts.kernel_stacks = KernelStacks::IfAble;
-    opts.hw_counters = HwCounters::Basic;
-    opts.cpus = cpus.cloned();
-    opts.off_cpu = false;
-
-    let stop = Arc::new(AtomicBool::new(false));
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let done_pair = Arc::new((Mutex::new(false), Condvar::new()));
-
-    let watchdog = timeout.map(|limit| {
-        let stop_ref = Arc::clone(&stop);
-        let timed_out_ref = Arc::clone(&timed_out);
-        let done_ref = Arc::clone(&done_pair);
-        std::thread::spawn(move || {
-            let (lock, cvar) = &*done_ref;
-            let guard = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (done, _) = cvar
-                .wait_timeout_while(guard, limit, |finished| !*finished)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !*done {
-                timed_out_ref.store(true, Ordering::SeqCst);
-                stop_ref.store(true, Ordering::SeqCst);
-            }
-        })
-    });
-
-    let mut watch = Watch {
-        every: Duration::MAX,
-        publish: &mut |_| {},
-        stop: &stop,
-        save: None,
-    };
-    let record_res = record_watched(cmd, &opts, &mut watch);
-
-    {
-        let (lock, cvar) = &*done_pair;
-        let mut done = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *done = true;
-        cvar.notify_one();
-    }
-    if let Some(handle) = watchdog {
-        let _ = handle.join();
-    }
-
-    let stderr_bytes = std::fs::read(&stderr_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&stderr_path);
-    let stdout_bytes = stdout_path
-        .as_ref()
-        .map(|p| {
-            let b = std::fs::read(p).unwrap_or_default();
-            let _ = std::fs::remove_file(p);
-            b
-        })
-        .unwrap_or_default();
-
-    let was_timed_out = timed_out.load(Ordering::SeqCst);
-    let recording = match record_res {
-        Ok(rec) => rec,
-        Err(err) => {
-            return Ok(FollowupOutcome::Failed(PhaseFailure {
-                phase: "profile",
-                build: role.to_owned(),
-                command: command_label.to_owned(),
-                round: None,
-                invocation: Some(1),
-                exit_code: None,
-                signal: None,
-                timed_out: was_timed_out,
-                detail: if was_timed_out {
-                    format!("{role} ({command_label}) timed out during follow-up profiling")
-                } else {
-                    format!("profiling {role} ({command_label}) failed: {err}")
-                },
-            }));
-        }
-    };
-
-    let exit_code = recording.status.code();
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&recording.status);
-    #[cfg(not(unix))]
-    let signal = None;
-
-    if was_timed_out {
-        return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
-            build: role.to_owned(),
-            command: command_label.to_owned(),
-            round: None,
-            invocation: Some(1),
-            exit_code,
-            signal,
-            timed_out: true,
-            detail: format!("{role} ({command_label}) timed out during follow-up profiling"),
-        }));
-    }
-
-    if signal.is_some() || exit_code != Some(0) {
-        let stderr_snippet: String = String::from_utf8_lossy(&stderr_bytes)
-            .chars()
-            .take(MAX_DIAGNOSTIC_STDERR_BYTES)
-            .collect();
-        return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
-            build: role.to_owned(),
-            command: command_label.to_owned(),
-            round: None,
-            invocation: Some(1),
-            exit_code,
-            signal,
-            timed_out: false,
-            detail: format!(
-                "{role} ({command_label}) failed during follow-up profiling (exit {exit_code:?}, signal {signal:?}){}",
-                if stderr_snippet.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", stderr_snippet.trim())
-                }
-            ),
-        }));
-    }
-
-    if let Some(val_cmd) = validator
-        && let Err(reason) = run_validator(val_cmd, role, 1, exit_code, &stdout_bytes)
-    {
-        return Ok(FollowupOutcome::Failed(PhaseFailure {
-            phase: "profile",
-            build: role.to_owned(),
-            command: command_label.to_owned(),
-            round: None,
-            invocation: Some(1),
-            exit_code,
-            signal,
-            timed_out: false,
-            detail: format!(
-                "{role} ({command_label}) failed validation during follow-up profiling: {reason}"
-            ),
-        }));
-    }
-
-    recording
-        .profile
-        .write(out_path)
-        .with_context(|| format!("writing follow-up profile {}", out_path.display()))?;
-    let stdout_sha256 = check_output.then(|| sha256_hex(&stdout_bytes));
-    Ok(FollowupOutcome::Ok {
-        profile: recording.profile,
-        stdout_sha256,
-    })
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "assembles final report metadata with consistent workload equivalence rules"
-)]
 fn finalize_report(
     args: &BenchArgs,
     baseline_id: ExecutableIdentity,
@@ -926,7 +708,7 @@ fn invalidated_candidates_for_early_failure(
             let role = format!("candidate-{}", idx + 1);
             let mut stats = evaluate_pairs(&[], threshold);
             stats.verdict = Verdict::Invalid;
-            stats.verdict_reason = summary_reason.clone();
+            stats.verdict_reason.clone_from(&summary_reason);
             let cand_failures: Vec<PhaseFailure> = failures
                 .iter()
                 .filter(|f| f.build == role || f.build == "baseline")
@@ -1383,118 +1165,4 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         top_phase_failures,
         candidates,
     ))
-}
-
-/// Summarizes overall verdict and optional clear winner across all candidates.
-///
-/// A candidate is only declared the clear winner if it is `Faster`, no
-/// candidate is `Invalid`, and its 95% confidence interval upper bound lies
-/// strictly below the 95% confidence interval lower bound of EVERY other
-/// contender (regardless of candidate ordering or median rank).
-pub(crate) fn summarize_overall(
-    candidates: &[CandidateBenchReport],
-) -> (Verdict, Option<String>, Option<String>) {
-    if candidates.len() == 1
-        && let Some(only) = candidates.first()
-    {
-        return (only.stats.verdict, None, None);
-    }
-    if candidates
-        .iter()
-        .any(|c| c.stats.verdict == Verdict::Invalid)
-    {
-        return (
-            Verdict::Invalid,
-            None,
-            Some("One or more candidates had invalid measurements or failed phases; no winner named.".to_owned()),
-        );
-    }
-    let faster: Vec<&CandidateBenchReport> = candidates
-        .iter()
-        .filter(|c| c.stats.verdict == Verdict::Faster)
-        .collect();
-    if faster.is_empty() {
-        let verdict = if candidates
-            .iter()
-            .any(|c| c.stats.verdict == Verdict::Slower)
-        {
-            Verdict::Slower
-        } else if candidates
-            .iter()
-            .all(|c| c.stats.verdict == Verdict::PracticallyEquivalent)
-        {
-            Verdict::PracticallyEquivalent
-        } else {
-            Verdict::Inconclusive
-        };
-        return (
-            verdict,
-            None,
-            Some(
-                "No candidate proved faster than baseline; declining to name a winner.".to_owned(),
-            ),
-        );
-    }
-
-    for cand in &faster {
-        let Some(best_ci) = cand.stats.paired_wall_pct_ci.as_ref() else {
-            continue;
-        };
-        let beats_all = candidates
-            .iter()
-            .filter(|other| other.candidate_index != cand.candidate_index)
-            .all(|other| {
-                other
-                    .stats
-                    .paired_wall_pct_ci
-                    .as_ref()
-                    .is_some_and(|other_ci| best_ci.high_pct < other_ci.low_pct)
-            });
-        if beats_all {
-            return (
-                Verdict::Faster,
-                Some(cand.candidate.command.clone()),
-                Some(format!(
-                    "{} has a non-overlapping 95% interval [{:+.2}%, {:+.2}%] strictly below every other contender.",
-                    cand.candidate.command, best_ci.low_pct, best_ci.high_pct
-                )),
-            );
-        }
-    }
-
-    let mut ranked = faster;
-    ranked.sort_by(|a, b| {
-        let ma = a.stats.paired_wall_pct_median.unwrap_or(f64::INFINITY);
-        let mb = b.stats.paired_wall_pct_median.unwrap_or(f64::INFINITY);
-        ma.total_cmp(&mb)
-            .then_with(|| a.candidate_index.cmp(&b.candidate_index))
-    });
-    let overlap_note = if let Some(leader) = ranked.first()
-        && let Some(leader_ci) = leader.stats.paired_wall_pct_ci.as_ref()
-    {
-        let overlaps: Vec<String> = candidates
-            .iter()
-            .filter(|other| other.candidate_index != leader.candidate_index)
-            .filter_map(|other| match other.stats.paired_wall_pct_ci.as_ref() {
-                Some(other_ci) if leader_ci.high_pct >= other_ci.low_pct => Some(format!(
-                    "{} [{:+.2}%, {:+.2}%]",
-                    other.candidate.command, other_ci.low_pct, other_ci.high_pct
-                )),
-                None => Some(format!("{} (no 95% interval)", other.candidate.command)),
-                Some(_) => None,
-            })
-            .collect();
-        format!(
-            "Declining to name a single winner: leading candidate {} [{:+.2}%, {:+.2}%] overlaps with {}.",
-            leader.candidate.command,
-            leader_ci.low_pct,
-            leader_ci.high_pct,
-            overlaps.join(", ")
-        )
-    } else {
-        "Multiple candidates beat baseline with overlapping uncertainty intervals; declining to name a single winner."
-            .to_owned()
-    };
-
-    (Verdict::Faster, None, Some(overlap_note))
 }

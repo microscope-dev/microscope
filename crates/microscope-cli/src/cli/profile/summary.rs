@@ -538,6 +538,10 @@ pub(super) fn interpreted_truncation_warning(count: u64) -> Option<String> {
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "prints summary header, coverage/selected repetition info, PMU summary, and instrumentation"
+)]
 pub(super) fn summary(
     profile: &Profile,
     selected_event: Option<u32>,
@@ -725,13 +729,16 @@ pub(super) fn pmu_summary_with_run(
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let hw = HardwareCounters::from_profile_with_run(profile, selected_run);
-    let scope = if let Some(rec) = selected_run {
-        format!(" (run {})", rec.index)
-    } else if filtered {
-        " (all processes)".to_owned()
-    } else {
-        String::new()
-    };
+    let scope = selected_run.map_or_else(
+        || {
+            if filtered {
+                " (all processes)".to_owned()
+            } else {
+                String::new()
+            }
+        },
+        |rec| format!(" (run {})", rec.index),
+    );
 
     if let Some(cycles) = hw.cycles.filter(|&c| c > 0) {
         let mut parts = Vec::new();
@@ -841,6 +848,7 @@ pub(super) fn pmu_diff_summary(
 
 #[expect(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "compares PMU counters with optional selected repetition context on each side"
 )]
 pub(super) fn pmu_diff_summary_with_runs(

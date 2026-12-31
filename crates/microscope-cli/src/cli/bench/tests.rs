@@ -240,6 +240,10 @@ fn end_to_end_bench_self_slowdown_broken_candidate_and_replay_order() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "tests every batch invocation 1..4 in AB/BA order plus calibrated e2e"
+)]
 fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
     let dir = temp_dir("batch-check");
     let good = make_script(&dir, "good.sh", "printf 'ok-payload\\n'");
@@ -388,14 +392,16 @@ fn round2_b_distinguishes_boundaries_order_empty_binary_and_large_stdout() {
     let dir = temp_dir("batch-boundaries");
 
     // 1. Distinguish ["ab", "c"] vs ["a", "bc"] (exact boundary preservation).
-    let d_ab = microscope_engine::backend::sha256_hex(b"ab");
-    let d_c = microscope_engine::backend::sha256_hex(b"c");
-    let d_a = microscope_engine::backend::sha256_hex(b"a");
-    let d_bc = microscope_engine::backend::sha256_hex(b"bc");
+    let digest_left = microscope_engine::backend::sha256_hex(b"ab");
+    let digest_right = microscope_engine::backend::sha256_hex(b"c");
+    let alt_left = microscope_engine::backend::sha256_hex(b"a");
+    let alt_right = microscope_engine::backend::sha256_hex(b"bc");
 
-    let batch1 = framed_batch_sha256(&[(2, d_ab.clone()), (1, d_c.clone())]).unwrap();
-    let batch2 = framed_batch_sha256(&[(1, d_a.clone()), (2, d_bc.clone())]).unwrap();
-    let batch_rev = framed_batch_sha256(&[(1, d_c.clone()), (2, d_ab.clone())]).unwrap();
+    let batch1 =
+        framed_batch_sha256(&[(2, digest_left.clone()), (1, digest_right.clone())]).unwrap();
+    let batch2 = framed_batch_sha256(&[(1, alt_left.clone()), (2, alt_right.clone())]).unwrap();
+    let batch_rev =
+        framed_batch_sha256(&[(1, digest_right.clone()), (2, digest_left.clone())]).unwrap();
     assert_ne!(batch1, batch2, "['ab','c'] must differ from ['a','bc']");
     assert_ne!(
         batch1, batch_rev,
@@ -417,11 +423,14 @@ fn round2_b_distinguishes_boundaries_order_empty_binary_and_large_stdout() {
         check_ok: true,
         failure_detail: None,
     };
-    let s1 = side_from(Some(batch1), vec![d_ab.clone(), d_c.clone()]);
-    let s2 = side_from(Some(batch2), vec![d_a, d_bc]);
+    let s1 = side_from(
+        Some(batch1),
+        vec![digest_left.clone(), digest_right.clone()],
+    );
+    let s2 = side_from(Some(batch2), vec![alt_left, alt_right]);
     let s1_copy = side_from(
-        framed_batch_sha256(&[(2, d_ab.clone()), (1, d_c.clone())]),
-        vec![d_ab, d_c],
+        framed_batch_sha256(&[(2, digest_left.clone()), (1, digest_right.clone())]),
+        vec![digest_left, digest_right],
     );
     assert!(compare_batch_outputs("pair 1", 2, &s1, &s1_copy).is_none());
     let (bad_inv, _) = compare_batch_outputs("pair 1", 2, &s1, &s2).expect("must mismatch");
@@ -538,7 +547,7 @@ fn round2_c_multi_candidate_compares_winner_against_every_contender() {
     );
 
     // Moving third interval to [-55, -49]: cand-1 is strictly below both cand-2 and cand-3!
-    let clear = vec![
+    let clear = [
         synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
         synthetic_candidate(2, "cand-2", -67.0, Some((-69.0, -66.0)), Verdict::Faster),
         synthetic_candidate(3, "cand-3", -50.0, Some((-55.0, -49.0)), Verdict::Faster),
@@ -868,6 +877,10 @@ fn round2_e_warmup_and_calibration_failures_are_visible_and_prevent_success() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies 7th-execution profile failure preserves 6 timings plus timeout bounding"
+)]
 fn round2_e_seventh_execution_failing_in_profile_keeps_six_timings_and_marks_explanation_unavailable()
  {
     let dir = temp_dir("profile-7th-fail");
@@ -1005,7 +1018,14 @@ fn round2_e_seventh_execution_failing_in_profile_keeps_six_timings_and_marks_exp
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks paths/args with spaces, exit code 2, help text, and live JSON schema key parity"
+)]
 fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
+    use microscope_data::capture::fixture::CaptureFixture;
+    use microscope_engine::profiler::{Granularity, Query};
+
     let dir = temp_dir("spaces-and-cli");
     let spaced_dir = dir.join("dir with spaces");
     let prog = make_script(
@@ -1092,8 +1112,6 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
 
     // Single profile & diff JSON also expose reader_version/reader_build_id and
     // separate metadata.recorder_version/recorder_build_id.
-    use microscope_data::capture::fixture::CaptureFixture;
-    use microscope_engine::profiler::{Granularity, Query};
     let mut cap = CaptureFixture::new();
     cap.setting("weight", "nanoseconds");
     cap.setting("recorder version", "0.9.9-rec");
@@ -1101,8 +1119,8 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
     cap.sample_stack(&["work"], 10_000_000);
     let mut bytes = Vec::new();
     microscope_data::capture::file::write(&cap.finish(), &mut bytes).unwrap();
-    let prof = Profile::from_bytes(&bytes).unwrap().profile;
-    let keys = prof.keys(Granularity::Function);
+    let sample_profile = Profile::from_bytes(&bytes).unwrap().profile;
+    let keys = sample_profile.keys(Granularity::Function);
     let query = Query::default();
     let opts = crate::cli::profile::json::JsonOptions {
         limit: 10,
@@ -1120,7 +1138,7 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
     };
     let mut single_buf = Vec::new();
     crate::cli::profile::json::write_report(
-        &prof,
+        &sample_profile,
         "prog",
         &keys,
         &query,
@@ -1152,11 +1170,11 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
     };
     let mut diff_buf = Vec::new();
     crate::cli::profile::json::write_report(
-        &prof,
+        &sample_profile,
         "prog",
         &keys,
         &query,
-        Some((&prof, "base_prog", &keys, &query)),
+        Some((&sample_profile, "base_prog", &keys, &query)),
         diff_opts,
         &mut diff_buf,
     )

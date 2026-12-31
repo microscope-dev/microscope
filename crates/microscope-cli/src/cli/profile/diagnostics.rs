@@ -377,6 +377,7 @@ impl RunSpread {
     #[expect(
         clippy::cast_precision_loss,
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "mean calculation needs f64 precision and optional selected repetition context"
     )]
     #[must_use]
@@ -896,11 +897,6 @@ impl ComparisonAnalysis {
         )
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "summary spread values are non-negative display approximations"
-    )]
     pub fn format_spread_line(&self) -> Option<String> {
         let (Some(sd_b), Some(min_b), Some(max_b)) = (
             self.base_spread.stddev,

@@ -281,6 +281,10 @@ fn read_base_for_json(
         .transpose()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves base profile, events, thread/iteration selections, and writes structured JSON"
+)]
 fn json_report(
     profile: &Profile,
     args: &ReportArgs,
@@ -1189,6 +1193,10 @@ fn configured_syntax(args: &ReportArgs) -> Result<microscope_engine::AssemblySyn
     Ok(settings.config.disassembly.syntax.into())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves base profile, metrics, iteration selections, and renders disassembly diff"
+)]
 fn disassemble_report(
     profile: &Profile,
     args: &ReportArgs,

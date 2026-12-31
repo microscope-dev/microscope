@@ -689,6 +689,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "small sample counts (0..=100) convert exactly to f64"
+    )]
     fn round2_a_exact_binomial_ci_ranks_and_coverage_for_n_5_through_100() {
         // n <= 5 cannot achieve 95% coverage.
         for n in 0..=5usize {

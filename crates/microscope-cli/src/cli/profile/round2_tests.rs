@@ -93,10 +93,10 @@ fn build_multi_run_file(dir: &Path, name: &str, specs: &[RunSpec<'_>]) -> PathBu
     path
 }
 
-fn render_text(argv: &[&str]) -> String {
-    let args = parse_report(argv);
+fn render_text(cli_args: &[&str]) -> String {
+    let parsed = parse_report(cli_args);
     let mut out = Vec::new();
-    super::render::render_report(&args, ColorChoice::Never, &mut out).unwrap();
+    super::render::render_report(&parsed, ColorChoice::Never, &mut out).unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -106,6 +106,10 @@ fn render_json(argv: &[&str]) -> serde_json::Value {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers two-file selected iterations, instructions metric, one-sided/reversed selection, and missing counters"
+)]
 fn round2_d_selected_repetitions_use_single_run_population_and_counters() {
     let dir = temp_dir("selected-pop");
     // 2-run base: run 1 = 144.75 ms (800M insns), run 2 = 200 ms (1,200M insns).
@@ -474,6 +478,10 @@ fn round2_d_exact_1_1_10_weights_selecting_run_3_and_within_file_comparison() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks default, tree, focus, focus+tree, work-unit sub-nanosecond precision, and JSON parity"
+)]
 fn round2_f_consistent_denominators_warnings_and_fractional_precision_across_all_views() {
     let dir = temp_dir("views-and-precision");
 
