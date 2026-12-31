@@ -174,6 +174,11 @@ fn build_command(
     }
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
     Ok(cmd)
 }
 

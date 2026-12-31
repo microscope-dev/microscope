@@ -124,6 +124,16 @@ pub(super) fn wait_child_with_pipes(
             }
             if started.elapsed() >= limit {
                 timed_out = true;
+                // Kill the child's entire process group so grandchildren (e.g.
+                // subshells or child workers spawned by a shell script or hook)
+                // do not linger and hold stdout/stderr pipes open.
+                #[cfg(unix)]
+                if let Ok(id) = i32::try_from(child.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(id),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
                 let _ = child.kill();
                 break child
                     .wait()
@@ -184,6 +194,11 @@ pub fn run_hook(
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
 
     let started = Instant::now();
     let child = cmd
