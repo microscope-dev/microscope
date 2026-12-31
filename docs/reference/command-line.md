@@ -646,6 +646,11 @@ microscope logs [OPTIONS]
 - `--json`: Print one JSON document, as `--format json`.
 - `--fields <COLUMNS>`: More columns to print, separated by commas.
 - `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
 
 Examples:
 
@@ -702,6 +707,11 @@ microscope traces [OPTIONS] [TRACE_ID]
 - `--json`: Print one JSON document, as `--format json`.
 - `--fields <COLUMNS>`: More columns to print, separated by commas.
 - `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
 
 Examples:
 
@@ -728,6 +738,7 @@ microscope metrics [OPTIONS] [NAME]
 
 **Options**
 
+- `--service-health`: Inspect panels from the built-in `service-health.json` dashboard (use `--select <PANEL_ID>` with `--visual` or `--selection-json`).
 - `-s`, `--service <SERVICE>`: Keep only this service's metrics.
 - `--by <LABEL>`: Group values by this label, such as `code`, `method`, or `host`.
 - `--bucket <INTERVAL>`: The width of each time bucket of a metric's values. Default: `1 minute`.
@@ -756,6 +767,11 @@ microscope metrics [OPTIONS] [NAME]
 - `--json`: Print one JSON document, as `--format json`.
 - `--fields <COLUMNS>`: More columns to print, separated by commas.
 - `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
 
 Examples:
 
@@ -843,6 +859,8 @@ microscope profile [OPTIONS] [FILE]
 - `--visual <MODE>`: Render the profile graphically in a Kitty-capable terminal (`inline` scrollback flamegraph or `interactive` viewer). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
   - `inline`: Emit a crisp flamegraph inline in terminal scrollback and exit.
   - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific frame key or symbol name for `--selection-json`.
 
 **Settings**
 
@@ -924,6 +942,11 @@ microscope profile flame [OPTIONS]
 **Output**
 
 - `--json`: Print the server's answer as JSON.
+- `--visual <MODE>`: Render the fleet profile graphically (`inline` or `interactive`).
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active fleet profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` server schemas unchanged).
+- `--select <KEY>`: Target a specific frame, series, machine, or dimension row for `--selection-json`.
 
 **Options**
 
@@ -963,6 +986,11 @@ microscope profile over-time [OPTIONS]
 **Output**
 
 - `--json`: Print the server's answer as JSON.
+- `--visual <MODE>`: Render the fleet profile graphically (`inline` or `interactive`).
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active fleet profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` server schemas unchanged).
+- `--select <KEY>`: Target a specific frame, series, machine, or dimension row for `--selection-json`.
 
 **Options**
 
@@ -999,6 +1027,11 @@ microscope profile by-machine [OPTIONS]
 **Output**
 
 - `--json`: Print the server's answer as JSON.
+- `--visual <MODE>`: Render the fleet profile graphically (`inline` or `interactive`).
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active fleet profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` server schemas unchanged).
+- `--select <KEY>`: Target a specific frame, series, machine, or dimension row for `--selection-json`.
 
 **Options**
 
@@ -1035,6 +1068,11 @@ microscope profile breakdown [OPTIONS]
 **Output**
 
 - `--json`: Print the server's answer as JSON.
+- `--visual <MODE>`: Render the fleet profile graphically (`inline` or `interactive`).
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active fleet profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` server schemas unchanged).
+- `--select <KEY>`: Target a specific frame, series, machine, or dimension row for `--selection-json`.
 
 **Options**
 
@@ -1072,6 +1110,11 @@ microscope profile dimensions [OPTIONS]
 **Output**
 
 - `--json`: Print the server's answer as JSON.
+- `--visual <MODE>`: Render the fleet profile graphically (`inline` or `interactive`).
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active fleet profile `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` server schemas unchanged).
+- `--select <KEY>`: Target a specific frame, series, machine, or dimension row for `--selection-json`.
 
 Example:
 
@@ -1122,6 +1165,11 @@ microscope sql [OPTIONS] [QUERY|-]
 - `--json`: Print one JSON document, as `--format json`.
 - `--fields <COLUMNS>`: More columns to print, separated by commas.
 - `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
 
 Examples:
 
@@ -1172,6 +1220,11 @@ microscope sql schema [OPTIONS] [TABLE]
 - `--json`: Print one JSON document, as `--format json`.
 - `--fields <COLUMNS>`: More columns to print, separated by commas.
 - `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
 
 Examples:
 

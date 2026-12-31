@@ -539,6 +539,7 @@ pub fn run_interactive_viewer<C: InteractiveController>(
 
     let mut read_buf = [0u8; 4_096];
     let mut esc_deadline: Option<Instant> = None;
+    let mut received_sigterm = false;
 
     'event_loop: loop {
         let timeout = esc_deadline.map_or(Duration::from_millis(500), |dl| {
@@ -598,7 +599,11 @@ pub fn run_interactive_viewer<C: InteractiveController>(
         if ready[1] {
             for sig in sig_pipe.drain_signals() {
                 match sig {
-                    InteractiveSignal::Int | InteractiveSignal::Term => break 'event_loop,
+                    InteractiveSignal::Int => break 'event_loop,
+                    InteractiveSignal::Term => {
+                        received_sigterm = true;
+                        break 'event_loop;
+                    }
                     InteractiveSignal::Winch => {
                         if let Ok(new_ws) = sys::tty_window_size(guard.tty().as_fd()) {
                             ws = new_ws;
@@ -764,5 +769,10 @@ pub fn run_interactive_viewer<C: InteractiveController>(
 
     let leave = presenter.leave_modes_bytes();
     guard.suspend(&leave);
+    drop(guard);
+    drop(sig_pipe);
+    if received_sigterm {
+        let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM);
+    }
     Ok(InteractiveOutcome::Completed)
 }
