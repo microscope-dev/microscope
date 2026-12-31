@@ -27,6 +27,7 @@ use super::stats::{
     paired_pct_change, summarize_metric,
 };
 use super::store;
+use crate::present::terminal::ColorChoice;
 
 pub const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
 pub const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
@@ -704,37 +705,6 @@ where
     }
 }
 
-fn load_replay_order(path: &Path) -> Result<Vec<PairOrder>> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading --replay-order {}", path.display()))?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("parsing --replay-order {}", path.display()))?;
-    let pairs = value
-        .get("candidates")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|c| c.first())
-        .and_then(|c| c.get("pairs"))
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "{} does not contain a `candidates[0].pairs` array from `microscope bench --json`",
-                path.display()
-            )
-        })?;
-    let mut order = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        let token = pair
-            .get("order")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| anyhow::anyhow!("pair entry missing `order` field"))?;
-        order.push(PairOrder::parse(token).map_err(anyhow::Error::msg)?);
-    }
-    if order.is_empty() {
-        bail!("--replay-order file contained zero pairs");
-    }
-    Ok(order)
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "assembles final structured report"
@@ -896,15 +866,29 @@ fn invalidated_candidates_for_early_failure(
 }
 
 /// Executes the full paired benchmark workflow using the default local bench store.
+#[cfg(test)]
 pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
-    execute_bench_in_store(args, store::bench_runs_root().as_deref())
+    execute_bench_with_color(args, None)
+}
+
+/// Executes the full paired benchmark workflow with explicit terminal color choice.
+pub fn execute_bench_with_color(
+    args: &BenchArgs,
+    color: Option<ColorChoice>,
+) -> Result<BenchReport> {
+    let run_dir = store::bench_runs_root()
+        .as_deref()
+        .map(store::create_run_dir_in)
+        .transpose()?;
+    execute_bench_in_dir(args, run_dir.as_deref(), true, None, color)
 }
 
 /// Executes the full paired benchmark workflow, optionally persisting `bench.json`
 /// and follow-up `.usprof` files into a new run directory under `state_root`.
+#[cfg(test)]
 pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Result<BenchReport> {
     let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
-    execute_bench_in_dir(args, run_dir.as_deref(), true)
+    execute_bench_in_dir(args, run_dir.as_deref(), true, None, None)
 }
 
 /// Executes the full paired benchmark workflow inside an explicit optional `run_dir`.
@@ -916,6 +900,8 @@ pub(super) fn execute_bench_in_dir(
     args: &BenchArgs,
     run_dir: Option<&Path>,
     write_json: bool,
+    shared_progress: Option<&Progress>,
+    color: Option<ColorChoice>,
 ) -> Result<BenchReport> {
     let settings = EffectiveBenchSettings::resolve(args)?;
     let (baseline_arg, candidate_args) = args.resolve_targets().map_err(anyhow::Error::msg)?;
@@ -936,11 +922,18 @@ pub(super) fn execute_bench_in_dir(
 
     let order = match (&args.order, &args.replay_order) {
         (Some(OrderSpec::Inline(list)), _) => list.clone(),
-        (Some(OrderSpec::File(path)), _) | (None, Some(path)) => load_replay_order(path)?,
+        (Some(OrderSpec::File(path)), _) | (None, Some(path)) => store::load_replay_order(path)?,
         (None, None) => balanced_pair_order(settings.repeat, args.seed),
     };
 
-    let mut progress = Progress::detect(args.json);
+    let title = Progress::short_title(
+        baseline_id.display(),
+        candidate_targets.iter().map(|(_, cid)| cid.display()),
+    );
+    let mut owned_progress = match shared_progress {
+        Some(_) => None,
+        None => Some(Progress::detect(args.json, color, title)),
+    };
 
     // Optional one-shot --setup hook before calibration and warmups.
     if let Some(setup_cmd) = &args.setup
@@ -956,7 +949,9 @@ pub(super) fn execute_bench_in_dir(
             settings.timeout,
         )?
     {
-        progress.finish();
+        if let Some(p) = &mut owned_progress {
+            p.finish();
+        }
         let failures = vec![failure];
         let candidates = invalidated_candidates_for_early_failure(
             candidate_targets,
@@ -992,7 +987,9 @@ pub(super) fn execute_bench_in_dir(
             &builds,
             settings.check_output,
             |work| {
-                progress.calibrating(build_count, work, target_ns);
+                if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
+                    p.calibrating(build_count, work, target_ns);
+                }
                 let mut res = Vec::with_capacity(1 + candidate_targets.len());
                 res.push(measure_side(
                     &baseline_exec,
@@ -1032,7 +1029,9 @@ pub(super) fn execute_bench_in_dir(
         )? {
             Ok((work, summary)) => (work, Some(summary)),
             Err(failures) => {
-                progress.finish();
+                if let Some(p) = &mut owned_progress {
+                    p.finish();
+                }
                 let candidates = invalidated_candidates_for_early_failure(
                     candidate_targets,
                     &failures,
@@ -1059,7 +1058,9 @@ pub(super) fn execute_bench_in_dir(
     // Validated warmups (outside timed comparison).
     let mut warmup_failures = Vec::new();
     for round in 1..=settings.warmup {
-        progress.warmup(round, settings.warmup);
+        if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
+            p.warmup(round, settings.warmup);
+        }
         let base_m = measure_side(
             &baseline_exec,
             &settings.shell,
@@ -1136,7 +1137,9 @@ pub(super) fn execute_bench_in_dir(
         }
     }
     if !warmup_failures.is_empty() {
-        progress.finish();
+        if let Some(p) = &mut owned_progress {
+            p.finish();
+        }
         let candidates = invalidated_candidates_for_early_failure(
             candidate_targets,
             &warmup_failures,
@@ -1271,7 +1274,9 @@ pub(super) fn execute_bench_in_dir(
                     .filter_map(|p| p.paired_wall_pct_change)
                     .collect();
                 let running_med = summarize_metric(&running_pcts, "percent").map(|m| m.median);
-                progress.pair(completed_pairs, total_pairs_all, pair_order, running_med);
+                if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
+                    p.pair(completed_pairs, total_pairs_all, pair_order, running_med);
+                }
             }
         }
     }
@@ -1295,7 +1300,9 @@ pub(super) fn execute_bench_in_dir(
             .with_context(|| format!("creating profile directory {}", dir.display()))?;
         let base_prof_path = dir.join("baseline.usprof");
         let denom = args.work.unwrap_or(1);
-        progress.profiling(baseline_id.display());
+        if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
+            p.profiling(baseline_id.display());
+        }
         match record_followup_profile(
             &baseline_exec,
             &settings.shell,
@@ -1330,7 +1337,9 @@ pub(super) fn execute_bench_in_dir(
                 for (idx, (cand_exec, cand_id)) in candidate_targets.iter().enumerate() {
                     let role = format!("candidate-{}", idx + 1);
                     let cand_prof_path = dir.join(format!("{role}.usprof"));
-                    progress.profiling(cand_id.display());
+                    if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
+                        p.profiling(cand_id.display());
+                    }
                     match record_followup_profile(
                         cand_exec,
                         &settings.shell,
@@ -1434,7 +1443,9 @@ pub(super) fn execute_bench_in_dir(
         });
     }
 
-    progress.finish();
+    if let Some(p) = &mut owned_progress {
+        p.finish();
+    }
     finalize_report(
         args,
         &settings,

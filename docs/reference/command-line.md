@@ -285,6 +285,7 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 
 **Output**
 
+- `-v`, `--verbose`: Print full calibration breakdown, CI methodology, and environment diagnostics in text output.
 - `--json`: Print full machine-readable results (including raw pair observations) as JSON to stdout.
 - `-o`, `--output <FILE>`: Write full machine-readable JSON results to FILE while still printing the human-readable report to stdout.
 - `--export-markdown <FILE>`: Write a Markdown summary table (suitable for PR descriptions) to FILE.
@@ -346,6 +347,7 @@ microscope bench show [OPTIONS] [FILE|RUN]
 **Options**
 
 - `--threshold <PERCENT>`: Re-evaluate every candidate's verdict against a new practical equivalence threshold percentage without re-running benchmarks.
+- `-v`, `--verbose`: Print full calibration breakdown, CI methodology, and environment diagnostics in text output.
 - `--json`: Print the (possibly re-evaluated) report as JSON to stdout.
 - `--markdown`: Print a GitHub-flavored Markdown summary table to stdout.
 - `-o`, `--output <FILE>`: Write the (possibly re-evaluated) JSON report to FILE.

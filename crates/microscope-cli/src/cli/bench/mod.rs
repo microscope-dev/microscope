@@ -43,9 +43,9 @@ pub fn run_bench_with_path(
     }
 
     let artifact_res = if args.params.is_empty() {
-        runner::execute_bench(args).map(|r| BenchArtifact::Single(Box::new(r)))
+        runner::execute_bench_with_color(args, color).map(|r| BenchArtifact::Single(Box::new(r)))
     } else {
-        sweep::execute_sweep(args).map(BenchArtifact::Sweep)
+        sweep::execute_sweep(args, color).map(BenchArtifact::Sweep)
     };
 
     match artifact_res {
@@ -76,7 +76,14 @@ pub fn run_bench_with_path(
             } else {
                 let renderers = super::Renderers::detect(color.unwrap_or_default(), false);
                 let mut out = std::io::stdout().lock();
-                show::write_artifact_text(&artifact, &renderers.stdout(), &mut out)
+                show::write_artifact_text_with(
+                    &artifact,
+                    &renderers.stdout(),
+                    export::RenderOptions {
+                        verbose: args.verbose,
+                    },
+                    &mut out,
+                )
             };
             if let Err(error) = write_res {
                 return (super::failed(&error), None);

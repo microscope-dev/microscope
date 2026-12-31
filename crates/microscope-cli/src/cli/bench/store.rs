@@ -123,3 +123,35 @@ pub fn resolve_bench_report_in(spec: &str, root: Option<&Path>) -> Result<PathBu
     }
     bail!("benchmark report {spec:?} not found")
 }
+
+/// Reads the recorded AB/BA pair order from a prior `microscope bench --json` file.
+pub fn load_replay_order(path: &Path) -> Result<Vec<super::stats::PairOrder>> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading --replay-order {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .with_context(|| format!("parsing --replay-order {}", path.display()))?;
+    let pairs = value
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|c| c.first())
+        .and_then(|c| c.get("pairs"))
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} does not contain a `candidates[0].pairs` array from `microscope bench --json`",
+                path.display()
+            )
+        })?;
+    let mut order = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let token = pair
+            .get("order")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("pair entry missing `order` field"))?;
+        order.push(super::stats::PairOrder::parse(token).map_err(anyhow::Error::msg)?);
+    }
+    if order.is_empty() {
+        bail!("--replay-order file contained zero pairs");
+    }
+    Ok(order)
+}

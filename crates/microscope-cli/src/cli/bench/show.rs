@@ -31,6 +31,11 @@ pub struct ShowArgs {
     )]
     pub threshold: Option<f64>,
 
+    /// Print full calibration breakdown, CI methodology, and environment
+    /// diagnostics in text output.
+    #[arg(short = 'v', long)]
+    pub verbose: bool,
+
     /// Print the (possibly re-evaluated) report as JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -183,7 +188,14 @@ pub fn run_show_with_path(
     } else {
         let renderers = crate::cli::Renderers::detect(color.unwrap_or_default(), false);
         let mut out = std::io::stdout().lock();
-        write_artifact_text(&artifact, &renderers.stdout(), &mut out)
+        write_artifact_text_with(
+            &artifact,
+            &renderers.stdout(),
+            export::RenderOptions {
+                verbose: args.verbose,
+            },
+            &mut out,
+        )
     };
     if let Err(error) = write_res {
         return (crate::cli::failed(&error), None);
@@ -195,14 +207,24 @@ pub fn run_show_with_path(
     )
 }
 
+#[cfg(test)]
 pub fn write_artifact_text(
     artifact: &BenchArtifact,
     renderer: &crate::present::terminal::Renderer<'_>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
+    write_artifact_text_with(artifact, renderer, export::RenderOptions::default(), out)
+}
+
+pub fn write_artifact_text_with(
+    artifact: &BenchArtifact,
+    renderer: &crate::present::terminal::Renderer<'_>,
+    opts: export::RenderOptions,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     match artifact {
-        BenchArtifact::Single(rep) => export::write_text_styled(rep, renderer, out),
-        BenchArtifact::Sweep(sw) => sweep::write_sweep_text_styled(sw, renderer, out),
+        BenchArtifact::Single(rep) => export::write_text_styled_with(rep, renderer, opts, out),
+        BenchArtifact::Sweep(sw) => sweep::write_sweep_text_styled(sw, renderer, opts, out),
     }
 }
 

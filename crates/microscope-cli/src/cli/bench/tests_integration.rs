@@ -501,3 +501,113 @@ fn parameter_sweep_runs_cartesian_product_and_renders_matrix() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tui_formatting_helpers_sparkline_si_and_verbose_toggle() {
+    use super::export::{RenderOptions, fmt_si, render_pairs_sparkline, write_text_styled_with};
+    use super::stats::{PairObservation, PairOrder, SideMeasurement};
+    use crate::present::terminal::Renderer;
+
+    assert_eq!(fmt_si(850.0), "850");
+    assert_eq!(fmt_si(4_200.0), "4.20K");
+    assert_eq!(fmt_si(18_300.0), "18.3K");
+    assert_eq!(fmt_si(214_000_000.0), "214.0M");
+    assert_eq!(fmt_si(1_500_000_000.0), "1.50G");
+
+    let mk_side = |wall_ns: u64| SideMeasurement {
+        wall_ns,
+        cpu_ns: None,
+        cycles: None,
+        instructions: None,
+        pmu_unavailable_reason: None,
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        output_sha256: None,
+        invocation_output_sha256: Vec::new(),
+        failed_invocation: None,
+        check_ok: true,
+        failure_detail: None,
+    };
+    let pairs = vec![
+        PairObservation {
+            pair_index: 1,
+            order: PairOrder::AB,
+            work_count: 1,
+            baseline: mk_side(10_000_000),
+            candidate: mk_side(7_000_000),
+            usable: true,
+            paired_wall_pct_change: Some(-30.0),
+            exclusion_reason: None,
+        },
+        PairObservation {
+            pair_index: 2,
+            order: PairOrder::BA,
+            work_count: 1,
+            baseline: mk_side(10_000_000),
+            candidate: mk_side(12_000_000),
+            usable: true,
+            paired_wall_pct_change: Some(20.0),
+            exclusion_reason: None,
+        },
+        PairObservation {
+            pair_index: 3,
+            order: PairOrder::AB,
+            work_count: 1,
+            baseline: mk_side(10_000_000),
+            candidate: mk_side(10_000_000),
+            usable: false,
+            paired_wall_pct_change: None,
+            exclusion_reason: Some("mismatch".to_owned()),
+        },
+    ];
+    let spark = render_pairs_sparkline(&pairs, &Renderer::new(false)).unwrap();
+    assert_eq!(spark.chars().count(), 3, "{spark}");
+    assert!(spark.ends_with('×'), "{spark}");
+
+    // Default vs --verbose rendering on a live report.
+    let dir = temp_dir("verbose");
+    let a = make_script(&dir, "a.sh", "printf 'ok\\n'");
+    let b = make_script(&dir, "b.sh", "printf 'ok\\n'");
+    let report = execute_bench(&parse_bench(&[
+        "microscope",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+    ]))
+    .unwrap();
+
+    let mut compact = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions { verbose: false },
+        &mut compact,
+    )
+    .unwrap();
+    let compact_text = String::from_utf8(compact).unwrap();
+    assert!(compact_text.contains("Pairs"), "{compact_text}");
+    assert!(compact_text.contains("Provenance"), "{compact_text}");
+    assert!(
+        !compact_text.contains("Primary metric"),
+        "compact output should omit methodology preamble: {compact_text}"
+    );
+
+    let mut verbose = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions { verbose: true },
+        &mut verbose,
+    )
+    .unwrap();
+    let verbose_text = String::from_utf8(verbose).unwrap();
+    assert!(verbose_text.contains("Primary metric"), "{verbose_text}");
+    assert!(verbose_text.contains("Decision"), "{verbose_text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -388,6 +388,11 @@ pub struct BenchArgs {
     #[arg(long = "profile-dir", value_name = "DIR", hide = true)]
     pub profile_dir: Option<PathBuf>,
 
+    /// Print full calibration breakdown, CI methodology, and environment
+    /// diagnostics in text output.
+    #[arg(short = 'v', long, help_heading = "Output")]
+    pub verbose: bool,
+
     /// Print full machine-readable results (including raw pair observations) as
     /// JSON to stdout.
     #[arg(long, help_heading = "Output")]

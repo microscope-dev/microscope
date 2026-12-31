@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
-use crate::present::terminal::{Renderer, Role};
+use crate::present::terminal::{ColorChoice, Renderer, Role};
 
 use super::args::{BenchArgs, BenchEnvVar};
-use super::export::{shell_quote, verdict_role};
+use super::export::{RenderOptions, format_speedup_short, render_bar, shell_quote, verdict_role};
+use super::progress::Progress;
 use super::report::{
     BENCH_SCHEMA_VERSION, BenchSweepCase, BenchSweepReport, SweepParameter, fmt_ns,
 };
@@ -168,20 +169,32 @@ pub fn aggregate_sweep_verdict(cases: &[BenchSweepCase]) -> Verdict {
 }
 
 /// Executes a `-L / --param` sweep using the default local bench store.
-pub fn execute_sweep(args: &BenchArgs) -> Result<BenchSweepReport> {
-    execute_sweep_in_store(args, store::bench_runs_root().as_deref())
+pub fn execute_sweep(args: &BenchArgs, color: Option<ColorChoice>) -> Result<BenchSweepReport> {
+    execute_sweep_in_store_with_color(args, store::bench_runs_root().as_deref(), color)
 }
 
 /// Executes a `-L / --param` sweep, optionally persisting `bench.json` (and
 /// per-case follow-up `.usprof` files under `case-N/`) into `state_root`.
+#[cfg(test)]
 pub fn execute_sweep_in_store(
     args: &BenchArgs,
     state_root: Option<&Path>,
 ) -> Result<BenchSweepReport> {
+    execute_sweep_in_store_with_color(args, state_root, None)
+}
+
+fn execute_sweep_in_store_with_color(
+    args: &BenchArgs,
+    state_root: Option<&Path>,
+    color: Option<ColorChoice>,
+) -> Result<BenchSweepReport> {
     let combinations = expand_combinations(&args.params);
+    let total_cases = combinations.len();
     let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
 
-    let mut cases = Vec::with_capacity(combinations.len());
+    let mut progress = Progress::detect(args.json, color, "sweep");
+    let prog_renderer = progress.renderer();
+    let mut cases = Vec::with_capacity(total_cases);
     for (idx, combo) in combinations.into_iter().enumerate() {
         let case_index = idx + 1;
         let label = args
@@ -190,6 +203,7 @@ pub fn execute_sweep_in_store(
             .filter_map(|p| combo.get(&p.name).map(|v| format!("{}={v}", p.name)))
             .collect::<Vec<_>>()
             .join(", ");
+        progress.set_prefix(Some(format!("{case_index}/{total_cases} {label}")));
         let mut case_args = substitute_args(args, &combo);
         let case_dir = if let Some(root) = &run_dir {
             let sub = root.join(format!("case-{case_index}"));
@@ -210,7 +224,20 @@ pub fn execute_sweep_in_store(
             );
             case_args.profile_dir = None;
         }
-        let report = execute_bench_in_dir(&case_args, case_dir.as_deref(), false)?;
+        let report = execute_bench_in_dir(
+            &case_args,
+            case_dir.as_deref(),
+            false,
+            Some(&progress),
+            color,
+        )?;
+        progress.emit_completed_line(&format_completed_sweep_line(
+            case_index,
+            total_cases,
+            &label,
+            &report,
+            &prog_renderer,
+        ));
         cases.push(BenchSweepCase {
             case_index,
             parameters: combo,
@@ -218,6 +245,7 @@ pub fn execute_sweep_in_store(
             report,
         });
     }
+    progress.finish();
 
     let overall_verdict = aggregate_sweep_verdict(&cases);
     let report_path = run_dir
@@ -247,36 +275,99 @@ pub fn execute_sweep_in_store(
     Ok(sweep)
 }
 
+fn format_completed_sweep_line(
+    case_index: usize,
+    total_cases: usize,
+    label: &str,
+    report: &super::report::BenchReport,
+    renderer: &Renderer<'_>,
+) -> String {
+    let role = verdict_role(report.overall_verdict);
+    let icon = match report.overall_verdict {
+        Verdict::Faster | Verdict::PracticallyEquivalent => "✓",
+        Verdict::Inconclusive => "~",
+        Verdict::Slower | Verdict::Invalid => "✗",
+    };
+    let summary = report.candidates.first().map_or_else(String::new, |cand| {
+        let s = &cand.stats;
+        let delta = s.paired_wall_pct_median.map_or_else(
+            || "n/a".to_owned(),
+            |pct| {
+                let ratio = format_speedup_short(pct);
+                let text = if ratio.is_empty() {
+                    format!("{pct:+.1}%")
+                } else {
+                    format!("{pct:+.1}% ({ratio})")
+                };
+                renderer.paint(verdict_role(s.verdict), text).to_string()
+            },
+        );
+        let times = match (&s.baseline_wall, &s.candidate_wall) {
+            (Some(b), Some(c)) => format!("  {} -> {}", fmt_ns(b.median), fmt_ns(c.median)),
+            _ => String::new(),
+        };
+        format!(
+            "  {}  {}{times}  {}",
+            renderer.paint(Role::Name, cand.candidate.display()),
+            delta,
+            renderer.paint(verdict_role(s.verdict), s.verdict.label())
+        )
+    });
+    format!(
+        "  {} {} {}{}",
+        renderer.paint(role, icon),
+        renderer.paint(Role::Metadata, format!("[{case_index}/{total_cases}]")),
+        label,
+        summary
+    )
+}
+
 /// Renders a colored paired speedup matrix for a parameter sweep.
+#[expect(
+    clippy::too_many_lines,
+    reason = "formats sweep header, colored matrix with inline impact bars, and next-step hints"
+)]
 pub fn write_sweep_text_styled(
     sweep: &BenchSweepReport,
     renderer: &Renderer<'_>,
+    opts: RenderOptions,
     out: &mut impl Write,
 ) -> Result<()> {
+    let base_name = sweep
+        .cases
+        .first()
+        .map_or("baseline", |first| first.report.baseline.display());
     writeln!(
         out,
-        "{}  {} ({})  [parameter sweep: {} cases]",
+        "{}  {}   {}   {}",
         renderer.paint(Role::Command, "Microscope bench"),
-        sweep.reader_version,
-        renderer.paint(Role::Metadata, &sweep.reader_build_id),
-        sweep.cases.len()
-    )?;
-    if let Some(first) = sweep.cases.first() {
-        writeln!(
-            out,
-            "Baseline          {}",
-            renderer.paint(Role::Name, first.report.baseline.display())
-        )?;
-    }
-    writeln!(
-        out,
-        "Overall decision  {}",
+        renderer.paint(
+            Role::Metadata,
+            format!(
+                "(parameter sweep: {} cases, vs {base_name})",
+                sweep.cases.len()
+            )
+        ),
         renderer.paint(
             verdict_role(sweep.overall_verdict),
             sweep.overall_verdict.label()
-        )
+        ),
+        if opts.verbose {
+            format!("{} ({})", sweep.reader_version, sweep.reader_build_id)
+        } else {
+            String::new()
+        }
     )?;
+    writeln!(out, "{}", renderer.paint(Role::Muted, "─".repeat(72)))?;
     writeln!(out)?;
+
+    let max_abs_pct = sweep
+        .cases
+        .iter()
+        .flat_map(|c| &c.report.candidates)
+        .filter_map(|cand| cand.stats.paired_wall_pct_median)
+        .map(f64::abs)
+        .fold(10.0_f64, f64::max);
 
     let mut cols: Vec<crate::present::table::Column> = sweep
         .parameters
@@ -285,10 +376,9 @@ pub fn write_sweep_text_styled(
         .collect();
     cols.extend([
         crate::present::table::Column::left("Candidate"),
-        crate::present::table::Column::right("Paired Wall Δ"),
+        crate::present::table::Column::right("Wall Δ"),
         crate::present::table::Column::right("95% CI"),
-        crate::present::table::Column::right("Baseline"),
-        crate::present::table::Column::right("Candidate"),
+        crate::present::table::Column::right("Baseline -> Candidate"),
         crate::present::table::Column::left("Decision"),
     ]);
     let mut table = crate::present::table::Table::new(cols);
@@ -296,6 +386,7 @@ pub fn write_sweep_text_styled(
     for case in &sweep.cases {
         for cand in &case.report.candidates {
             let s = &cand.stats;
+            let v_role = verdict_role(s.verdict);
             let mut row: Vec<String> = sweep
                 .parameters
                 .iter()
@@ -306,28 +397,46 @@ pub fn write_sweep_text_styled(
                         .unwrap_or_else(|| "—".to_owned())
                 })
                 .collect();
-            let pct_str = s
-                .paired_wall_pct_median
-                .map_or_else(|| "n/a".to_owned(), |v| format!("{v:+.2}%"));
-            let ci_str = s.paired_wall_pct_ci.as_ref().map_or_else(
-                || "n/a".to_owned(),
-                |ci| format!("[{:+.2}%, {:+.2}%]", ci.low_pct, ci.high_pct),
+            let pct_str = s.paired_wall_pct_median.map_or_else(
+                || renderer.paint(Role::Muted, "n/a").to_string(),
+                |v| {
+                    let ratio = format_speedup_short(v);
+                    let txt = if ratio.is_empty() {
+                        format!("{v:+.1}%")
+                    } else {
+                        format!("{v:+.1}% ({ratio})")
+                    };
+                    renderer.paint(v_role, txt).to_string()
+                },
             );
-            let base_w = s
-                .baseline_wall
-                .as_ref()
-                .map_or_else(|| "n/a".to_owned(), |m| fmt_ns(m.median));
-            let cand_w = s
-                .candidate_wall
-                .as_ref()
-                .map_or_else(|| "n/a".to_owned(), |m| fmt_ns(m.median));
+            let ci_str = s.paired_wall_pct_ci.as_ref().map_or_else(
+                || renderer.paint(Role::Muted, "n/a").to_string(),
+                |ci| {
+                    renderer
+                        .paint(
+                            Role::Metadata,
+                            format!("[{:+.1}%, {:+.1}%]", ci.low_pct, ci.high_pct),
+                        )
+                        .to_string()
+                },
+            );
+            let times_str = match (&s.baseline_wall, &s.candidate_wall) {
+                (Some(b), Some(c)) => format!("{} -> {}", fmt_ns(b.median), fmt_ns(c.median)),
+                _ => "n/a".to_owned(),
+            };
+            let impact_bar = s.paired_wall_pct_median.map_or_else(String::new, |v| {
+                let bar = render_bar(v.abs() / max_abs_pct, 10);
+                format!("  {}", renderer.paint(v_role, bar))
+            });
+            let decision_str = format!("{}{impact_bar}", renderer.paint(v_role, s.verdict.label()));
             row.extend([
-                cand.candidate.display().to_owned(),
+                renderer
+                    .paint(Role::Name, cand.candidate.display())
+                    .to_string(),
                 pct_str,
                 ci_str,
-                base_w,
-                cand_w,
-                s.verdict.label().to_owned(),
+                times_str,
+                decision_str,
             ]);
             table.row(row);
         }
