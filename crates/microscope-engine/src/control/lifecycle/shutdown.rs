@@ -518,6 +518,14 @@ pub fn thread_exited<P: LiveTraceOps>(
         return Ok(());
     }
 
+    if ctrl
+        .session
+        .traced()
+        .is_some_and(|traced| traced.kill.is_some())
+    {
+        return Ok(());
+    }
+
     if barrier_active {
         if owned_execution
             && let Some(barrier) = ctrl

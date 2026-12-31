@@ -540,7 +540,7 @@ pub(super) fn pause_natively<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Resul
 
 pub(super) fn advance_execution<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
-    if inferior.repairing().is_some() || inferior.next_repair().is_some() {
+    if inferior.repair_under_way() || inferior.next_repair().is_some() {
         return start_next_repair(ctrl);
     }
 

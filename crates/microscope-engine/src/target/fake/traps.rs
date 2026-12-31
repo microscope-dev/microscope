@@ -339,16 +339,20 @@ mod trap_watch_step_model {
         fn apply_target_event(&mut self, t: Transition) {
             match t {
                 Transition::HitSite { thread, site } if self.is_active(thread) => {
+                    let pid = self.harness.threads[thread];
                     let addr = VirtualAddress::new(SITES[site]);
                     let inf = self.harness.inferior();
+                    let can_hit = inf
+                        .threads
+                        .get(&pid)
+                        .is_some_and(|th| th.trap.owed().is_none());
                     let active = inf
                         .traps
                         .breakpoints
                         .get(&addr)
                         .is_some_and(|s| s.trap == Trap::Installed)
                         || inf.traps.former_sites.contains_key(&addr);
-                    if active {
-                        let pid = self.harness.threads[thread];
+                    if can_hit && active {
                         self.harness.hit_at(pid, SITES[site]).expect("bp trap");
                     }
                 }
@@ -405,6 +409,7 @@ mod trap_watch_step_model {
                         .inferior()
                         .threads
                         .get(&pid)
+                        .filter(|th| th.trap.owed().is_none())
                         .and_then(|th| th.retrap)
                     {
                         self.harness.hit_at(pid, addr.get()).expect("retrap");
@@ -529,6 +534,48 @@ mod trap_watch_step_model {
         #[test]
         fn trap_watch_step_state_machine_preserves_invariants(sequential 1..32 => Sut);
     }
+}
+
+#[test]
+fn repairing_worker_exit_reinstalls_lifted_breakpoint_and_resumes_siblings() {
+    let site = VirtualAddress::new(HIT_SITE);
+    let mut h = hit_harness(3, "==1");
+    let [t0, t1, t2] = h.threads[..] else {
+        unreachable!();
+    };
+    h.hit(t2).expect("hit");
+    h.trace().set_siginfo(
+        t0,
+        crate::target::events::SI_TKILL,
+        Some(i32::try_from(std::process::id()).expect("pid fits")),
+    );
+    h.trace().set_siginfo(
+        t1,
+        crate::target::events::SI_TKILL,
+        Some(i32::try_from(std::process::id()).expect("pid fits")),
+    );
+    h.controller
+        .process_wait(WaitEvent::Stopped(t0, Signal::LINUX_SIGSTOP))
+        .expect("t0 stop");
+    h.controller
+        .process_wait(WaitEvent::Stopped(t1, Signal::LINUX_SIGSTOP))
+        .expect("t1 stop");
+    assert!(h.inferior().run.stop().is_some());
+
+    // Resume lifts the breakpoint to single-step t2 while t0 and t1 stay stopped.
+    h.resume().expect("resume");
+    assert_eq!(
+        h.inferior().traps.breakpoints[&site].trap,
+        Trap::Lifted(Lift::Repair)
+    );
+
+    // If t2 exits mid-repair, the lifted breakpoint must be reinstalled and siblings resumed.
+    h.controller
+        .process_wait(WaitEvent::Exited(t2, 0))
+        .expect("t2 exit");
+    assert_eq!(h.inferior().traps.breakpoints[&site].trap, Trap::Installed);
+    assert_eq!(h.inferior().threads[&t0].state, NativeThreadState::Running);
+    assert_eq!(h.inferior().threads[&t1].state, NativeThreadState::Running);
 }
 
 #[test]
