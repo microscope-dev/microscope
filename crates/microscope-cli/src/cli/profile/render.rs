@@ -80,6 +80,12 @@ fn render_report_file(
             "when comparing with --base, pass both --work and --base-work to normalize per unit of work"
         );
     }
+    if args.base.is_none() && args.base_iteration.is_some() {
+        anyhow::ensure!(
+            args.iteration.is_some(),
+            "--base-iteration without --base compares two repetitions in the same file: also pass --iteration N"
+        );
+    }
 
     // A mistyped --set or --config fails here, whatever the report reads.
     if !args.settings.set.is_empty() || args.settings.config.is_some() {
@@ -134,6 +140,10 @@ fn render_report_file(
         );
     }
 
+    if args.runs {
+        return runs_report(&profile, out);
+    }
+
     if let Some(text) = args.syscall_log() {
         return calls_report(&profile, args, text, color, out);
     }
@@ -142,11 +152,25 @@ fn render_report_file(
         return disassemble_report(&profile, args, &rewrites, symbol, out);
     }
 
-    if args.base.is_some() || args.focus.is_some() {
+    if args.base.is_some() || args.base_iteration.is_some() || args.focus.is_some() {
         return selected_report(&profile, args, &rewrites, out);
     }
     let _span = microscope_engine::span!("report tables");
     ordinary_report(&profile, args, out)
+}
+
+fn runs_report(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
+    let unit = report::event_unit(profile, Source::Samples, None);
+    let Some(report) = super::diagnostics::RepetitionsReport::from_profile(profile, &unit) else {
+        writeln!(
+            out,
+            "Single-run recording ({} samples, {}); record with --repeat N to inspect multiple repetitions.",
+            profile.samples(),
+            report::format_weight(profile.total_weight().into(), &unit, false)
+        )?;
+        return Ok(());
+    };
+    report.write_text(out)
 }
 
 fn pprof_report(
@@ -272,7 +296,11 @@ fn json_report(
         .as_ref()
         .map(|b| b.notes.clone())
         .unwrap_or_default();
-    let base = base_loaded.map(|b| b.profile);
+    let base = match base_loaded {
+        Some(loaded) => Some(loaded.profile),
+        None if args.base_iteration.is_some() => Some(profile.clone()),
+        None => None,
+    };
 
     let source = if args.waits {
         Source::Waits
@@ -838,8 +866,31 @@ fn select_threads(
     args: &ReportArgs,
     base: bool,
 ) -> Result<Option<ThreadSelection>> {
+    let iteration = if base {
+        args.base_iteration
+    } else {
+        args.iteration
+    };
+    let iteration_threads = if let Some(index) = iteration {
+        let records = profile.run_records().ok_or_else(|| {
+            anyhow::anyhow!(
+                "individual repetitions cannot be recovered from this older or single-run recording; \
+                 re-record with --repeat N using a current build of microscope"
+            )
+        })?;
+        let record = records.iter().find(|r| r.index == index).ok_or_else(|| {
+            anyhow::anyhow!(
+                "repetition {index} does not exist (recording has {} repetitions)",
+                records.len()
+            )
+        })?;
+        Some(record.thread_rows.clone())
+    } else {
+        None
+    };
+
     let by_id = !base && (!args.pid.is_empty() || !args.tid.is_empty());
-    if !by_id && args.command.is_none() {
+    if !by_id && args.command.is_none() && iteration_threads.is_none() {
         return Ok(None);
     }
 
@@ -882,6 +933,9 @@ fn select_threads(
         let pid = capture.process(thread.process).pid;
         if pids.as_ref().is_none_or(|allowed| allowed.contains(&pid))
             && (tids.is_empty() || tids.contains(&thread.tid))
+            && iteration_threads
+                .as_ref()
+                .is_none_or(|allowed| allowed.contains(&row))
         {
             rows.push(row);
             if !matched_pids.contains(&pid) {
@@ -1201,7 +1255,11 @@ fn selected_report(
     rewrites: &[microscope_engine::profiler::SymbolRewrite],
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base = read_base_profile(profile, args, rewrites, out)?;
+    let base = match read_base_profile(profile, args, rewrites, out)? {
+        Some(b) => Some(b),
+        None if args.base_iteration.is_some() => Some(profile.clone()),
+        None => None,
+    };
     let event = resolve_report_event(profile, args.event.as_deref(), false)?;
     let base_event = base
         .as_ref()

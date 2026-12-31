@@ -6,6 +6,121 @@ use crate::capture::CaptureBuilder;
 
 const EXTENSION: &str = "usprof";
 
+/// Per-execution metadata supplied by `--repeat` when merging independent runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunMeta {
+    pub wall_ns: Option<u64>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub interrupted: bool,
+}
+
+/// Persisted metadata for one repetition inside a merged `--repeat` capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    pub index: u32,
+    pub wall_ns: Option<u64>,
+    pub weight: u64,
+    pub sampled_cpu_ns: u64,
+    pub counted_cpu_ns: u64,
+    pub samples: u64,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub interrupted: bool,
+    pub included: bool,
+    pub cycles: Option<u64>,
+    pub instructions: Option<u64>,
+    pub process_rows: Vec<u32>,
+    pub thread_rows: Vec<u32>,
+}
+
+impl RunRecord {
+    fn to_json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        map.insert("index".to_owned(), self.index.into());
+        if let Some(wall_ns) = self.wall_ns {
+            map.insert("wall_ns".to_owned(), wall_ns.into());
+        }
+        map.insert("weight".to_owned(), self.weight.into());
+        map.insert("sampled_cpu_ns".to_owned(), self.sampled_cpu_ns.into());
+        map.insert("counted_cpu_ns".to_owned(), self.counted_cpu_ns.into());
+        map.insert("samples".to_owned(), self.samples.into());
+        if let Some(code) = self.exit_code {
+            map.insert("exit_code".to_owned(), code.into());
+        }
+        if let Some(sig) = self.signal {
+            map.insert("signal".to_owned(), sig.into());
+        }
+        if self.interrupted {
+            map.insert("interrupted".to_owned(), true.into());
+        }
+        if !self.included {
+            map.insert("included".to_owned(), false.into());
+        }
+        if let Some(cycles) = self.cycles {
+            map.insert("cycles".to_owned(), cycles.into());
+        }
+        if let Some(instructions) = self.instructions {
+            map.insert("instructions".to_owned(), instructions.into());
+        }
+        if !self.process_rows.is_empty() {
+            map.insert("process_rows".to_owned(), self.process_rows.clone().into());
+        }
+        if !self.thread_rows.is_empty() {
+            map.insert("thread_rows".to_owned(), self.thread_rows.clone().into());
+        }
+        serde_json::Value::Object(map)
+    }
+
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let u32_vec = |key: &str| -> Vec<u32> {
+            obj.get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Some(Self {
+            index: u32::try_from(obj.get("index")?.as_u64()?).ok()?,
+            wall_ns: obj.get("wall_ns").and_then(serde_json::Value::as_u64),
+            weight: obj.get("weight")?.as_u64()?,
+            sampled_cpu_ns: obj
+                .get("sampled_cpu_ns")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            counted_cpu_ns: obj
+                .get("counted_cpu_ns")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            samples: obj.get("samples")?.as_u64()?,
+            exit_code: obj
+                .get("exit_code")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok()),
+            signal: obj
+                .get("signal")
+                .and_then(serde_json::Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok()),
+            interrupted: obj
+                .get("interrupted")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            included: obj
+                .get("included")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            cycles: obj.get("cycles").and_then(serde_json::Value::as_u64),
+            instructions: obj.get("instructions").and_then(serde_json::Value::as_u64),
+            process_rows: u32_vec("process_rows"),
+            thread_rows: u32_vec("thread_rows"),
+        })
+    }
+}
+
 fn ended(path: &Path) -> Option<u64> {
     (path.extension()? == EXTENSION)
         .then_some(())
@@ -98,29 +213,110 @@ impl Profile {
         })
     }
 
-    /// Merge multiple independent recordings (such as `--repeat` or
-    /// `--repeat` runs) into a single aggregate profile, summing additive
-    /// PMU hardware counters and cycle-weighting `TopDown` L1 percentages.
+    /// Returns the persisted per-repetition metadata for a `--repeat` capture,
+    /// or `None` for single-run or older merged captures that predate per-run records.
+    #[must_use]
+    pub fn run_records(&self) -> Option<Vec<RunRecord>> {
+        let raw = self.setting("run records")?;
+        let arr = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+        let records: Option<Vec<RunRecord>> =
+            arr.as_array()?.iter().map(RunRecord::from_json).collect();
+        records.filter(|records| !records.is_empty())
+    }
+
+    /// Returns the 1-indexed repetition record, if available.
+    #[must_use]
+    pub fn run_record(&self, index: u32) -> Option<RunRecord> {
+        self.run_records()?
+            .into_iter()
+            .find(|record| record.index == index)
+    }
+
+    /// Merge multiple independent recordings (such as `--repeat` runs) into a
+    /// single aggregate profile, summing additive PMU hardware counters and
+    /// cycle-weighting `TopDown` L1 percentages.
+    pub fn merge_runs(profiles: &[Self]) -> Result<Self, ProfileFileError> {
+        let pairs: Vec<(&Self, RunMeta)> = profiles
+            .iter()
+            .map(|profile| (profile, RunMeta::default()))
+            .collect();
+        Self::merge_runs_with_meta(&pairs)
+    }
+
+    /// Like [`Self::merge_runs`], preserving per-repetition wall duration,
+    /// exit status, interruption state, counters, and remapped thread rows so
+    /// individual repetitions can be inspected or selected later.
     #[expect(
         clippy::cast_precision_loss,
-        reason = "TopDown L1 cycle-weighted averages need no more precision than f64's"
+        clippy::too_many_lines,
+        reason = "aggregates per-run records, PMU counters, and TopDown L1 averages"
     )]
-    pub fn merge_runs(profiles: &[Self]) -> Result<Self, ProfileFileError> {
+    pub fn merge_runs_with_meta(runs: &[(&Self, RunMeta)]) -> Result<Self, ProfileFileError> {
         use super::pmu_keys;
 
-        let Some((first, rest)) = profiles.split_first() else {
+        let Some(((first, first_meta), rest)) = runs.split_first() else {
             return Err(ProfileFileError::Invalid(
                 "cannot merge zero profiles".to_owned(),
             ));
         };
-        if rest.is_empty() {
-            return Ok(first.clone());
+        if rest.is_empty() && first_meta.wall_ns.is_none() && first_meta.exit_code.is_none() {
+            return Ok((*first).clone());
         }
 
         let mut builder = CaptureBuilder::new();
-        for profile in profiles {
-            builder.absorb(&profile.capture);
+        let mut records: Vec<RunRecord> = Vec::with_capacity(runs.len());
+        let mut next_index = 1_u32;
+
+        for &(profile, meta) in runs {
+            let remap = builder.absorb_run(&profile.capture);
+            if let Some(existing_records) = profile.run_records() {
+                for mut rec in existing_records {
+                    rec.index = next_index;
+                    next_index = next_index.saturating_add(1);
+                    rec.process_rows = rec
+                        .process_rows
+                        .into_iter()
+                        .filter_map(|row| remap.processes().get(row as usize).copied())
+                        .collect();
+                    rec.thread_rows = rec
+                        .thread_rows
+                        .into_iter()
+                        .filter_map(|row| remap.threads().get(row as usize).copied())
+                        .collect();
+                    records.push(rec);
+                }
+            } else {
+                let mut process_rows = remap.processes().to_vec();
+                process_rows.sort_unstable();
+                process_rows.dedup();
+                let mut thread_rows = remap.threads().to_vec();
+                thread_rows.sort_unstable();
+                thread_rows.dedup();
+                records.push(RunRecord {
+                    index: next_index,
+                    wall_ns: meta.wall_ns,
+                    weight: profile.total_weight(),
+                    sampled_cpu_ns: profile.sampled_cpu(),
+                    counted_cpu_ns: profile.counted(),
+                    samples: u64::try_from(profile.samples()).unwrap_or(u64::MAX),
+                    exit_code: meta.exit_code,
+                    signal: meta.signal,
+                    interrupted: meta.interrupted,
+                    included: true,
+                    cycles: profile
+                        .setting(pmu_keys::CYCLES)
+                        .and_then(|v| v.parse::<u64>().ok()),
+                    instructions: profile
+                        .setting(pmu_keys::INSTRUCTIONS)
+                        .and_then(|v| v.parse::<u64>().ok()),
+                    process_rows,
+                    thread_rows,
+                });
+                next_index = next_index.saturating_add(1);
+            }
         }
+
+        let profiles: Vec<&Self> = runs.iter().map(|&(p, _)| p).collect();
 
         for key in [
             pmu_keys::CYCLES,
@@ -132,7 +328,7 @@ impl Profile {
         ] {
             let mut sum = 0_u64;
             let mut found = false;
-            for profile in profiles {
+            for profile in &profiles {
                 if let Some(value) = profile.setting(key).and_then(|v| v.parse::<u64>().ok()) {
                     sum = sum.saturating_add(value);
                     found = true;
@@ -154,7 +350,7 @@ impl Profile {
         ] {
             let mut weighted = 0.0_f64;
             let mut total_weight = 0.0_f64;
-            for profile in profiles {
+            for profile in &profiles {
                 let Some(pct) = profile.setting(key).and_then(|v| v.parse::<f64>().ok()) else {
                     continue;
                 };
@@ -184,7 +380,7 @@ impl Profile {
         }
 
         let mut run_weights: Vec<u64> = Vec::with_capacity(profiles.len());
-        for profile in profiles {
+        for profile in &profiles {
             if let Some(existing) = profile.setting("run weights") {
                 let parsed: Option<Vec<u64>> = existing
                     .split(',')
@@ -206,13 +402,18 @@ impl Profile {
         builder.setting("run weights", &weights_text);
         builder.setting("runs", &run_weights.len().to_string());
 
+        let serialized = serde_json::Value::Array(records.iter().map(RunRecord::to_json).collect());
+        if let Ok(records_json) = serde_json::to_string(&serialized) {
+            builder.setting("run records", &records_json);
+        }
+
         for (counter_key, per_run_key) in [
             (pmu_keys::CYCLES, "run cycles"),
             (pmu_keys::INSTRUCTIONS, "run instructions"),
         ] {
             let mut per_run: Vec<u64> = Vec::with_capacity(profiles.len());
             let mut all_present = true;
-            for profile in profiles {
+            for profile in &profiles {
                 if let Some(existing) = profile.setting(per_run_key) {
                     let parsed: Option<Vec<u64>> = existing
                         .split(',')

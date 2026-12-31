@@ -1447,3 +1447,167 @@ fn coverage_message_matches_legacy_scaled_and_fresh_kernel_row_captures() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn inspect_and_select_individual_repetitions_including_outliers_failures_and_legacy() {
+    use microscope_engine::profiler::RunMeta;
+
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-repetitions-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let make_run = |func: &str, addr: u64, weight_ns: u64, cycles: u64| {
+        let mut cap = CaptureFixture::new();
+        cap.setting("weight", "nanoseconds");
+        cap.setting(pmu_keys::CYCLES, &cycles.to_string());
+        cap.builder_mut()
+            .count(AccountKind::Counted as u32, weight_ns);
+        cap.builder_mut()
+            .count(AccountKind::SampledCpu as u32, weight_ns);
+        let thread = cap.default_thread();
+        let module = cap.module("/app/workload", None, [0xab; 16], 4096);
+        let frame = cap.builder_mut().frame(FrameKind::Native, module, addr, 0);
+        cap.builder_mut().symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: func,
+                file: Some("workload.rs"),
+                line: 10,
+                column: 0,
+                declared: None,
+                role: role_number(CodeRole::Ordinary),
+            }],
+        );
+        let stack = cap.stack(&[frame]);
+        cap.sample(thread, 1_000, weight_ns, stack);
+        to_profile(cap)
+    };
+
+    // Fixture with runs of 1s, 1s, and 10s (third run slow & exited non-zero).
+    let r1 = make_run("fast_path", 0x1000, 1_000_000_000, 2_000_000_000);
+    let r2 = make_run("fast_path", 0x1000, 1_000_000_000, 2_000_000_000);
+    let r3 = make_run("slow_spike", 0x2000, 10_000_000_000, 20_000_000_000);
+
+    let merged = Profile::merge_runs_with_meta(&[
+        (
+            &r1,
+            RunMeta {
+                wall_ns: Some(1_050_000_000),
+                exit_code: Some(0),
+                signal: None,
+                interrupted: false,
+            },
+        ),
+        (
+            &r2,
+            RunMeta {
+                wall_ns: Some(1_020_000_000),
+                exit_code: Some(0),
+                signal: None,
+                interrupted: false,
+            },
+        ),
+        (
+            &r3,
+            RunMeta {
+                wall_ns: Some(10_100_000_000),
+                exit_code: Some(2),
+                signal: None,
+                interrupted: true,
+            },
+        ),
+    ])
+    .unwrap();
+    let multi_path = dir.join("multi.usprof");
+    merged.write(&multi_path).unwrap();
+
+    let run_cli = |extra: &[&str]| -> String {
+        let mut argv = vec!["microscope", multi_path.to_str().unwrap()];
+        argv.extend_from_slice(extra);
+        let args = parse_report(&argv);
+        let mut out = Vec::new();
+        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    // --runs lists all 3 runs, 12s total, 4s mean, 1s median, failed & interrupted run 3.
+    let runs_text = run_cli(&["--runs"]);
+    assert!(
+        runs_text.contains("total 12.000 s")
+            && runs_text.contains("mean 4.000 s")
+            && runs_text.contains("median 1.000 s")
+            && runs_text.contains("10.000 s")
+            && runs_text.contains("exit 2, interrupted")
+            && runs_text.contains("Contributing runs: [1, 2, 3]")
+            && runs_text.contains("Failed runs: [3]"),
+        "{runs_text}"
+    );
+
+    // Selecting --iteration 3 isolates slow_spike (10s) and excludes fast_path.
+    let iter3 = run_cli(&["--iteration", "3"]);
+    assert!(
+        iter3.contains("slow_spike") && !iter3.contains("fast_path"),
+        "{iter3}"
+    );
+
+    // Comparing two repetitions within the same file (--base-iteration 1 --iteration 3).
+    let cmp_1_3 = run_cli(&["--base-iteration", "1", "--iteration", "3"]);
+    assert!(
+        cmp_1_3.contains("slow_spike") && cmp_1_3.contains("fast_path"),
+        "{cmp_1_3}"
+    );
+
+    // JSON exposes repetitions array with exact stats and statuses.
+    let doc: serde_json::Value = serde_json::from_str(&run_cli(&["--json"])).unwrap();
+    assert_eq!(doc["repetitions"]["recoverable"], true);
+    assert_eq!(doc["repetitions"]["total"], 12_000_000_000_u64);
+    assert_eq!(doc["repetitions"]["mean"], 4_000_000_000.0);
+    assert_eq!(doc["repetitions"]["median"], 1_000_000_000.0);
+    assert_eq!(doc["repetitions"]["records"].as_array().unwrap().len(), 3);
+    assert_eq!(doc["repetitions"]["failed_runs"], serde_json::json!([3]));
+    assert_eq!(
+        doc["repetitions"]["interrupted_runs"],
+        serde_json::json!([3])
+    );
+
+    // Legacy merged recording without "run records" reports unrecoverability explicitly.
+    let mut legacy = CaptureFixture::new();
+    legacy.setting("weight", "nanoseconds");
+    legacy.setting("runs", "3");
+    legacy.setting("run weights", "1000000000,1000000000,10000000000");
+    legacy.sample_stack(&["work"], 12_000_000_000);
+    let legacy_path = write_profile_file(legacy, &dir, "legacy_multi.usprof");
+    let legacy_args = parse_report(&["microscope", legacy_path.to_str().unwrap(), "--runs"]);
+    let mut legacy_out = Vec::new();
+    super::render::render_report(
+        &legacy_args,
+        super::super::terminal::ColorChoice::Never,
+        &mut legacy_out,
+    )
+    .unwrap();
+    let legacy_text = String::from_utf8(legacy_out).unwrap();
+    assert!(
+        legacy_text.contains("cannot be recovered") && legacy_text.contains("mean 4.000 s"),
+        "{legacy_text}"
+    );
+    let select_err = super::render::render_report(
+        &parse_report(&[
+            "microscope",
+            legacy_path.to_str().unwrap(),
+            "--iteration",
+            "1",
+        ]),
+        super::super::terminal::ColorChoice::Never,
+        &mut Vec::new(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(select_err.contains("cannot be recovered"), "{select_err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -17,7 +17,7 @@ use serde::Serialize;
 use super::calls::{FilteredSyscalls, syscall_display_name};
 use super::diagnostics::{
     ComparisonAnalysis, ComparisonInput, CoverageAccounting, Diagnostic, NormalizationBasis,
-    RunSpread,
+    RepetitionsReport, RunSpread,
 };
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
 use super::render::{ThreadSelection, stack_copy_hint};
@@ -68,6 +68,8 @@ pub struct ProfileReportData {
     pub metadata: JsonMetadata,
     pub coverage: CoverageAccounting,
     pub runs: RunSpread,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repetitions: Option<RepetitionsReport>,
     pub hardware_counters: HardwareCounters,
     pub functions: Vec<JsonFunction>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1218,6 +1220,7 @@ impl ProfileReportData {
             options.metric,
             query.threads.is_some(),
         );
+        let repetitions = RepetitionsReport::from_profile(profile, &raw_unit);
         let functions = build_functions(
             keys,
             &raw_costs,
@@ -1275,6 +1278,7 @@ impl ProfileReportData {
             metadata: meta,
             coverage,
             runs,
+            repetitions,
             hardware_counters: hw,
             functions,
             syscalls,

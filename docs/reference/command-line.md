@@ -648,9 +648,12 @@ microscope profile [OPTIONS] [FILE]
 - `--syscalls`: Print the system calls the recording kept, in the order they returned.
 - `--syscall-filter <FILTER>`: Print only the system calls FILTER keeps: `trace=openat status=failed`, with expressions separated by spaces. Implies --syscalls.
 - `--summary`: Requires --syscalls (or --syscall-filter). Print a table of system calls and their sites instead of the call log.
+- `--runs`: List each repetition recorded with `--repeat` (duration, CPU time, samples, coverage, exit status, and counters) plus summary spread.
 
 **Filter**
 
+- `--iteration <N>`: Select 1-indexed repetition N from a `--repeat` recording.
+- `--base-iteration <N>`: Select 1-indexed repetition N as the baseline (from `--base`, or from this file when `--base` is omitted and `--iteration` is given).
 - `--pid <PID>`: Report only the samples of process PID; repeatable.
 - `--tid <TID>`: Report only the samples of thread TID; repeatable.
 - `--command <TEXT>`: Report only processes whose command line or recorded comm holds TEXT, in the --base profile too, as `--command type=renderer`.

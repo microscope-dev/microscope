@@ -562,6 +562,34 @@ pub struct ReportArgs {
     #[arg(long, help_heading = "View")]
     pub(super) summary: bool,
 
+    /// List each repetition recorded with `--repeat` (duration, CPU time,
+    /// samples, coverage, exit status, and counters) plus summary spread.
+    #[arg(
+        long,
+        conflicts_with_all = ["base", "syscalls", "syscall_filter", "disassemble", "tree", "focus", "pprof"],
+        help_heading = "View"
+    )]
+    pub(super) runs: bool,
+
+    /// Select 1-indexed repetition N from a `--repeat` recording.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help_heading = "Filter"
+    )]
+    pub(super) iteration: Option<u32>,
+
+    /// Select 1-indexed repetition N as the baseline (from `--base`, or from
+    /// this file when `--base` is omitted and `--iteration` is given).
+    #[arg(
+        long = "base-iteration",
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..),
+        help_heading = "Filter"
+    )]
+    pub(super) base_iteration: Option<u32>,
+
     /// Report only the samples of process PID; repeatable.
     #[arg(
         long,
@@ -861,6 +889,9 @@ impl ReportArgs {
             syscalls: false,
             syscall_filter: None,
             summary: false,
+            runs: false,
+            iteration: None,
+            base_iteration: None,
             pid: Vec::new(),
             tid: Vec::new(),
             command: None,

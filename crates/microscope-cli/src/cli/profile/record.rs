@@ -618,13 +618,28 @@ fn record_launched(
     }
 
     let started = std::time::Instant::now();
-    let mut runs = Vec::new();
+    let mut runs: Vec<(Profile, microscope_engine::profiler::RunMeta)> = Vec::new();
     let status = loop {
+        let iter_started = std::time::Instant::now();
         let recording =
             microscope_engine::profiler::record_watched(build_command(), &run_options, watch)?;
+        let wall_ns = u64::try_from(iter_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let status = recording.status;
-        runs.push(recording.profile);
-        if !status.success() || stop.load(Ordering::Relaxed) {
+        let interrupted = stop.load(Ordering::Relaxed);
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(not(unix))]
+        let signal = None;
+        runs.push((
+            recording.profile,
+            microscope_engine::profiler::RunMeta {
+                wall_ns: Some(wall_ns),
+                exit_code: status.code(),
+                signal,
+                interrupted,
+            },
+        ));
+        if !status.success() || interrupted {
             break status;
         }
         let enough = match args.repeat {
@@ -645,7 +660,9 @@ fn record_launched(
         eprintln!("microscope: {note}");
     }
     let code = exit_status_code(status);
-    let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
+    let refs: Vec<(&Profile, microscope_engine::profiler::RunMeta)> =
+        runs.iter().map(|(p, meta)| (p, *meta)).collect();
+    let mut profile = Profile::merge_runs_with_meta(&refs).context("merging repeated runs")?;
     if defer_symbols {
         profile.symbolize(debug_files);
     }

@@ -43,6 +43,16 @@ impl Remap {
     pub fn process(&self, id: u32) -> u32 {
         Self::get(&self.processes, id)
     }
+
+    #[must_use]
+    pub fn processes(&self) -> &[u32] {
+        &self.processes
+    }
+
+    #[must_use]
+    pub fn threads(&self) -> &[u32] {
+        &self.threads
+    }
 }
 
 /// Stateless merger that absorbs validated [`Capture`] recordings into a
@@ -53,8 +63,23 @@ pub struct CaptureMerger;
 
 impl CaptureMerger {
     pub fn absorb(recorder: &mut CaptureRecorder, capture: &Capture) -> Remap {
+        Self::absorb_with_policy(recorder, capture, true)
+    }
+
+    /// Like [`Self::absorb`], but keeps processes and threads distinct from
+    /// earlier absorbed captures so independent `--repeat` runs never coalesce
+    /// even if PIDs or synthetic timestamps match.
+    pub fn absorb_run(recorder: &mut CaptureRecorder, capture: &Capture) -> Remap {
+        Self::absorb_with_policy(recorder, capture, false)
+    }
+
+    fn absorb_with_policy(
+        recorder: &mut CaptureRecorder,
+        capture: &Capture,
+        coalesce_processes: bool,
+    ) -> Remap {
         let mut map = Remap::default();
-        absorb_identities(recorder, capture, &mut map);
+        absorb_identities(recorder, capture, &mut map, coalesce_processes);
         absorb_settings(recorder, capture, &map);
         absorb_code(recorder, capture, &mut map);
         absorb_rows(recorder, capture, &map);
@@ -104,7 +129,12 @@ fn absorb_settings(recorder: &mut CaptureRecorder, capture: &Capture, map: &Rema
     }
 }
 
-fn absorb_identities(recorder: &mut CaptureRecorder, capture: &Capture, map: &mut Remap) {
+fn absorb_identities(
+    recorder: &mut CaptureRecorder,
+    capture: &Capture,
+    map: &mut Remap,
+    coalesce_processes: bool,
+) {
     for module in &capture.modules {
         let path = capture.string(module.path);
         let build_id = (module.build_id != NONE).then(|| capture.string(module.build_id));
@@ -113,11 +143,13 @@ fn absorb_identities(recorder: &mut CaptureRecorder, capture: &Capture, map: &mu
     }
 
     for process in &capture.processes {
-        let found = recorder.processes.iter().position(|existing| {
-            existing.pid == process.pid
-                && overlap((existing.start, existing.end), (process.start, process.end))
+        let found = coalesce_processes.then(|| {
+            recorder.processes.iter().position(|existing| {
+                existing.pid == process.pid
+                    && overlap((existing.start, existing.end), (process.start, process.end))
+            })
         });
-        let row = if let Some(found) = found {
+        let row = if let Some(Some(found)) = found {
             index(found)
         } else {
             let name = copy_string(recorder, capture, process.name);
@@ -132,13 +164,15 @@ fn absorb_identities(recorder: &mut CaptureRecorder, capture: &Capture, map: &mu
 
     for thread in &capture.threads {
         let process = Remap::get(&map.processes, thread.process);
-        let found = recorder.threads.iter().position(|existing| {
-            existing.process == process
-                && existing.tid == thread.tid
-                && overlap((existing.start, existing.end), (thread.start, thread.end))
+        let found = coalesce_processes.then(|| {
+            recorder.threads.iter().position(|existing| {
+                existing.process == process
+                    && existing.tid == thread.tid
+                    && overlap((existing.start, existing.end), (thread.start, thread.end))
+            })
         });
         let name = copy_string(recorder, capture, thread.name);
-        let row = if let Some(found) = found {
+        let row = if let Some(Some(found)) = found {
             index(found)
         } else {
             recorder.threads.push(Thread {

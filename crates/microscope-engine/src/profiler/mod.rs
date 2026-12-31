@@ -14,6 +14,7 @@ pub(crate) mod probes;
 mod record;
 
 mod segments;
+pub use segments::{RunMeta, RunRecord};
 mod session;
 mod syscall_trace;
 pub use crate::analysis::inspect::{

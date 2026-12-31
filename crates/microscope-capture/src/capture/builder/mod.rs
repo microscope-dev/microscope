@@ -983,6 +983,10 @@ impl CaptureRecorder {
     pub fn absorb(&mut self, capture: &Capture) -> Remap {
         CaptureMerger::absorb(self, capture)
     }
+
+    pub fn absorb_run(&mut self, capture: &Capture) -> Remap {
+        CaptureMerger::absorb_run(self, capture)
+    }
 }
 
 pub(super) fn index(position: usize) -> u32 {

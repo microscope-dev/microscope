@@ -979,3 +979,256 @@ fn collect_compatibility(
 
     findings
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepetitionRow {
+    pub index: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_ns: Option<u64>,
+    pub weight: u64,
+    pub unit: String,
+    pub samples: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_pct: Option<f64>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    pub interrupted: bool,
+    pub included: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepetitionsReport {
+    pub runs: usize,
+    pub recoverable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+    pub unit: String,
+    pub total: u64,
+    pub mean: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub median: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stddev: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contributing_runs: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed_runs: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub interrupted_runs: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<RepetitionRow>,
+}
+
+pub fn run_status_label(exit_code: Option<i32>, signal: Option<i32>, interrupted: bool) -> String {
+    let base = match (exit_code, signal) {
+        (Some(0), _) => "ok (0)".to_owned(),
+        (Some(code), _) => format!("exit {code}"),
+        (None, Some(sig)) => format!("signal {sig}"),
+        (None, None) => "unknown".to_owned(),
+    };
+    if interrupted {
+        format!("{base}, interrupted")
+    } else {
+        base
+    }
+}
+
+impl RepetitionsReport {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "summary coverage and spread statistics need f64 precision"
+    )]
+    #[must_use]
+    pub fn from_profile(profile: &Profile, unit: &str) -> Option<Self> {
+        let count = run_count(profile);
+        let records = profile.run_records();
+        if count <= 1 && records.is_none() {
+            return None;
+        }
+        let spread = RunSpread::for_profile(
+            profile,
+            unit,
+            profile.total_weight(),
+            Source::Samples,
+            None,
+            None,
+            false,
+        );
+        let Some(raw_records) = records else {
+            return Some(Self {
+                runs: count,
+                recoverable: false,
+                unavailable_reason: Some(
+                    "individual repetitions cannot be recovered from this older merged recording \
+                     (it stores only aggregate run weights); re-record with a current build of \
+                     microscope to inspect or select individual runs"
+                        .to_owned(),
+                ),
+                unit: unit.to_owned(),
+                total: spread.total,
+                mean: spread.mean,
+                median: spread.median,
+                stddev: spread.stddev,
+                min: spread.min,
+                max: spread.max,
+                contributing_runs: Vec::new(),
+                failed_runs: Vec::new(),
+                interrupted_runs: Vec::new(),
+                records: Vec::new(),
+            });
+        };
+
+        let mut contributing_runs = Vec::new();
+        let mut failed_runs = Vec::new();
+        let mut interrupted_runs = Vec::new();
+        let mut rows = Vec::with_capacity(raw_records.len());
+        for rec in raw_records {
+            if rec.included {
+                contributing_runs.push(rec.index);
+            }
+            if rec.exit_code.is_some_and(|c| c != 0) || rec.signal.is_some() {
+                failed_runs.push(rec.index);
+            }
+            if rec.interrupted {
+                interrupted_runs.push(rec.index);
+            }
+            let coverage_pct = (rec.counted_cpu_ns > 0).then(|| {
+                (rec.sampled_cpu_ns as f64 * 100.0 / rec.counted_cpu_ns as f64).min(100.0)
+            });
+            rows.push(RepetitionRow {
+                index: rec.index,
+                wall_ns: rec.wall_ns,
+                weight: rec.weight,
+                unit: unit.to_owned(),
+                samples: rec.samples,
+                coverage_pct,
+                status: run_status_label(rec.exit_code, rec.signal, rec.interrupted),
+                exit_code: rec.exit_code,
+                signal: rec.signal,
+                interrupted: rec.interrupted,
+                included: rec.included,
+                cycles: rec.cycles,
+                instructions: rec.instructions,
+            });
+        }
+        let weights: Vec<u64> = rows.iter().map(|r| r.weight).collect();
+        let total: u64 = weights.iter().copied().sum();
+        let (mean, stddev, min, max, median) = spread_stats(&weights);
+        Some(Self {
+            runs: rows.len(),
+            recoverable: true,
+            unavailable_reason: None,
+            unit: unit.to_owned(),
+            total,
+            mean,
+            median: Some(median),
+            stddev,
+            min: Some(min),
+            max: Some(max),
+            contributing_runs,
+            failed_runs,
+            interrupted_runs,
+            records: rows,
+        })
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "summary display values are non-negative"
+    )]
+    pub fn write_text(&self, out: &mut impl std::io::Write) -> anyhow::Result<()> {
+        let fmt = |v: u64| format_weight(v.into(), &self.unit, false);
+        let fmt_f = |v: f64| format_weight((v.round() as u64).into(), &self.unit, false);
+        writeln!(
+            out,
+            "Repetitions: {} runs (total {}, mean {}, median {}{})",
+            self.runs,
+            fmt(self.total),
+            fmt_f(self.mean),
+            self.median.map_or_else(|| "n/a".to_owned(), fmt_f),
+            match (self.min, self.max) {
+                (Some(lo), Some(hi)) => format!(", range {}..{}", fmt(lo), fmt(hi)),
+                _ => String::new(),
+            }
+        )?;
+        if let Some(reason) = &self.unavailable_reason {
+            writeln!(out, "Note: {reason}.")?;
+            return Ok(());
+        }
+        let contrib = self
+            .contributing_runs
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "Contributing runs: [{contrib}]")?;
+        if !self.failed_runs.is_empty() {
+            let failed = self
+                .failed_runs
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "Failed runs: [{failed}]")?;
+        }
+        if !self.interrupted_runs.is_empty() {
+            let interrupted = self
+                .interrupted_runs
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(out, "Interrupted runs: [{interrupted}]")?;
+        }
+        writeln!(out)?;
+        let mut table = crate::present::table::Table::new(vec![
+            crate::present::table::Column::right("run"),
+            crate::present::table::Column::right("wall"),
+            crate::present::table::Column::right("cpu/weight"),
+            crate::present::table::Column::right("samples"),
+            crate::present::table::Column::right("coverage"),
+            crate::present::table::Column::right("cycles"),
+            crate::present::table::Column::right("instructions"),
+            crate::present::table::Column::left("status"),
+        ]);
+        for row in &self.records {
+            let wall = row.wall_ns.map_or_else(
+                || "-".to_owned(),
+                |ns| format_weight(ns.into(), "nanoseconds", false),
+            );
+            let cov = row
+                .coverage_pct
+                .map_or_else(|| "-".to_owned(), |p| format!("{p:.0}%"));
+            let cycles = row
+                .cycles
+                .map_or_else(|| "-".to_owned(), |c| super::report::grouped(u128::from(c)));
+            let insns = row
+                .instructions
+                .map_or_else(|| "-".to_owned(), |i| super::report::grouped(u128::from(i)));
+            table.row(vec![
+                row.index.to_string(),
+                wall,
+                fmt(row.weight),
+                row.samples.to_string(),
+                cov,
+                cycles,
+                insns,
+                row.status.clone(),
+            ]);
+        }
+        writeln!(out, "{}", table.render())?;
+        Ok(())
+    }
+}

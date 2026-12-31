@@ -587,6 +587,39 @@ pub(super) fn summary(
     if !filtered {
         wrapper_exec_hint(profile, selected_event, total, unit, out)?;
         coverage(profile, sample_count, unit, lost, out)?;
+        if let Some(reps) = super::diagnostics::RepetitionsReport::from_profile(profile, unit) {
+            let fmt = |v: u64| report::format_weight(v.into(), unit, false);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "summary mean/median are non-negative"
+            )]
+            let fmt_f = |v: f64| report::format_weight((v.round() as u64).into(), unit, false);
+            writeln!(
+                out,
+                "Repetitions ({} runs): total {}, mean {}, median {}{}.{}",
+                reps.runs,
+                fmt(reps.total),
+                fmt_f(reps.mean),
+                reps.median.map_or_else(|| "n/a".to_owned(), fmt_f),
+                match (reps.min, reps.max) {
+                    (Some(lo), Some(hi)) => format!(", range {}..{}", fmt(lo), fmt(hi)),
+                    _ => String::new(),
+                },
+                if reps.recoverable {
+                    " Use --runs or --iteration N to inspect individual runs."
+                } else {
+                    " Individual runs cannot be recovered from this older merged capture."
+                }
+            )?;
+            if !reps.failed_runs.is_empty() || !reps.interrupted_runs.is_empty() {
+                writeln!(
+                    out,
+                    "Note: failed runs {:?}, interrupted runs {:?} remain included in this capture.",
+                    reps.failed_runs, reps.interrupted_runs
+                )?;
+            }
+        }
     }
     let event = selected_event.unwrap_or(0);
     if let Some(starved) = without_a_counter(profile, event) {
