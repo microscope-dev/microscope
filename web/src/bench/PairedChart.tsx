@@ -230,7 +230,7 @@ export function PairedChart(props: Props) {
         <svg
           class={styles.chartSvg}
           viewBox={`0 0 ${distW} ${distH}`}
-          role="img"
+          role="group"
           aria-label="Wall-time run distribution for baseline and candidate"
         >
           <text x={dPadL} y={14} class={styles.dirFaster} text-anchor="start">
@@ -328,7 +328,7 @@ export function PairedChart(props: Props) {
           {/* Individual run dots for baseline and candidate */}
           <For each={usablePairs()}>
             {(pair, idx) => {
-              const jitter = ((idx() % 5) - 2) * 3.8;
+              const jitter = () => ((idx() % 5) - 2) * 3.8;
               const selected = () => activePairIdx() === pair.pair_index;
               const baseNs = perWork(pair.baseline.wall_ns, pair.work_count);
               const candNs = perWork(pair.candidate.wall_ns, pair.work_count);
@@ -336,7 +336,7 @@ export function PairedChart(props: Props) {
                 <>
                   <circle
                     cx={distX(baseNs)}
-                    cy={baseLaneY + jitter}
+                    cy={baseLaneY + jitter()}
                     r={selected() ? 4.5 : 2.6}
                     tabindex="0"
                     role="button"
@@ -356,7 +356,7 @@ export function PairedChart(props: Props) {
                   </circle>
                   <circle
                     cx={distX(candNs)}
-                    cy={candLaneY + jitter}
+                    cy={candLaneY + jitter()}
                     r={selected() ? 4.5 : 2.6}
                     tabindex="0"
                     role="button"
@@ -431,7 +431,7 @@ export function PairedChart(props: Props) {
         <svg
           class={styles.chartSvg}
           viewBox={`0 0 ${runW} ${runH}`}
-          role="img"
+          role="group"
           aria-label="Baseline and candidate wall time across run order"
         >
           {/* Horizontal gridlines & Y ticks */}

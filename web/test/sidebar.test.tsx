@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import { isFoldKey, setFolded } from "../src/shell/fold";
+import {
+  folded as isSidebarFolded,
+  isFoldKey,
+  restoreFolded,
+  setFolded,
+  setFoldedTransient,
+} from "../src/shell/fold";
 import { type MockCloudOptions, mountApp, navigateTo } from "./cloud-api";
 import { act, expectAccessible } from "./render";
 
@@ -153,6 +159,25 @@ test("Ctrl+K collapses sidebar on standard pages and signed-out [ is a no-op", a
     .toBeVisible();
   await userEvent.keyboard("[[");
   expect(localStorage.getItem("microscope-sidebar")).toBeNull();
+});
+
+test("transient sidebar fold collapses without touching storage and restores saved state", () => {
+  localStorage.clear();
+  act(() => setFolded(false));
+  expect(isSidebarFolded()).toBe(false);
+
+  act(() => setFoldedTransient(true));
+  expect(isSidebarFolded()).toBe(true);
+  expect(localStorage.getItem("microscope-sidebar")).toBe("open");
+
+  act(() => restoreFolded());
+  expect(isSidebarFolded()).toBe(false);
+
+  // Explicit user toggle during transient fold updates saved state.
+  act(() => setFoldedTransient(true));
+  act(() => setFolded(false));
+  act(() => restoreFolded());
+  expect(isSidebarFolded()).toBe(false);
 });
 
 test.each([

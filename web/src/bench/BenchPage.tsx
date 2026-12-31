@@ -219,9 +219,9 @@ export function BenchPage() {
     }
     const exp = cand?.profile_explanation;
     const profileReady = Boolean(exp?.available && exp.baseline_profile && exp.candidate_profile);
-    if (!profileReady || (tab() === "disassembly" && !first)) {
-      setTab("overview");
-    }
+    setTab((current) =>
+      !profileReady || (current === "disassembly" && !first) ? "overview" : current,
+    );
   });
 
   const activeView = createMemo(() => {
@@ -349,7 +349,12 @@ export function BenchPage() {
                 <h2>Parameter sweep matrix ({sw().cases.length} cases)</h2>
                 <span class={styles.muted}>Select a row to inspect its wall-time distribution</span>
               </div>
-              <div class={styles.tableWrap}>
+              <div
+                class={styles.tableWrap}
+                // Scrollable table wrapper takes focus so keyboard users can scroll wide tables.
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                tabindex="0"
+              >
                 <table class={styles.table}>
                   <thead>
                     <tr>
@@ -606,7 +611,12 @@ export function BenchPage() {
                               )
                             </span>
                           </div>
-                          <div class={styles.tableWrap}>
+                          <div
+                            class={styles.tableWrap}
+                            // Scrollable table wrapper takes focus so keyboard users can scroll wide tables.
+                            // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                            tabindex="0"
+                          >
                             <table class={styles.table}>
                               <thead>
                                 <tr>
@@ -716,7 +726,12 @@ export function BenchPage() {
                                 when={exp().available && exp().top_changes.length > 0}
                                 fallback={<p class={styles.muted}>{exp().note}</p>}
                               >
-                                <div class={styles.tableWrap}>
+                                <div
+                                  class={styles.tableWrap}
+                                  // Scrollable table wrapper takes focus so keyboard users can scroll wide tables.
+                                  // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                                  tabindex="0"
+                                >
                                   <table class={styles.table}>
                                     <thead>
                                       <tr>
@@ -736,7 +751,8 @@ export function BenchPage() {
                                             row.share_before_pct,
                                             row.share_after_pct,
                                           );
-                                          const barWidth = `${Math.round((sharePct / maxProfileShare()) * 100)}%`;
+                                          const barWidth = () =>
+                                            `${Math.round((sharePct / maxProfileShare()) * 100)}%`;
                                           return (
                                             <tr>
                                               <td class={styles.mono}>{row.function}</td>
@@ -771,7 +787,7 @@ export function BenchPage() {
                                                           ? styles.shareFillGood
                                                           : styles.shareFillBad
                                                       }
-                                                      style={{ width: barWidth }}
+                                                      style={{ width: barWidth() }}
                                                     />
                                                   </div>
                                                   <span>

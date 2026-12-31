@@ -94,8 +94,8 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
       await expect(page.locator('circle[data-series="candidate"]')).toHaveCount(6);
       await expect(page.getByRole("region", { name: "Wall time by run" })).toBeVisible();
 
-      // Hovering a run dot updates the synchronized pair readout.
-      await page.locator('circle[data-series="baseline"]').first().hover();
+      // Focusing a run dot updates the synchronized pair readout.
+      await page.locator('circle[data-series="baseline"]').first().focus();
       await expect(page.getByTestId("bench-pair-readout")).toContainText("#1");
 
       // Human-friendly verification badge and metrics table.
