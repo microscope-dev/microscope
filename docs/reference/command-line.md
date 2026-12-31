@@ -282,6 +282,8 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 **Diagnosis**
 
 - `--profile <DIR>`: After timing completes, record separate follow-up CPU profiles of baseline and each candidate to explain where time changed. Optionally pass a directory (`--profile=DIR`) to save `.usprof` files there. Profiled runs never enter the timing samples.
+- `--tree`: Include a hierarchical call-tree diff (terminal equivalent of a flamegraph diff) from the follow-up profiles. Implies `--profile`.
+- `--disassemble <SYMBOL>`: Include an annotated disassembly diff from the follow-up profiles. Omit `=SYMBOL` to automatically disassemble the top changed function. Implies `--profile`.
 
 **Output**
 
@@ -317,6 +319,8 @@ microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
 microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
 microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
 microscope bench ./before ./after --profile --web
+microscope bench ./before ./after --tree --disassemble
+microscope bench show latest --tree --disassemble=hot_loop
 microscope bench show bench.json --threshold 5.0
 microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 ```
@@ -348,6 +352,8 @@ microscope bench show [OPTIONS] [FILE|RUN]
 
 - `--threshold <PERCENT>`: Re-evaluate every candidate's verdict against a new practical equivalence threshold percentage without re-running benchmarks.
 - `-v`, `--verbose`: Print full calibration breakdown, CI methodology, and environment diagnostics in text output.
+- `--tree`: Include a hierarchical call-tree diff from saved follow-up profiles.
+- `--disassemble <SYMBOL>`: Include an annotated disassembly diff from saved follow-up profiles. Omit `=SYMBOL` to automatically disassemble the top changed function.
 - `--json`: Print the (possibly re-evaluated) report as JSON to stdout.
 - `--markdown`: Print a GitHub-flavored Markdown summary table to stdout.
 - `-o`, `--output <FILE>`: Write the (possibly re-evaluated) JSON report to FILE.

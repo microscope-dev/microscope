@@ -145,6 +145,10 @@ pub struct ProfileExplanation {
     pub unmatched_symbols: usize,
     pub note: String,
     pub top_changes: Vec<ProfileDeltaRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_tree_diff: Option<super::inspect::CallTreeDiffJson>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disassembly_diff: Option<super::inspect::DisassemblyDiffJson>,
 }
 
 impl ProfileExplanation {
@@ -176,6 +180,8 @@ impl ProfileExplanation {
             unmatched_symbols: 0,
             note,
             top_changes: Vec::new(),
+            call_tree_diff: None,
+            disassembly_diff: None,
         }
     }
 }
@@ -376,6 +382,8 @@ pub fn explain_profile_diff(
         unmatched_symbols,
         note: "Follow-up profiles were recorded in a separate phase after timing; function costs are sampled estimates ranked by absolute own-cost change.".to_owned(),
         top_changes,
+        call_tree_diff: None,
+        disassembly_diff: None,
     }
 }
 

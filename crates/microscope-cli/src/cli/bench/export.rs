@@ -14,8 +14,11 @@ const FAST_INVOCATION_WARNING_NS: f64 = 5_000_000.0;
 const SPARK_CHARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct RenderOptions {
+pub struct RenderOptions<'a> {
     pub verbose: bool,
+    pub tree: bool,
+    /// `None` = disabled, `Some("")` = auto-pick top changed disassemblable symbol, `Some(sym)` = explicit symbol.
+    pub disassemble: Option<&'a str>,
 }
 
 pub(super) const fn verdict_role(verdict: Verdict) -> Role {
@@ -281,7 +284,7 @@ pub fn write_text_styled(
 pub fn write_text_styled_with(
     report: &BenchReport,
     renderer: &Renderer<'_>,
-    opts: RenderOptions,
+    opts: RenderOptions<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
     if opts.verbose {
@@ -521,7 +524,7 @@ fn write_candidate_block(
     base_name: &str,
     cand: &CandidateBenchReport,
     renderer: &Renderer<'_>,
-    opts: RenderOptions,
+    opts: RenderOptions<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
     let s = &cand.stats;
@@ -751,6 +754,28 @@ fn write_candidate_block(
             )?;
         }
     }
+
+    if opts.tree {
+        super::inspect::write_call_tree_diff(
+            cand.profile_explanation.as_ref(),
+            base_name,
+            cand_name,
+            renderer,
+            out,
+        )?;
+    }
+    if let Some(sym) = opts.disassemble {
+        let requested = (!sym.is_empty()).then_some(sym);
+        super::inspect::write_disassembly_diff(
+            cand.profile_explanation.as_ref(),
+            requested,
+            base_name,
+            cand_name,
+            renderer,
+            out,
+        )?;
+    }
+
     writeln!(out)?;
     Ok(())
 }
@@ -875,8 +900,8 @@ fn write_next_steps(
             let q_base = shell_quote(base);
             let q_after = shell_quote(after);
             hints.push(format!("microscope profile --base {q_base} {q_after}"));
-            if let Some(top) = exp.top_changes.first() {
-                let q_fn = shell_quote(&top.function);
+            if let Some((top_fn, _)) = super::inspect::pick_disassemble_target(exp, None) {
+                let q_fn = shell_quote(&top_fn);
                 hints.push(format!(
                     "microscope profile --base {q_base} {q_after} --disassemble {q_fn}"
                 ));

@@ -330,7 +330,7 @@ fn format_completed_sweep_line(
 pub fn write_sweep_text_styled(
     sweep: &BenchSweepReport,
     renderer: &Renderer<'_>,
-    opts: RenderOptions,
+    opts: RenderOptions<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
     let base_name = sweep
@@ -442,6 +442,35 @@ pub fn write_sweep_text_styled(
         }
     }
     writeln!(out, "{}", table.render())?;
+
+    if opts.tree || opts.disassemble.is_some() {
+        for case in &sweep.cases {
+            let case_base = case.report.baseline.display();
+            for cand in &case.report.candidates {
+                let cand_label = format!("{} [{}]", cand.candidate.display(), case.label);
+                if opts.tree {
+                    super::inspect::write_call_tree_diff(
+                        cand.profile_explanation.as_ref(),
+                        case_base,
+                        &cand_label,
+                        renderer,
+                        out,
+                    )?;
+                }
+                if let Some(sym) = opts.disassemble {
+                    let requested = (!sym.is_empty()).then_some(sym);
+                    super::inspect::write_disassembly_diff(
+                        cand.profile_explanation.as_ref(),
+                        requested,
+                        case_base,
+                        &cand_label,
+                        renderer,
+                        out,
+                    )?;
+                }
+            }
+        }
+    }
 
     if let Some(report_path) = &sweep.report_path {
         let quoted = shell_quote(report_path);

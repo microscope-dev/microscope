@@ -18,6 +18,8 @@ Examples:
   microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
   microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
   microscope bench ./before ./after --profile --web
+  microscope bench ./before ./after --tree --disassemble
+  microscope bench show latest --tree --disassemble=hot_loop
   microscope bench show bench.json --threshold 5.0
   microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 
@@ -157,6 +159,7 @@ pub enum BenchCommand {
 }
 
 #[derive(Debug, Clone, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "clap CLI flag struct")]
 #[command(after_help = BENCH_EXAMPLES, args_conflicts_with_subcommands = true)]
 pub struct BenchArgs {
     #[command(subcommand)]
@@ -388,6 +391,24 @@ pub struct BenchArgs {
     #[arg(long = "profile-dir", value_name = "DIR", hide = true)]
     pub profile_dir: Option<PathBuf>,
 
+    /// Include a hierarchical call-tree diff (terminal equivalent of a
+    /// flamegraph diff) from the follow-up profiles. Implies `--profile`.
+    #[arg(long, help_heading = "Diagnosis")]
+    pub tree: bool,
+
+    /// Include an annotated disassembly diff from the follow-up profiles.
+    /// Omit `=SYMBOL` to automatically disassemble the top changed function.
+    /// Implies `--profile`.
+    #[arg(
+        long,
+        value_name = "SYMBOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        help_heading = "Diagnosis"
+    )]
+    pub disassemble: Option<String>,
+
     /// Print full calibration breakdown, CI methodology, and environment
     /// diagnostics in text output.
     #[arg(short = 'v', long, help_heading = "Output")]
@@ -476,7 +497,19 @@ impl BenchArgs {
 
     #[must_use]
     pub const fn profile_enabled(&self) -> bool {
-        self.profile.is_some() || self.profile_dir.is_some()
+        self.profile.is_some()
+            || self.profile_dir.is_some()
+            || self.tree
+            || self.disassemble.is_some()
+    }
+
+    #[must_use]
+    pub fn render_options(&self) -> super::export::RenderOptions<'_> {
+        super::export::RenderOptions {
+            verbose: self.verbose,
+            tree: self.tree,
+            disassemble: self.disassemble.as_deref(),
+        }
     }
 
     #[must_use]

@@ -415,6 +415,8 @@ fn bench_show_rerenders_and_reevaluates_threshold_offline() {
             share_after_pct: 28.6,
             sampled_estimate: true,
         }],
+        call_tree_diff: None,
+        disassembly_diff: None,
     });
     std::fs::write(&saved_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
     let with_prof = super::show::load_artifact(&saved_path).unwrap();
@@ -503,6 +505,10 @@ fn parameter_sweep_runs_cartesian_product_and_renders_matrix() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies sparkline, SI formatting, and compact vs verbose report layout"
+)]
 fn tui_formatting_helpers_sparkline_si_and_verbose_toggle() {
     use super::export::{RenderOptions, fmt_si, render_pairs_sparkline, write_text_styled_with};
     use super::stats::{PairObservation, PairOrder, SideMeasurement};
@@ -585,7 +591,10 @@ fn tui_formatting_helpers_sparkline_si_and_verbose_toggle() {
     write_text_styled_with(
         &report,
         &Renderer::new(false),
-        RenderOptions { verbose: false },
+        RenderOptions {
+            verbose: false,
+            ..Default::default()
+        },
         &mut compact,
     )
     .unwrap();
@@ -601,13 +610,216 @@ fn tui_formatting_helpers_sparkline_si_and_verbose_toggle() {
     write_text_styled_with(
         &report,
         &Renderer::new(false),
-        RenderOptions { verbose: true },
+        RenderOptions {
+            verbose: true,
+            ..Default::default()
+        },
         &mut verbose,
     )
     .unwrap();
     let verbose_text = String::from_utf8(verbose).unwrap();
     assert!(verbose_text.contains("Primary metric"), "{verbose_text}");
     assert!(verbose_text.contains("Decision"), "{verbose_text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bench_tree_and_disassemble_flag_parsing_and_symbol_picker() {
+    use super::inspect::{is_disassemblable_symbol, pick_disassemble_target};
+    use super::report::{ProfileDeltaRow, ProfileExplanation};
+
+    // 1. Flag parsing: --tree and --disassemble imply --profile and don't swallow positional targets.
+    let tree_args = parse_bench(&["bench", "./before", "./after", "--tree"]);
+    assert!(tree_args.tree);
+    assert!(tree_args.profile_enabled());
+    assert!(tree_args.disassemble.is_none());
+
+    let bare_disasm = parse_bench(&["bench", "--disassemble", "./before", "./after"]);
+    assert_eq!(bare_disasm.disassemble.as_deref(), Some(""));
+    assert!(bare_disasm.profile_enabled());
+    let (base_t, cands_t) = bare_disasm.resolve_targets().unwrap();
+    assert_eq!(base_t.command, "./before");
+    assert_eq!(cands_t[0].command, "./after");
+
+    let named_disasm = parse_bench(&["bench", "./before", "./after", "--disassemble=work"]);
+    assert_eq!(named_disasm.disassemble.as_deref(), Some("work"));
+    assert!(named_disasm.profile_enabled());
+
+    let show_args = parse_bench(&["bench", "show", "latest", "--tree", "--disassemble=work"]);
+    let Some(super::BenchCommand::Show(sf)) = show_args.subcommand else {
+        panic!("expected Show subcommand");
+    };
+    assert!(sf.tree);
+    assert_eq!(sf.disassemble.as_deref(), Some("work"));
+
+    // 2. Symbol filtering skips synthetic frames and auto-picks first real function.
+    assert!(!is_disassemblable_symbol("[kernel, not sampled]"));
+    assert!(!is_disassemblable_symbol("[unknown]"));
+    assert!(!is_disassemblable_symbol("<inlined>"));
+    assert!(!is_disassemblable_symbol("0x4012a0"));
+    assert!(is_disassemblable_symbol("parse_json"));
+    assert!(is_disassemblable_symbol("std::vec::Vec::push"));
+
+    let make_row = |name: &str, base_name: Option<&str>| ProfileDeltaRow {
+        function: name.to_owned(),
+        base_name: base_name.map(str::to_owned),
+        status: "changed".to_owned(),
+        before_own_ns: 10_000_000.0,
+        after_own_ns: 5_000_000.0,
+        delta_own_ns: -5_000_000.0,
+        raw_before_own_ns: 10_000_000,
+        raw_after_own_ns: 5_000_000,
+        raw_delta_own_ns: -5_000_000,
+        share_before_pct: 50.0,
+        share_after_pct: 25.0,
+        sampled_estimate: true,
+    };
+    let synthetic_exp = ProfileExplanation {
+        available: true,
+        status: "available".to_owned(),
+        phase: "profile".to_owned(),
+        failure: None,
+        baseline_profile: None,
+        candidate_profile: None,
+        unit: "nanoseconds".to_owned(),
+        work_denominator: 1,
+        total_before_ns: 20_000_000.0,
+        total_after_ns: 10_000_000.0,
+        total_delta_ns: -10_000_000.0,
+        raw_total_before_ns: 20_000_000,
+        raw_total_after_ns: 10_000_000,
+        raw_total_delta_ns: -10_000_000,
+        unmatched_symbols: 0,
+        note: "synthetic".to_owned(),
+        top_changes: vec![
+            make_row("[kernel, not sampled]", None),
+            make_row("hot_loop", Some("old_hot_loop")),
+        ],
+        call_tree_diff: None,
+        disassembly_diff: None,
+    };
+    assert_eq!(
+        pick_disassemble_target(&synthetic_exp, None),
+        Some(("hot_loop".to_owned(), Some("old_hot_loop".to_owned())))
+    );
+    assert_eq!(
+        pick_disassemble_target(&synthetic_exp, Some("custom_fn")),
+        Some(("custom_fn".to_owned(), None))
+    );
+}
+
+#[test]
+fn bench_tree_and_disassemble_render_and_json_enrichment() {
+    use microscope_data::capture::fixture::CaptureFixture;
+    use microscope_engine::profiler::Profile;
+
+    use crate::present::terminal::Renderer;
+
+    use super::export::{RenderOptions, write_text_styled_with};
+    use super::inspect::enrich_artifact;
+    use super::report::{BenchArtifact, explain_profile_diff};
+
+    // Call-tree diff text + JSON enrichment using synthetic saved .usprof files.
+    let dir = temp_dir("tree-disasm");
+    let a = make_script(&dir, "a.sh", "printf 'ok\\n'");
+    let b = make_script(&dir, "b.sh", "printf 'ok\\n'");
+    let mut report = super::runner::execute_bench(&parse_bench(&[
+        "bench",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+    ]))
+    .unwrap();
+
+    // Without follow-up profiles, --tree and --disassemble render clean unavailable notices.
+    let mut no_prof = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions {
+            verbose: false,
+            tree: true,
+            disassemble: Some(""),
+        },
+        &mut no_prof,
+    )
+    .unwrap();
+    let no_prof_text = String::from_utf8(no_prof).unwrap();
+    assert!(no_prof_text.contains("Call-tree diff"), "{no_prof_text}");
+    assert!(no_prof_text.contains("Disassembly diff"), "{no_prof_text}");
+    assert!(
+        no_prof_text.contains("recorded without --profile"),
+        "{no_prof_text}"
+    );
+
+    // With saved follow-up profiles, --tree renders hierarchical diff in text & JSON.
+    let base_usprof = dir.join("base.usprof");
+    let cand_usprof = dir.join("cand.usprof");
+    let mut base_cap = CaptureFixture::new();
+    base_cap.setting("weight", "nanoseconds");
+    base_cap.sample_stack(&["parse_json", "main"], 40_000_000);
+    let mut base_bytes = Vec::new();
+    microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
+    std::fs::write(&base_usprof, &base_bytes).unwrap();
+    let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
+
+    let mut cand_cap = CaptureFixture::new();
+    cand_cap.setting("weight", "nanoseconds");
+    cand_cap.sample_stack(&["parse_json", "main"], 15_000_000);
+    let mut cand_bytes = Vec::new();
+    microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
+    std::fs::write(&cand_usprof, &cand_bytes).unwrap();
+    let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
+
+    report.candidates[0].profile_explanation = Some(explain_profile_diff(
+        &base_prof,
+        &cand_prof,
+        &base_usprof,
+        &cand_usprof,
+        1,
+    ));
+
+    let mut tree_out = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions {
+            verbose: false,
+            tree: true,
+            disassemble: None,
+        },
+        &mut tree_out,
+    )
+    .unwrap();
+    let tree_text = String::from_utf8(tree_out).unwrap();
+    assert!(tree_text.contains("Call-tree diff"), "{tree_text}");
+    assert!(tree_text.contains("main"), "{tree_text}");
+    assert!(tree_text.contains("parse_json"), "{tree_text}");
+
+    let mut artifact = BenchArtifact::Single(Box::new(report));
+    enrich_artifact(
+        &mut artifact,
+        RenderOptions {
+            verbose: false,
+            tree: true,
+            disassemble: Some(""),
+        },
+    );
+    let json_val = serde_json::to_value(&artifact).unwrap();
+    let tree_json = &json_val["candidates"][0]["profile_explanation"]["call_tree_diff"];
+    assert_eq!(tree_json["available"], true, "{tree_json}");
+    let nodes = tree_json["nodes"].as_array().unwrap();
+    assert!(
+        nodes.iter().any(|n| n["function"] == "parse_json"),
+        "{tree_json}"
+    );
+    let dis_json = &json_val["candidates"][0]["profile_explanation"]["disassembly_diff"];
+    assert_eq!(dis_json["symbol"], "parse_json", "{dis_json}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

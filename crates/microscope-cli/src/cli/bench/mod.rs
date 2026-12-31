@@ -4,6 +4,7 @@ mod args;
 pub mod export;
 mod followup;
 mod hooks;
+pub mod inspect;
 mod progress;
 pub mod report;
 mod runner;
@@ -49,7 +50,11 @@ pub fn run_bench_with_path(
     };
 
     match artifact_res {
-        Ok(artifact) => {
+        Ok(mut artifact) => {
+            let render_opts = args.render_options();
+            if args.json || args.output.is_some() {
+                inspect::enrich_artifact(&mut artifact, render_opts);
+            }
             if let Some(path) = &args.output {
                 let res = serde_json::to_string_pretty(&artifact)
                     .map_err(anyhow::Error::from)
@@ -79,9 +84,7 @@ pub fn run_bench_with_path(
                 show::write_artifact_text_with(
                     &artifact,
                     &renderers.stdout(),
-                    export::RenderOptions {
-                        verbose: args.verbose,
-                    },
+                    render_opts,
                     &mut out,
                 )
             };

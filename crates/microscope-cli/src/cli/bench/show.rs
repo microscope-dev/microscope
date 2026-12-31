@@ -16,6 +16,7 @@ use super::store;
 use super::sweep;
 
 #[derive(Debug, Clone, clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "clap CLI flag struct")]
 pub struct ShowArgs {
     /// Benchmark JSON file, local bench run directory, run ID, or `latest`
     /// (default: `latest`).
@@ -35,6 +36,21 @@ pub struct ShowArgs {
     /// diagnostics in text output.
     #[arg(short = 'v', long)]
     pub verbose: bool,
+
+    /// Include a hierarchical call-tree diff from saved follow-up profiles.
+    #[arg(long)]
+    pub tree: bool,
+
+    /// Include an annotated disassembly diff from saved follow-up profiles.
+    /// Omit `=SYMBOL` to automatically disassemble the top changed function.
+    #[arg(
+        long,
+        value_name = "SYMBOL",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
+    pub disassemble: Option<String>,
 
     /// Print the (possibly re-evaluated) report as JSON to stdout.
     #[arg(long)]
@@ -159,6 +175,15 @@ pub fn run_show_with_path(
         reevaluate_artifact(&mut artifact, threshold);
     }
 
+    let render_opts = export::RenderOptions {
+        verbose: args.verbose,
+        tree: args.tree,
+        disassemble: args.disassemble.as_deref(),
+    };
+    if args.json || args.output.is_some() {
+        super::inspect::enrich_artifact(&mut artifact, render_opts);
+    }
+
     if let Some(path) = &args.output {
         let res = serde_json::to_string_pretty(&artifact)
             .map_err(anyhow::Error::from)
@@ -188,14 +213,7 @@ pub fn run_show_with_path(
     } else {
         let renderers = crate::cli::Renderers::detect(color.unwrap_or_default(), false);
         let mut out = std::io::stdout().lock();
-        write_artifact_text_with(
-            &artifact,
-            &renderers.stdout(),
-            export::RenderOptions {
-                verbose: args.verbose,
-            },
-            &mut out,
-        )
+        write_artifact_text_with(&artifact, &renderers.stdout(), render_opts, &mut out)
     };
     if let Err(error) = write_res {
         return (crate::cli::failed(&error), None);
@@ -219,7 +237,7 @@ pub fn write_artifact_text(
 pub fn write_artifact_text_with(
     artifact: &BenchArtifact,
     renderer: &crate::present::terminal::Renderer<'_>,
-    opts: export::RenderOptions,
+    opts: export::RenderOptions<'_>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     match artifact {
