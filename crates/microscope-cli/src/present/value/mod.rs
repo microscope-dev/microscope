@@ -464,6 +464,7 @@ const fn is_leaf(value: &VariableValue) -> bool {
 }
 
 mod expand;
+pub mod host_value;
 mod layout;
 pub mod walk;
 mod watched;

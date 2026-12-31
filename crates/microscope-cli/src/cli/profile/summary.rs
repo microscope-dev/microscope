@@ -4,8 +4,8 @@ use microscope_engine::profiler::{MarkerKind, Profile, RunRecord, Source};
 use super::super::format::plural;
 use super::args::MetricArg;
 use super::json::{HardwareCounters, HardwareCountersDiff, OffCpuReport, RuntimeLabel};
+use super::load::{ThreadSelection, precision_for_event};
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
-use super::render::{ThreadSelection, precision_for_event};
 use super::report;
 
 const FEWEST_JUDGED_SAMPLES: u64 = 50;
@@ -674,37 +674,6 @@ pub(super) fn summary(
     snapshots(profile, out)?;
 
     instrumentation(profile, threads, limit, out)
-}
-
-pub(super) fn resolve_report_event(
-    profile: &Profile,
-    requested: Option<&str>,
-    base: bool,
-) -> Result<Option<u32>> {
-    let recorded = profile.recorded_events();
-    let side = if base { " in the --base profile" } else { "" };
-    if let Some(name) = requested {
-        if !recorded.is_empty() {
-            if let Some(found) = recorded.iter().find(|ev| ev.name == name) {
-                return Ok(Some(found.index));
-            }
-            let available: Vec<&str> = recorded.iter().map(|ev| ev.name.as_str()).collect();
-            anyhow::bail!(
-                "no recorded event named {name:?}{side}; available events: {}",
-                available.join(", ")
-            );
-        }
-        let native = profile.setting("weight").unwrap_or("nanoseconds");
-        let matches_single = microscope_engine::profiler::ProfileEvent::from_name(name)
-            .is_some_and(|ev| ev.unit() == native)
-            || name == native;
-        anyhow::ensure!(
-            matches_single,
-            "no recorded event named {name:?}{side} (this single-event profile was recorded in {native})"
-        );
-        return Ok(None);
-    }
-    Ok((recorded.len() > 1).then_some(0))
 }
 
 #[cfg(test)]

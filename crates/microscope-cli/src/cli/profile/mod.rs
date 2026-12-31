@@ -3,6 +3,7 @@ mod calls;
 pub(super) mod diagnostics;
 mod hw_counters;
 pub(super) mod json;
+pub mod load;
 mod notes;
 mod record;
 mod render;

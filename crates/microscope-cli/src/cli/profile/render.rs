@@ -1,16 +1,17 @@
 use anyhow::{Context, Result};
 use microscope_engine::CodeRole;
 use microscope_engine::profiler::{
-    CommandIdentity, Costs, DEV_STACK_COPY, Keys, Profile, RunRecord, Source, StackView,
+    CommandIdentity, Costs, DEV_STACK_COPY, Keys, Profile, Source, StackView,
 };
 
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
 use super::args::{ProfileArgs, ProfileCommand, ReportArgs};
-use super::record::symbolize_here;
-use super::summary::{
-    cost, display_program, off_cpu, pmu_diff_summary_with_runs, resolve_report_event, summary,
+use super::load::{
+    LoadOptions, PreparedProfile, PreparedSide, ThreadSelection, configured_syntax,
+    precision_for_event, resolve_profile_file, validate_report_args,
 };
+use super::summary::{cost, display_program, off_cpu, pmu_diff_summary_with_runs, summary};
 use super::{calls, json, report};
 
 pub fn run_profile(args: &ProfileArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
@@ -34,21 +35,6 @@ pub fn run_profile(args: &ProfileArgs, color: Option<ColorChoice>) -> std::proce
     }
 }
 
-fn resolve_profile_file(args: &ReportArgs, run: Option<&str>) -> Result<std::path::PathBuf> {
-    if let Some(file) = &args.file {
-        return Ok(file.clone());
-    }
-    let requested = run.filter(|s| !s.is_empty());
-    let run_dir = crate::telemetry_cli::local_run_dir(requested)?;
-    let profile = run_dir.join("profile.usprof");
-    anyhow::ensure!(
-        profile.is_file(),
-        "local run {} has no profile.usprof (was it recorded with --collect excluding profile?)",
-        run_dir.display()
-    );
-    Ok(profile)
-}
-
 #[cfg(test)]
 pub(super) fn render_report(
     args: &ReportArgs,
@@ -68,95 +54,55 @@ fn render_report_file(
     color: ColorChoice,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let is_json = args.json;
-    let quiet_stdout = is_json || args.pprof.is_some();
-    anyhow::ensure!(
-        !args.summary || args.syscall_log().is_some(),
-        "--summary is a table of system calls: give --syscalls"
-    );
-    if args.base.is_some() || args.base_iteration.is_some() {
-        anyhow::ensure!(
-            args.work.is_some() == args.base_work.is_some(),
-            "when comparing with --base or --base-iteration, pass both --work and --base-work to normalize per unit of work"
-        );
-    }
-    if args.base.is_none() && args.base_iteration.is_some() {
-        anyhow::ensure!(
-            args.iteration.is_some(),
-            "--base-iteration without --base compares two repetitions in the same file: also pass --iteration N"
-        );
-    }
+    validate_report_args(args)?;
 
-    // A mistyped --set or --config fails here, whatever the report reads.
-    if !args.settings.set.is_empty() || args.settings.config.is_some() {
-        configured_syntax(args)?;
-    }
-
-    let read = {
-        let _span = microscope_engine::span!("report read");
-        Profile::read(file).with_context(|| format!("reading {}", file.display()))?
-    };
-    let mut profile = read.profile;
-    let mut notes = Vec::new();
-
-    if read.truncated {
-        let msg = "The file was cut short; this is the part that was complete.";
-        if quiet_stdout {
-            notes.push(msg.to_owned());
-        } else {
-            writeln!(out, "{msg}")?;
-        }
-    }
-
-    let symbolized = if quiet_stdout {
-        symbolize_collecting_notes(&mut profile, &mut notes)
+    let options = if args.pprof.is_some() {
+        LoadOptions::pprof()
+    } else if args.json {
+        LoadOptions::full()
+    } else if args.runs {
+        LoadOptions::runs()
+    } else if args.syscall_log().is_some() {
+        LoadOptions::calls()
+    } else if args.disassemble.is_some() {
+        LoadOptions::disassemble()
+    } else if args.base.is_some() || args.base_iteration.is_some() || args.focus.is_some() {
+        LoadOptions::selected()
     } else {
-        symbolize_here(&mut profile, out)?;
-        true
+        LoadOptions::ordinary()
     };
 
-    let rewrites: Vec<microscope_engine::profiler::SymbolRewrite> = args
-        .rewrite_symbol
-        .iter()
-        .map(|spec| microscope_engine::profiler::SymbolRewrite::parse(spec))
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    if !rewrites.is_empty() {
-        profile = profile.with_rewritten_symbols(&rewrites);
+    let prepared = PreparedProfile::load(file, args, options)?;
+    let quiet_stdout = args.json || args.pprof.is_some();
+    if !quiet_stdout {
+        prepared.write_text_notes(out)?;
     }
 
     if let Some(dest) = &args.pprof {
-        return pprof_report(&profile, args, dest, out);
+        return pprof_report(&prepared, dest, out);
     }
 
-    if is_json {
-        return json_report(
-            &profile,
-            args,
-            &rewrites,
-            (read.truncated, symbolized),
-            notes,
-            out,
-        );
+    if args.json {
+        return json_report(&prepared, args, out);
     }
 
     if args.runs {
-        return runs_report(&profile, out);
+        return runs_report(prepared.head_profile(), out);
     }
 
     if let Some(text) = args.syscall_log() {
-        return calls_report(&profile, args, text, color, out);
+        return calls_report(&prepared, args, text, color, out);
     }
 
     if let Some(symbol) = &args.disassemble {
-        return disassemble_report(&profile, args, &rewrites, symbol, out);
+        return disassemble_report(&prepared, args, symbol, out);
     }
 
     if args.base.is_some() || args.base_iteration.is_some() || args.focus.is_some() {
-        return selected_report(&profile, args, &rewrites, out);
+        return selected_report(&prepared, args, out);
     }
     let _span = microscope_engine::span!("report tables");
-    ordinary_report(&profile, args, out)
+    ordinary_report_prepared(&prepared, args, out)
 }
 
 fn runs_report(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
@@ -174,13 +120,13 @@ fn runs_report(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
 }
 
 fn pprof_report(
-    profile: &Profile,
-    args: &ReportArgs,
+    prepared: &PreparedProfile,
     dest: &std::path::Path,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let threads = selected_threads(profile, args, false)?;
-    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let profile = prepared.head_profile();
+    let threads = prepared.threads().map(|sel| sel.rows.clone());
+    let event = prepared.event();
     let (value_type, value_unit) = event
         .and_then(|idx| {
             profile
@@ -219,180 +165,50 @@ fn pprof_report(
     Ok(())
 }
 
-fn symbolize_collecting_notes(profile: &mut Profile, notes: &mut Vec<String>) -> bool {
-    let _span = microscope_engine::span!("report symbolize");
-    let mut all_ok = true;
-    for module in profile.symbolize(&microscope_engine::DebugFileOptions::default()) {
-        if let Err(why) = &module.source {
-            all_ok = false;
-            notes.push(format!(
-                "{} could not be symbolized, so its addresses stay: {why}",
-                module.module
-            ));
-        }
-    }
-    all_ok
-}
-
-struct BaseJsonProfile {
-    profile: Profile,
-    truncated: bool,
-    symbolized: bool,
-    notes: Vec<String>,
-}
-
-fn read_base_for_json(
-    profile: &Profile,
-    args: &ReportArgs,
-    rewrites: &[microscope_engine::profiler::SymbolRewrite],
-    notes: &mut Vec<String>,
-) -> Result<Option<BaseJsonProfile>> {
-    args.base
-        .as_ref()
-        .map(|file| -> Result<BaseJsonProfile> {
-            let read = {
-                let _span = microscope_engine::span!("report read base");
-                Profile::read(file).with_context(|| format!("reading {}", file.display()))?
-            };
-            let mut base_notes = Vec::new();
-            if read.truncated {
-                base_notes.push(
-                    "The base file was cut short; this is the part that was complete.".to_owned(),
-                );
-            }
-            let mut base = read.profile;
-            let base_symbolized = symbolize_collecting_notes(&mut base, &mut base_notes);
-            if !rewrites.is_empty() {
-                base = base.with_rewritten_symbols(rewrites);
-            }
-            if base.setting("recorder") != profile.setting("recorder") {
-                notes.push(
-                    "The two profiles were not recorded by the same build of microscope."
-                        .to_owned(),
-                );
-            }
-            Ok(BaseJsonProfile {
-                profile: base,
-                truncated: read.truncated,
-                symbolized: base_symbolized,
-                notes: base_notes,
-            })
-        })
-        .transpose()
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "resolves base profile, events, thread/iteration selections, and writes structured JSON"
-)]
 fn json_report(
-    profile: &Profile,
+    prepared: &PreparedProfile,
     args: &ReportArgs,
-    rewrites: &[microscope_engine::profiler::SymbolRewrite],
-    (truncated, symbolized): (bool, bool),
-    mut notes: Vec<String>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base_loaded = read_base_for_json(profile, args, rewrites, &mut notes)?;
-    let base_truncated = base_loaded.as_ref().is_some_and(|b| b.truncated);
-    let base_symbolized = base_loaded.as_ref().is_none_or(|b| b.symbolized);
-    let base_notes: Vec<String> = base_loaded
-        .as_ref()
-        .map(|b| b.notes.clone())
-        .unwrap_or_default();
-    let base = match base_loaded {
-        Some(loaded) => Some(loaded.profile),
-        None if args.base_iteration.is_some() => Some(profile.clone()),
-        None => None,
-    };
-
-    let source = if args.waits {
-        Source::Waits
-    } else {
-        Source::Samples
-    };
-    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
-    let base_event = base
-        .as_ref()
-        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
-        .transpose()?
-        .flatten();
-    let granularity = args.granularity(profile);
-    let view = look(args.look.view());
-    let keys = profile.keys(granularity);
-    let current_run = selected_run_record(profile, args.iteration)?;
-    let base_run = base
-        .as_ref()
-        .map(|b| selected_run_record(b, args.base_iteration))
-        .transpose()?
-        .flatten();
-    let selection = select_threads(profile, args, false)?;
-    let mut query = microscope_engine::profiler::Query {
-        source,
-        look: view,
-        threads: selection.as_ref().map(|sel| sel.rows.clone()),
-        event,
-        ..microscope_engine::profiler::Query::default()
-    };
-    let costs_cell = std::cell::OnceCell::new();
-    query.transforms = report::transforms(
-        &keys,
-        Some(&costs_cell),
-        || keys.functions(&query),
-        &args.reshapes.0,
-        false,
-        args.limit,
-    )?;
-
-    let base_keys = base.as_ref().map(|base| base.keys(granularity));
-    let base_query = match (&base, &base_keys) {
-        (Some(base), Some(base_keys)) => {
-            let mut bq = microscope_engine::profiler::Query {
-                source,
-                look: view,
-                threads: selected_threads(base, args, true)?,
-                event: base_event,
-                ..microscope_engine::profiler::Query::default()
-            };
-            let base_cell = std::cell::OnceCell::new();
-            bq.transforms = report::transforms(
-                base_keys,
-                Some(&base_cell),
-                || base_keys.functions(&bq),
-                &args.reshapes.0,
-                true,
-                args.limit,
-            )?;
-            Some(bq)
-        }
+    let head = prepared.head();
+    let keys = head.keys(prepared.granularity());
+    let base_keys = prepared.base().map(|b| b.keys(prepared.granularity()));
+    let base_arg = match (prepared.base(), &base_keys) {
+        (Some(base), Some(bk)) => Some((
+            base.profile(),
+            display_program(base.profile()),
+            bk,
+            base.query(),
+        )),
         _ => None,
     };
-    let base_arg = match (&base, &base_keys, &base_query) {
-        (Some(b), Some(bk), Some(bq)) => Some((b, display_program(b), bk, bq)),
-        _ => None,
-    };
+    let head_notes = prepared.head_json_notes();
+    let base_notes = prepared.base_json_notes();
+    let (base_truncated, base_symbolized) = prepared
+        .base()
+        .map_or((false, true), |b| (b.truncated, b.symbolized));
 
     json::write_report(
-        profile,
-        display_program(profile),
+        head.profile(),
+        display_program(head.profile()),
         &keys,
-        &query,
+        prepared.head_query(),
         base_arg,
         json::JsonOptions {
             limit: args.limit,
             metric: args.metric.map(Into::into),
-            event,
-            base_event,
-            exact_symbols: args.exact_symbols,
+            event: prepared.event(),
+            base_event: prepared.base_event(),
+            exact_symbols: !prepared.normalize_symbols(),
             work: args.work,
             base_work: args.base_work,
-            threads: selection.as_ref(),
-            current_run: current_run.as_ref(),
-            base_run: base_run.as_ref(),
+            threads: prepared.threads(),
+            current_run: head.run(),
+            base_run: prepared.base().and_then(PreparedSide::run),
             current: json::JsonSideMeta {
-                truncated,
-                symbolized,
-                notes: &notes,
+                truncated: head.truncated,
+                symbolized: head.symbolized,
+                notes: &head_notes,
             },
             base: json::JsonSideMeta {
                 truncated: base_truncated,
@@ -405,19 +221,20 @@ fn json_report(
 }
 
 fn calls_report(
-    profile: &Profile,
+    prepared: &PreparedProfile,
     args: &ReportArgs,
     filter: &str,
     color: ColorChoice,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let selection = select_threads(profile, args, false)?;
+    let profile = prepared.head_profile();
+    let selection = prepared.threads();
     if args.summary {
         anyhow::ensure!(
             filter.is_empty() && args.focus.is_none(),
             "--summary counts every call: a filter or --focus picks calls for the log"
         );
-        return calls::summary(profile, selection.as_ref(), None, args.limit, out);
+        return calls::summary(profile, selection, None, args.limit, out);
     }
 
     let expressions: Vec<String> = filter.split_whitespace().map(str::to_owned).collect();
@@ -435,10 +252,21 @@ fn calls_report(
         profile,
         filter,
         args.focus.as_deref(),
-        selection.as_ref(),
+        selection,
         renderers.stdout(),
         out,
     )
+}
+
+#[cfg(test)]
+pub(super) fn ordinary_report(
+    profile: &Profile,
+    args: &ReportArgs,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let prepared =
+        PreparedProfile::from_loaded(profile.clone(), None, args, LoadOptions::ordinary())?;
+    ordinary_report_prepared(&prepared, args, out)
 }
 
 #[expect(
@@ -449,46 +277,41 @@ fn calls_report(
     clippy::too_many_lines,
     reason = "the tree and the flat report, one after the other"
 )]
-pub(super) fn ordinary_report(
-    profile: &Profile,
+pub(super) fn ordinary_report_prepared(
+    prepared: &PreparedProfile,
     args: &ReportArgs,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let view = args.look.view();
+    let profile = prepared.head_profile();
     let recorded_events = profile.recorded_events();
-    let selected_event = resolve_report_event(profile, args.event.as_deref(), false)?;
-    let selected_run = selected_run_record(profile, args.iteration)?;
-    let selection = select_threads(profile, args, false)?;
+    let selected_event = prepared.event();
+    let selected_run = prepared.head().run();
+    let selection = prepared.threads();
+    let scale = prepared
+        .head_scale()
+        .context("missing metric scale for profile report")?;
 
     summary(
         profile,
         selected_event,
-        selection.as_ref(),
-        selected_run.as_ref(),
+        selection,
+        selected_run,
         args.limit,
         out,
     )?;
 
-    let (source, total) = if args.waits {
-        let waited = profile.task_waits().iter().map(|wait| wait.weight).sum();
-        (Source::Waits, waited)
+    let total = if prepared.source() == Source::Waits {
+        profile.task_waits().iter().map(|wait| wait.weight).sum()
     } else if let Some(ev) = selected_event {
-        (Source::Samples, profile.event_totals(ev).1)
+        profile.event_totals(ev).1
     } else {
-        (Source::Samples, profile.total_weight())
+        profile.total_weight()
     };
-    let scale = report::MetricScale::resolve_for_event_with_run(
-        profile,
-        source,
-        args.metric.map(Into::into),
-        selected_event,
-        selected_run.as_ref(),
-    )?;
 
     let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> =
         recorded_events.iter().filter(|ev| !ev.helper).collect();
     if visible_events.len() > 1 {
-        let thread_rows = selection.as_ref().map(|sel| sel.rows.as_slice());
+        let thread_rows = prepared.head().thread_rows();
         let listed: Vec<String> = visible_events
             .iter()
             .map(|ev| {
@@ -507,34 +330,14 @@ pub(super) fn ordinary_report(
         )?;
     }
 
-    processes(profile, selection.as_ref(), args.limit, out)?;
+    processes(profile, selection, args.limit, out)?;
 
-    let granularity = args.granularity(profile);
-    let keys = profile.keys(granularity);
-    let threads = selection.as_ref().map(|sel| sel.rows.clone());
-    let base_query = microscope_engine::profiler::Query {
-        source,
-        look: look(view),
-        threads,
-        event: selected_event,
-        ..microscope_engine::profiler::Query::default()
-    };
-    let sample_costs = std::cell::OnceCell::new();
-    let query = microscope_engine::profiler::Query {
-        transforms: report::transforms(
-            &keys,
-            Some(&sample_costs),
-            || keys.functions(&base_query),
-            &args.reshapes.0,
-            false,
-            args.limit,
-        )?,
-        ..base_query
-    };
+    let keys = prepared.head().keys(prepared.granularity());
+    let query = prepared.head_query();
     let total = selected_total(
         profile,
         &keys,
-        &query,
+        query,
         total,
         selected_event
             .and_then(|idx| recorded_events.iter().find(|e| e.index == idx))
@@ -664,7 +467,7 @@ pub(super) fn ordinary_report(
             "own%", "total%", "own", "total"
         )?;
 
-        let mut costs = keys.functions(&query);
+        let mut costs = keys.functions(query);
         let left_out = leave_out_runtime(&keys, &mut costs, args.look.view());
         for cost in costs.rows.iter().take(args.limit) {
             writeln!(
@@ -681,7 +484,7 @@ pub(super) fn ordinary_report(
     } else {
         writeln!(out, "{:>7} {:>7}  function", "own", "total")?;
 
-        let mut costs = keys.functions(&query);
+        let mut costs = keys.functions(query);
         let left_out = leave_out_runtime(&keys, &mut costs, args.look.view());
         for cost in costs.rows.iter().take(args.limit) {
             writeln!(
@@ -700,7 +503,7 @@ pub(super) fn ordinary_report(
     // invocation surfaces all recorded hotspots immediately.
     if args.event.is_none() && !args.waits && visible_events.len() > 1 {
         let sub_limit = args.limit.min(10);
-        let thread_rows = selection.as_ref().map(|sel| sel.rows.as_slice());
+        let thread_rows = prepared.head().thread_rows();
         for ev in visible_events.iter().skip(1) {
             let (ev_samples, ev_weight) =
                 super::summary::filtered_event_totals(profile, Some(ev.index), thread_rows);
@@ -738,13 +541,7 @@ pub(super) fn ordinary_report(
         const INLINE_SYSCALL_LIMIT: usize = 5;
         let preview_limit = args.limit.min(INLINE_SYSCALL_LIMIT);
         writeln!(out)?;
-        calls::summary(
-            profile,
-            selection.as_ref(),
-            Some(preview_limit),
-            preview_limit,
-            out,
-        )?;
+        calls::summary(profile, selection, Some(preview_limit), preview_limit, out)?;
     }
 
     truncations(profile, out)?;
@@ -761,7 +558,7 @@ pub(super) fn ordinary_report(
 
     let mut bookkeeping = Vec::new();
     cost(profile, &mut bookkeeping)?;
-    off_cpu(profile, selection.as_ref(), &mut bookkeeping)?;
+    off_cpu(profile, selection, &mut bookkeeping)?;
     if !bookkeeping.is_empty() {
         writeln!(out)?;
         out.write_all(&bookkeeping)?;
@@ -785,14 +582,6 @@ fn leave_out_runtime(keys: &Keys<'_>, costs: &mut Costs, view: StackView) -> Str
              `--stacks native` lists every function.\n",
             plural(count as u64, "function")
         ),
-    }
-}
-
-const fn look(view: StackView) -> microscope_engine::profiler::Look {
-    match view {
-        StackView::Tasks => microscope_engine::profiler::Look::Tasks,
-        StackView::Native => microscope_engine::profiler::Look::Native,
-        StackView::Code => microscope_engine::profiler::Look::Code,
     }
 }
 
@@ -862,141 +651,6 @@ pub(super) fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
             "{ran_out}, the most perf copies; build with frame pointers (e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to unwind deeper stacks."
         )
     })
-}
-
-#[derive(Debug, Clone)]
-pub(in crate::cli) struct ThreadSelection {
-    pub(super) rows: Vec<u32>,
-    pids: Option<Vec<u32>>,
-    tids: Vec<u32>,
-    matched_pids: Vec<u32>,
-}
-
-impl ThreadSelection {
-    pub(super) fn matches_pid_tid(&self, pid: u32, tid: u32) -> bool {
-        let pid_ok = self.pids.as_ref().is_none_or(|pids| pids.contains(&pid));
-        let tid_ok = self.tids.is_empty() || self.tids.contains(&tid);
-        pid_ok && tid_ok
-    }
-
-    pub(super) fn matches_process(&self, pid: u32) -> bool {
-        self.tids.is_empty() && self.pids.as_ref().is_none_or(|pids| pids.contains(&pid))
-    }
-
-    pub(super) const fn has_tid_filter(&self) -> bool {
-        !self.tids.is_empty()
-    }
-
-    pub(super) fn matches_selected_pid(&self, pid: u32) -> bool {
-        self.matched_pids.contains(&pid)
-    }
-}
-
-fn selected_run_record(profile: &Profile, iteration: Option<u32>) -> Result<Option<RunRecord>> {
-    let Some(index) = iteration else {
-        return Ok(None);
-    };
-    let records = profile.run_records().ok_or_else(|| {
-        anyhow::anyhow!(
-            "individual repetitions cannot be recovered from this older or single-run recording; \
-             re-record with --repeat N using a current build of microscope"
-        )
-    })?;
-    let record = records
-        .into_iter()
-        .find(|r| r.index == index)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "repetition {index} does not exist (recording has {} repetitions)",
-                profile.run_records().map_or(0, |r| r.len())
-            )
-        })?;
-    Ok(Some(record))
-}
-
-fn select_threads(
-    profile: &Profile,
-    args: &ReportArgs,
-    base: bool,
-) -> Result<Option<ThreadSelection>> {
-    let iteration = if base {
-        args.base_iteration
-    } else {
-        args.iteration
-    };
-    let iteration_threads =
-        selected_run_record(profile, iteration)?.map(|record| record.thread_rows);
-
-    let by_id = !base && (!args.pid.is_empty() || !args.tid.is_empty());
-    if !by_id && args.command.is_none() && iteration_threads.is_none() {
-        return Ok(None);
-    }
-
-    let capture = profile.capture();
-    let command_pids = if let Some(text) = &args.command {
-        let matched: Vec<u32> = (0..capture.processes.len())
-            .filter_map(|idx| {
-                let row = u32::try_from(idx).ok()?;
-                profile
-                    .command_identity(row)
-                    .is_some_and(|command| command.text().contains(text))
-                    .then(|| capture.process(row).pid)
-            })
-            .collect();
-        if matched.is_empty() {
-            anyhow::bail!(
-                "no process's command line or recorded name contains {text:?}{}",
-                if base { " in the --base profile" } else { "" }
-            );
-        }
-        Some(matched)
-    } else {
-        None
-    };
-
-    let pids = match (command_pids, !base && !args.pid.is_empty()) {
-        (Some(cmd), true) => Some(cmd.into_iter().filter(|p| args.pid.contains(p)).collect()),
-        (Some(cmd), false) => Some(cmd),
-        (None, true) => Some(args.pid.clone()),
-        (None, false) => None,
-    };
-    let tids = if base { Vec::new() } else { args.tid.clone() };
-
-    let mut rows = Vec::new();
-    let mut matched_pids = Vec::new();
-    for (idx, thread) in capture.threads.iter().enumerate() {
-        let Ok(row) = u32::try_from(idx) else {
-            continue;
-        };
-        let pid = capture.process(thread.process).pid;
-        if pids.as_ref().is_none_or(|allowed| allowed.contains(&pid))
-            && (tids.is_empty() || tids.contains(&thread.tid))
-            && iteration_threads
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(&row))
-        {
-            rows.push(row);
-            if !matched_pids.contains(&pid) {
-                matched_pids.push(pid);
-            }
-        }
-    }
-
-    anyhow::ensure!(
-        !rows.is_empty(),
-        "no thread of the profile is of the processes and threads selected"
-    );
-
-    Ok(Some(ThreadSelection {
-        rows,
-        pids,
-        tids,
-        matched_pids,
-    }))
-}
-
-fn selected_threads(profile: &Profile, args: &ReportArgs, base: bool) -> Result<Option<Vec<u32>>> {
-    Ok(select_threads(profile, args, base)?.map(|selection| selection.rows))
 }
 
 pub(super) fn selected_total(
@@ -1131,167 +785,65 @@ fn shortened(command: String, widest: usize) -> String {
     }
 }
 
-fn read_base_profile(
-    profile: &Profile,
-    args: &ReportArgs,
-    rewrites: &[microscope_engine::profiler::SymbolRewrite],
-    out: &mut impl std::io::Write,
-) -> Result<Option<Profile>> {
-    args.base
-        .as_ref()
-        .map(|file| -> Result<Profile> {
-            let read = {
-                let _span = microscope_engine::span!("report read base");
-                Profile::read(file).with_context(|| format!("reading {}", file.display()))?
-            };
-            if read.truncated {
-                writeln!(
-                    out,
-                    "The base file was cut short; this is the part that was complete."
-                )?;
-            }
-            let mut base = read.profile;
-            symbolize_here(&mut base, out)?;
-            if !rewrites.is_empty() {
-                base = base.with_rewritten_symbols(rewrites);
-            }
-            if base.setting("recorder") != profile.setting("recorder") {
-                writeln!(
-                    out,
-                    "The two profiles were not recorded by the same build of microscope, which may name some functions differently. Such a function shows as new in one profile and gone in the other."
-                )?;
-            }
-            Ok(base)
-        })
-        .transpose()
-}
-
-pub(super) fn precision_for_event(
-    profile: &Profile,
-    source: Source,
-    event: Option<u32>,
-) -> Option<microscope_engine::profiler::SamplingPrecision> {
-    if source == Source::Waits {
-        return Some(microscope_engine::profiler::SamplingPrecision::Exact);
-    }
-    let key = match event {
-        Some(index) if index > 0 => format!("precision {index}"),
-        _ => "precision".to_owned(),
-    };
-    profile
-        .setting(&key)
-        .and_then(microscope_engine::profiler::SamplingPrecision::parse_setting)
-}
-
-/// The syntax [disassembly] syntax names, over the settings files a
-/// session here reads.
-fn configured_syntax(args: &ReportArgs) -> Result<microscope_engine::AssemblySyntax> {
-    let start = std::env::current_dir().context("cannot read the working directory")?;
-    let settings = super::super::config::Files::read(&start, &args.settings.user_file())
-        .and_then(|files| files.with_overrides(&args.settings.set).settings(false))
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    Ok(settings.config.disassembly.syntax.into())
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "resolves base profile, metrics, iteration selections, and renders disassembly diff"
-)]
 fn disassemble_report(
-    profile: &Profile,
+    prepared: &PreparedProfile,
     args: &ReportArgs,
-    rewrites: &[microscope_engine::profiler::SymbolRewrite],
     symbol: &str,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base = read_base_profile(profile, args, rewrites, out)?;
-    let source = if args.waits {
-        Source::Waits
-    } else {
-        Source::Samples
-    };
-    let metric = args.metric.map(Into::into);
-    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
-    let base_event = base
-        .as_ref()
-        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
-        .transpose()?
-        .flatten();
-    let current_run = selected_run_record(profile, args.iteration)?;
-    let base_run = base
-        .as_ref()
-        .map(|b| selected_run_record(b, args.base_iteration))
-        .transpose()?
-        .flatten();
-    let scale = report::MetricScale::resolve_for_event_with_run(
-        profile,
-        source,
-        metric,
-        event,
-        current_run.as_ref(),
-    )?;
-    let base_scale = base
-        .as_ref()
-        .map(|base| {
-            report::MetricScale::resolve_for_event_with_run(
-                base,
-                source,
-                metric,
-                base_event,
-                base_run.as_ref(),
-            )
-            .context("resolving --metric for --base profile")
-        })
-        .transpose()?;
-    if let (Some(base), Some(base_scale)) = (&base, &base_scale) {
-        report::ensure_same_unit((profile, &scale), (base, base_scale))?;
-    }
+    let profile = prepared.head_profile();
+    let source = prepared.source();
+    let event = prepared.event();
+    let base_event = prepared.base_event();
+    let scale = prepared
+        .head_scale()
+        .context("missing metric scale for disassembly")?;
     let precision = precision_for_event(profile, source, event);
-    let base_precision = base
-        .as_ref()
+    let base_precision = prepared
+        .base_profile()
         .and_then(|b| precision_for_event(b, source, base_event));
     let stalls = args.event.is_none();
     let syntax = configured_syntax(args)?;
-    let query = microscope_engine::profiler::Query {
-        source,
-        look: look(args.look.view()),
-        threads: selected_threads(profile, args, false)?,
-        event,
-        ..microscope_engine::profiler::Query::default()
-    };
+
     let mut current = profile
-        .disassemble_with_binaries(&query, symbol, syntax, stalls, &args.binaries)
+        .disassemble_with_binaries(
+            prepared.head_query(),
+            symbol,
+            syntax,
+            stalls,
+            &args.binaries,
+        )
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     scale.scale_disassembly(&mut current);
+
     let base_sym = args.base_symbol.as_deref().unwrap_or(symbol);
-    let mut base_code = base
-        .as_ref()
+    let mut base_code = prepared
+        .base()
         .map(|base| -> Result<microscope_engine::profiler::Disassembly> {
-            let base_query = microscope_engine::profiler::Query {
-                threads: selected_threads(base, args, true)?,
-                event: base_event,
-                ..query.clone()
-            };
-            base.disassemble_with_binaries(&base_query, base_sym, syntax, stalls, &args.binaries)
+            let base_query = prepared
+                .base_query()
+                .context("missing base query for disassembly")?;
+            base.profile()
+                .disassemble_with_binaries(base_query, base_sym, syntax, stalls, &args.binaries)
                 .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
         })
         .transpose()?;
-    if let (Some(base_code), Some(base_scale)) = (base_code.as_mut(), base_scale.as_ref()) {
+    if let (Some(base_code), Some(base_scale)) = (base_code.as_mut(), prepared.base_scale()) {
         base_scale.scale_disassembly(base_code);
     }
-    if let Some(base) = base.as_ref() {
+    if let Some(base) = prepared.base() {
         pmu_diff_summary_with_runs(
-            base,
+            base.profile(),
             profile,
-            base_run.as_ref(),
-            current_run.as_ref(),
+            base.run(),
+            prepared.head().run(),
             args.metric,
             args.has_process_filter(),
             true,
             out,
         )?;
         if !args.waits {
-            other_shared_events_hint(profile, base, event, out)?;
+            other_shared_events_hint(profile, base.profile(), event, out)?;
         }
     }
     report::write_disassembly(
@@ -1312,75 +864,51 @@ fn disassemble_report(
 }
 
 fn selected_report(
-    profile: &Profile,
+    prepared: &PreparedProfile,
     args: &ReportArgs,
-    rewrites: &[microscope_engine::profiler::SymbolRewrite],
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base = match read_base_profile(profile, args, rewrites, out)? {
-        Some(b) => Some(b),
-        None if args.base_iteration.is_some() => Some(profile.clone()),
-        None => None,
-    };
-    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
-    let base_event = base
-        .as_ref()
-        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
-        .transpose()?
-        .flatten();
-    let current_run = selected_run_record(profile, args.iteration)?;
-    let base_run = base
-        .as_ref()
-        .map(|b| selected_run_record(b, args.base_iteration))
-        .transpose()?
-        .flatten();
-    if let Some(base) = base.as_ref() {
+    let profile = prepared.head_profile();
+    let event = prepared.event();
+    if let Some(base) = prepared.base() {
         pmu_diff_summary_with_runs(
-            base,
+            base.profile(),
             profile,
-            base_run.as_ref(),
-            current_run.as_ref(),
+            base.run(),
+            prepared.head().run(),
             args.metric,
             args.has_process_filter(),
             false,
             out,
         )?;
         if !args.waits {
-            other_shared_events_hint(profile, base, event, out)?;
+            other_shared_events_hint(profile, base.profile(), event, out)?;
         }
     }
     report::write(
         profile,
-        base.as_ref(),
+        prepared.base_profile(),
         &report::Options {
             tree: args.tree,
             limit: args.limit,
             min_percent: args.min_percent,
             max_depth: args.max_depth,
-            granularity: args.granularity(profile),
-            source: if args.waits {
-                Source::Waits
-            } else {
-                Source::Samples
-            },
-            look: look(args.look.view()),
+            granularity: prepared.granularity(),
+            source: prepared.source(),
+            look: prepared.look(),
             focus: args.focus.as_deref(),
             invert: args.invert,
             reshapes: &args.reshapes.0,
-            threads: selected_threads(profile, args, false)?.as_deref(),
-            base_threads: match &base {
-                Some(base) => selected_threads(base, args, true)?,
-                None => None,
-            }
-            .as_deref(),
+            threads: prepared.threads().map(|sel| sel.rows.as_slice()),
+            base_threads: prepared.base_threads().map(|sel| sel.rows.as_slice()),
             metric: args.metric.map(Into::into),
             event,
-            base_event,
-            normalize_symbols: !args.exact_symbols,
+            base_event: prepared.base_event(),
+            normalize_symbols: prepared.normalize_symbols(),
             work: args.work,
             base_work: args.base_work,
-            current_run: current_run.as_ref(),
-            base_run: base_run.as_ref(),
+            current_run: prepared.head().run(),
+            base_run: prepared.base().and_then(PreparedSide::run),
         },
         out,
     )

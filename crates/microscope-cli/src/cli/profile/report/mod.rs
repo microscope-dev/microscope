@@ -85,6 +85,14 @@ impl<'a> MetricScale<'a> {
         .map_err(anyhow::Error::msg)
     }
 
+    pub fn into_owned(self) -> MetricScale<'static> {
+        MetricScale(CoreMetricScale {
+            unit: Cow::Owned(self.0.unit.into_owned()),
+            numerator: self.0.numerator,
+            denominator: self.0.denominator,
+        })
+    }
+
     #[allow(
         dead_code,
         reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"

@@ -20,7 +20,8 @@ use super::args::{
     SymbolsArg,
 };
 use super::calls;
-use super::render::ordinary_report;
+use super::load::{LoadOptions, PreparedProfile, symbolize_here_with};
+use super::render::ordinary_report_prepared;
 use super::summary::{
     interpreted_truncation_count, interpreted_truncation_warning, lost_records_note,
     recording_notes, throttle_warning,
@@ -73,33 +74,6 @@ fn symbolize(args: &SymbolizeArgs) -> Result<()> {
     profile
         .write(output)
         .with_context(|| format!("writing {}", output.display()))
-}
-
-pub fn symbolize_here(profile: &mut Profile, out: &mut impl std::io::Write) -> Result<()> {
-    symbolize_here_with(
-        profile,
-        &microscope_engine::DebugFileOptions::default(),
-        out,
-    )
-}
-
-fn symbolize_here_with(
-    profile: &mut Profile,
-    debug_files: &microscope_engine::DebugFileOptions,
-    out: &mut impl std::io::Write,
-) -> Result<()> {
-    let _span = microscope_engine::span!("report symbolize");
-    for module in profile.symbolize(debug_files) {
-        if let Err(why) = &module.source {
-            writeln!(
-                out,
-                "note: {} could not be symbolized, so its addresses stay: {why}",
-                module.module
-            )?;
-        }
-    }
-
-    Ok(())
 }
 
 pub(super) fn debug_file_options(
@@ -499,13 +473,13 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
             }
         );
     }
-    write_record_output(args, &profile, &debug_files, continuous, run_count)?;
+    write_record_output(args, profile, &debug_files, continuous, run_count)?;
     Ok(code)
 }
 
 fn write_record_output(
     args: &RecordArgs,
-    profile: &Profile,
+    mut profile: Profile,
     debug_files: &microscope_engine::DebugFileOptions,
     continuous: Option<(&std::path::Path, Duration)>,
     run_count: u32,
@@ -543,19 +517,18 @@ fn write_record_output(
         }
     }
 
-    report_losses(profile);
-    calls::brief(profile, &mut std::io::stderr().lock())?;
+    report_losses(&profile);
+    calls::brief(&profile, &mut std::io::stderr().lock())?;
 
     if args.report {
         let mut out = std::io::stdout().lock();
         let default_args = ReportArgs::default_for(args.output.clone());
         if profile.symbols_later() {
-            let mut view = profile.clone();
-            symbolize_here_with(&mut view, debug_files, &mut out)?;
-            ordinary_report(&view, &default_args, &mut out)?;
-        } else {
-            ordinary_report(profile, &default_args, &mut out)?;
+            symbolize_here_with(&mut profile, debug_files, &mut out)?;
         }
+        let prepared =
+            PreparedProfile::from_loaded(profile, None, &default_args, LoadOptions::ordinary())?;
+        ordinary_report_prepared(&prepared, &default_args, &mut out)?;
     }
 
     Ok(())

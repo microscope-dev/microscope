@@ -21,8 +21,9 @@ use super::diagnostics::{
 };
 pub use super::hw_counters::{HardwareCounters, HardwareCountersDiff};
 use super::hw_counters::{pct_change_f64, pct_change_u64};
+use super::load::ThreadSelection;
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
-use super::render::{ThreadSelection, stack_copy_hint};
+use super::render::stack_copy_hint;
 use super::report::{
     MetricScale, effective_clock_ghz_for_run, ensure_same_unit, event_unit,
     sorted_diff_rows_with_basis,

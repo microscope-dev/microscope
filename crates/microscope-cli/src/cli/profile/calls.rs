@@ -6,7 +6,7 @@ use microscope_engine::profiler::Profile;
 use microscope_engine::syscalls::fds::FdTable;
 use microscope_engine::syscalls::{Abi, Errno, Filter, Losses, SyscallStats, TraceEvent};
 
-use super::render::ThreadSelection;
+use super::load::ThreadSelection;
 use super::report;
 use crate::cli::terminal::{Renderer, Role};
 use crate::present::syscalls::summary::{self, Column};
