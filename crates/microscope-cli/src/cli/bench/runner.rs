@@ -13,6 +13,7 @@ use microscope_engine::backend::{
 };
 
 use super::args::{BenchArgs, BenchEnvVar, OrderSpec, ResolvedTargetArg, ShellSpec};
+#[cfg(test)]
 pub use super::followup::summarize_overall;
 use super::followup::{FollowupOutcome, record_followup_profile};
 use super::hooks::{EffectiveBenchSettings, run_hook};
@@ -199,7 +200,6 @@ fn run_single_invocation(
     role_env: &[BenchEnvVar],
     input_file: Option<&Path>,
     timeout: Option<Duration>,
-    want_pmu: bool,
 ) -> Result<InvocationResult> {
     let mut cmd = build_command(
         target,
@@ -212,52 +212,11 @@ fn run_single_invocation(
     )?;
     let cpu_before = children_cpu_time_ns();
     let started = Instant::now();
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .with_context(|| format!("spawning {}", target.display_label()))?;
-    let child_pid = child.id();
-    let (pmu_guard, pmu_open_reason) = if want_pmu {
-        open_bench_pmu(child_pid)
-    } else {
-        (None, None)
-    };
-
-    // Drain stdout and stderr on helper threads so large output never deadlocks pipes.
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-        }
-        buf
-    });
-
-    let mut timed_out = false;
-    let status = if let Some(limit) = timeout {
-        loop {
-            if let Some(status) = child.try_wait().context("waiting for child process")? {
-                break status;
-            }
-            if started.elapsed() >= limit {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().context("reaping timed-out child")?;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    } else {
-        child.wait().context("waiting for child process")?
-    };
-
-    let wall_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let (pmu_guard, pmu_open_reason) = open_bench_pmu(child.id());
+    let outcome = super::hooks::wait_child_with_pipes(child, started, timeout, "child process")?;
     let cpu_after = children_cpu_time_ns();
     let cpu_ns = match (cpu_before, cpu_after) {
         (Some(b), Some(a)) => Some(a.saturating_sub(b)),
@@ -267,25 +226,17 @@ fn run_single_invocation(
     let (cycles, instructions, pmu_read_reason) =
         pmu_guard.map_or((None, None, pmu_open_reason), |guard| guard.read());
 
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
-
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(not(unix))]
-    let signal = None;
-
     Ok(InvocationResult {
-        wall_ns,
+        wall_ns: outcome.wall_ns,
         cpu_ns,
         cycles,
         instructions,
         pmu_reason: pmu_read_reason,
-        exit_code: status.code(),
-        signal,
-        timed_out,
-        stdout,
-        stderr,
+        exit_code: outcome.exit_code,
+        signal: outcome.signal,
+        timed_out: outcome.timed_out,
+        stdout: outcome.stdout,
+        stderr: outcome.stderr,
     })
 }
 
@@ -480,7 +431,6 @@ pub fn measure_side(
             role_env,
             input_file,
             timeout,
-            true,
         )?;
         total_wall_ns = total_wall_ns.saturating_add(inv.wall_ns);
         match inv.cpu_ns {
@@ -737,15 +687,8 @@ fn finalize_report(
         top_phase_failures.push(failure);
     }
 
-    let (mut overall_verdict, mut winner, mut winner_note) = summarize_overall(&candidates);
-    if !top_phase_failures.is_empty() {
-        overall_verdict = Verdict::Invalid;
-        winner = None;
-        if winner_note.is_none() && candidates.len() > 1 {
-            winner_note =
-                Some("A benchmark phase failed before completion; no winner named.".to_owned());
-        }
-    }
+    let (overall_verdict, winner, winner_note) =
+        super::show::summarize_report_verdict(&candidates, &top_phase_failures);
 
     let cwd_str = args
         .cwd
@@ -1293,8 +1236,11 @@ pub(super) fn execute_bench_in_dir(
             .explicit_profile_dir()
             .or_else(|| run_dir.map(Path::to_path_buf))
             .unwrap_or_else(|| {
-                std::env::temp_dir()
-                    .join(format!("microscope-bench-profiles-{}", std::process::id()))
+                std::env::temp_dir().join(format!(
+                    "microscope-bench-profiles-{}-{}",
+                    std::process::id(),
+                    next_temp_seq()
+                ))
             });
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating profile directory {}", dir.display()))?;
@@ -1422,16 +1368,7 @@ pub(super) fn execute_bench_in_dir(
         if let Some(first) = phase_failures.first() {
             // Keep all measured timing pairs and stats intact, but never claim
             // an unqualified speedup when a follow-up phase failed.
-            stats.verdict = Verdict::Invalid;
-            stats.verdict_reason = format!(
-                "phase {} failed on {} (exit {:?}, signal {:?}, timed_out={}): {}; measured timings retained for diagnosis",
-                first.phase,
-                first.build,
-                first.exit_code,
-                first.signal,
-                first.timed_out,
-                first.detail
-            );
+            super::show::invalidate_candidate_on_phase_failure(&mut stats, first);
         }
         candidates.push(CandidateBenchReport {
             candidate_index: idx + 1,

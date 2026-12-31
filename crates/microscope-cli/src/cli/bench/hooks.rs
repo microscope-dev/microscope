@@ -78,6 +78,84 @@ fn load_bench_config(start: &Path, args: &BenchArgs) -> Result<BenchConfig> {
     Ok(settings.config.bench)
 }
 
+pub(super) struct ChildOutput {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub timed_out: bool,
+    pub wall_ns: u64,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Drains `child`'s stdout/stderr pipes on helper threads while waiting up to
+/// `timeout` (killing the child on timeout), returning exit status, wall time,
+/// and captured output without pipe deadlock.
+pub(super) fn wait_child_with_pipes(
+    mut child: std::process::Child,
+    started: Instant,
+    timeout: Option<Duration>,
+    label: &str,
+) -> Result<ChildOutput> {
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
+        }
+        buf
+    });
+
+    let mut timed_out = false;
+    let status = if let Some(limit) = timeout {
+        loop {
+            if let Some(status) = child
+                .try_wait()
+                .with_context(|| format!("waiting for {label}"))?
+            {
+                break status;
+            }
+            if started.elapsed() >= limit {
+                timed_out = true;
+                let _ = child.kill();
+                break child
+                    .wait()
+                    .with_context(|| format!("reaping timed-out {label}"))?;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    } else {
+        child
+            .wait()
+            .with_context(|| format!("waiting for {label}"))?
+    };
+
+    let wall_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
+
+    Ok(ChildOutput {
+        exit_code: status.code(),
+        signal,
+        timed_out,
+        wall_ns,
+        stdout,
+        stderr,
+    })
+}
+
 /// Runs a lifecycle hook (`--setup`, `--prepare`, or `--cleanup`) via `sh -c`.
 /// Returns `Ok(None)` when the hook succeeds (exit 0), or `Ok(Some(PhaseFailure))`
 /// when it exits non-zero, terminates by signal, or times out.
@@ -108,67 +186,25 @@ pub fn run_hook(
     cmd.stderr(Stdio::piped());
 
     let started = Instant::now();
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .with_context(|| format!("spawning {phase} hook {command:?}"))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_thread = std::thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-        }
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || -> Vec<u8> {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-        }
-        buf
-    });
+    let outcome = wait_child_with_pipes(child, started, timeout, "hook process")?;
 
-    let mut timed_out = false;
-    let status = if let Some(limit) = timeout {
-        loop {
-            if let Some(status) = child.try_wait().context("waiting for hook process")? {
-                break status;
-            }
-            if started.elapsed() >= limit {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().context("reaping timed-out hook")?;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    } else {
-        child.wait().context("waiting for hook process")?
-    };
-
-    let _stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
-
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
-    #[cfg(not(unix))]
-    let signal = None;
-
-    if !timed_out && status.code() == Some(0) && signal.is_none() {
+    if !outcome.timed_out && outcome.exit_code == Some(0) && outcome.signal.is_none() {
         return Ok(None);
     }
 
-    let stderr_preview = String::from_utf8_lossy(
-        stderr
-            .get(..stderr.len().min(MAX_DIAGNOSTIC_STDERR_BYTES))
-            .unwrap_or(&stderr),
-    )
-    .trim()
-    .to_owned();
-    let base_detail = if timed_out {
+    let stderr_preview: String = String::from_utf8_lossy(&outcome.stderr)
+        .trim()
+        .chars()
+        .take(MAX_DIAGNOSTIC_STDERR_BYTES)
+        .collect();
+    let base_detail = if outcome.timed_out {
         format!("{phase} hook timed out")
-    } else if let Some(sig) = signal {
+    } else if let Some(sig) = outcome.signal {
         format!("{phase} hook terminated by signal {sig}")
-    } else if let Some(code) = status.code() {
+    } else if let Some(code) = outcome.exit_code {
         format!("{phase} hook exited with status {code}")
     } else {
         format!("{phase} hook failed")
@@ -185,9 +221,9 @@ pub fn run_hook(
         command: command.to_owned(),
         round,
         invocation,
-        exit_code: status.code(),
-        signal,
-        timed_out,
+        exit_code: outcome.exit_code,
+        signal: outcome.signal,
+        timed_out: outcome.timed_out,
         detail,
     }))
 }

@@ -157,7 +157,7 @@ fn sampling_precision(profile: &Profile) -> Option<SamplingPrecision> {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "display percentage")]
-fn serialize_disassembly(dis: &Disassembly) -> DisasmSideJson {
+pub fn serialize_disassembly(dis: &Disassembly) -> DisasmSideJson {
     let total_weight = dis.weight.max(1) as f64;
     let mut instructions = Vec::new();
     for block in &dis.blocks {
@@ -179,6 +179,20 @@ fn serialize_disassembly(dis: &Disassembly) -> DisasmSideJson {
         weight: dis.weight,
         instructions,
     }
+}
+
+/// Loads `path` and disassembles `symbol` into the shared JSON side payload.
+pub fn disassemble_side(path: &Path, symbol: &str) -> std::result::Result<DisasmSideJson, String> {
+    let profile = Profile::read(path)
+        .map_err(|err| format!("opening {}: {err}", path.display()))?
+        .profile;
+    let query = Query {
+        source: Source::Samples,
+        look: Look::Code,
+        ..Query::default()
+    };
+    let dis = profile.disassemble(&query, symbol)?;
+    Ok(serialize_disassembly(&dis))
 }
 
 /// Renders a hierarchical call-tree diff from the follow-up profiles in text mode.

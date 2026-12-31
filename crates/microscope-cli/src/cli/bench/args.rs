@@ -120,9 +120,6 @@ impl std::str::FromStr for ShellSpec {
             return Ok(Self::None);
         }
         let parts: Vec<String> = trimmed.split_whitespace().map(str::to_owned).collect();
-        if parts.is_empty() {
-            return Err("--shell cannot be empty".to_owned());
-        }
         Ok(Self::Custom(parts))
     }
 }

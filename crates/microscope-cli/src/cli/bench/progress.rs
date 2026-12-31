@@ -9,7 +9,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::present::terminal::{ColorChoice, Renderer, Role};
+use crate::present::terminal::{
+    ColorChoice, ColorEnvironment, Renderer, Role, color_enabled, terminal_control_enabled,
+};
 
 use super::report::fmt_ns;
 use super::stats::PairOrder;
@@ -45,7 +47,6 @@ struct SharedState {
     phase: Phase,
     title: String,
     prefix: Option<String>,
-    started: Instant,
     phase_started: Instant,
     stopped: bool,
 }
@@ -85,19 +86,15 @@ impl Progress {
     #[must_use]
     pub fn detect(quiet: bool, color: Option<ColorChoice>, title: impl Into<String>) -> Self {
         let is_tty = std::io::stderr().is_terminal();
-        let active = !quiet && is_tty;
-        let use_color = match color.unwrap_or_default() {
-            ColorChoice::Always => true,
-            ColorChoice::Never => false,
-            ColorChoice::Auto => is_tty && std::env::var_os("NO_COLOR").is_none(),
-        };
+        let env = ColorEnvironment::current();
+        let active = !quiet && terminal_control_enabled(&env, is_tty);
+        let use_color = color_enabled(color.unwrap_or_default(), &env, is_tty, false);
         let now = Instant::now();
         let state = Arc::new((
             Mutex::new(SharedState {
                 phase: Phase::Idle,
                 title: title.into(),
                 prefix: None,
-                started: now,
                 phase_started: now,
                 stopped: !active,
             }),
@@ -127,7 +124,6 @@ impl Progress {
         let (lock, cvar) = &*self.state;
         if let Ok(mut guard) = lock.lock() {
             guard.prefix = prefix;
-            guard.started = Instant::now();
             guard.phase_started = Instant::now();
             cvar.notify_one();
         }
@@ -357,24 +353,14 @@ fn format_progress_line(state: &SharedState, spin: char, renderer: &Renderer<'_>
                 } else {
                     Role::Metadata
                 };
-                let ratio = super::export::format_speedup_short(m);
-                let text = if ratio.is_empty() {
-                    format!("{m:+.1}%")
-                } else {
-                    format!("{m:+.1}% ({ratio})")
-                };
+                let text = super::export::format_pct_with_ratio(m);
                 format!("  median {}", renderer.paint(role, text))
             });
             let eta = if *done > 0 && *done < *total {
                 let elapsed = state.phase_started.elapsed().as_secs_f64();
                 #[expect(clippy::cast_precision_loss, reason = "ETA display seconds")]
                 let rem = elapsed * (*total - *done) as f64 / *done as f64;
-                let eta_text = if rem >= 60.0 {
-                    format!("ETA {:.0}m{:.0}s", (rem / 60.0).floor(), rem % 60.0)
-                } else {
-                    format!("ETA {rem:.1}s")
-                };
-                format!("  {}", renderer.paint(Role::Muted, eta_text))
+                format!("  {}", renderer.paint(Role::Muted, format_eta(rem)))
             } else {
                 String::new()
             };
@@ -389,5 +375,22 @@ fn format_progress_line(state: &SharedState, spin: char, renderer: &Renderer<'_>
                 renderer.paint(Role::Muted, format!("{elapsed_s:.1}s"))
             )
         }
+    }
+}
+
+pub(super) fn format_eta(rem_secs: f64) -> String {
+    if !rem_secs.is_finite() || rem_secs <= 0.0 {
+        return "ETA 0.0s".to_owned();
+    }
+    if rem_secs >= 59.95 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "non-negative rounded seconds"
+        )]
+        let secs = rem_secs.round() as u64;
+        format!("ETA {}m{}s", secs / 60, secs % 60)
+    } else {
+        format!("ETA {rem_secs:.1}s")
     }
 }

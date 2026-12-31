@@ -10,7 +10,7 @@ use anyhow::{Context as _, Result};
 use crate::present::terminal::{ColorChoice, Renderer, Role};
 
 use super::args::{BenchArgs, BenchEnvVar};
-use super::export::{RenderOptions, format_speedup_short, render_bar, shell_quote, verdict_role};
+use super::export::{RenderOptions, format_pct_with_ratio, render_bar, shell_quote, verdict_role};
 use super::progress::Progress;
 use super::report::{
     BENCH_SCHEMA_VERSION, BenchSweepCase, BenchSweepReport, SweepParameter, fmt_ns,
@@ -188,6 +188,12 @@ fn execute_sweep_in_store_with_color(
     state_root: Option<&Path>,
     color: Option<ColorChoice>,
 ) -> Result<BenchSweepReport> {
+    let mut seen_names = std::collections::BTreeSet::new();
+    for param in &args.params {
+        if !seen_names.insert(param.name.as_str()) {
+            anyhow::bail!("duplicate --param name {:?}", param.name);
+        }
+    }
     let combinations = expand_combinations(&args.params);
     let total_cases = combinations.len();
     let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
@@ -288,31 +294,32 @@ fn format_completed_sweep_line(
         Verdict::Inconclusive => "~",
         Verdict::Slower | Verdict::Invalid => "✗",
     };
-    let summary = report.candidates.first().map_or_else(String::new, |cand| {
-        let s = &cand.stats;
-        let delta = s.paired_wall_pct_median.map_or_else(
-            || "n/a".to_owned(),
-            |pct| {
-                let ratio = format_speedup_short(pct);
-                let text = if ratio.is_empty() {
-                    format!("{pct:+.1}%")
-                } else {
-                    format!("{pct:+.1}% ({ratio})")
-                };
-                renderer.paint(verdict_role(s.verdict), text).to_string()
-            },
-        );
-        let times = match (&s.baseline_wall, &s.candidate_wall) {
-            (Some(b), Some(c)) => format!("  {} -> {}", fmt_ns(b.median), fmt_ns(c.median)),
-            _ => String::new(),
-        };
-        format!(
-            "  {}  {}{times}  {}",
-            renderer.paint(Role::Name, cand.candidate.display()),
-            delta,
-            renderer.paint(verdict_role(s.verdict), s.verdict.label())
-        )
-    });
+    let summary = report
+        .candidates
+        .iter()
+        .map(|cand| {
+            let s = &cand.stats;
+            let delta = s.paired_wall_pct_median.map_or_else(
+                || "n/a".to_owned(),
+                |pct| {
+                    renderer
+                        .paint(verdict_role(s.verdict), format_pct_with_ratio(pct))
+                        .to_string()
+                },
+            );
+            let times = match (&s.baseline_wall, &s.candidate_wall) {
+                (Some(b), Some(c)) => format!("  {} -> {}", fmt_ns(b.median), fmt_ns(c.median)),
+                _ => String::new(),
+            };
+            format!(
+                "  {}  {}{times}  {}",
+                renderer.paint(Role::Name, cand.candidate.display()),
+                delta,
+                renderer.paint(verdict_role(s.verdict), s.verdict.label())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" |");
     format!(
         "  {} {} {}{}",
         renderer.paint(role, icon),
@@ -337,9 +344,14 @@ pub fn write_sweep_text_styled(
         .cases
         .first()
         .map_or("baseline", |first| first.report.baseline.display());
+    let version_suffix = if opts.verbose {
+        format!("   {} ({})", sweep.reader_version, sweep.reader_build_id)
+    } else {
+        String::new()
+    };
     writeln!(
         out,
-        "{}  {}   {}   {}",
+        "{}  {}   {}{version_suffix}",
         renderer.paint(Role::Command, "Microscope bench"),
         renderer.paint(
             Role::Metadata,
@@ -352,11 +364,6 @@ pub fn write_sweep_text_styled(
             verdict_role(sweep.overall_verdict),
             sweep.overall_verdict.label()
         ),
-        if opts.verbose {
-            format!("{} ({})", sweep.reader_version, sweep.reader_build_id)
-        } else {
-            String::new()
-        }
     )?;
     writeln!(out, "{}", renderer.paint(Role::Muted, "─".repeat(72)))?;
     writeln!(out)?;
@@ -399,15 +406,7 @@ pub fn write_sweep_text_styled(
                 .collect();
             let pct_str = s.paired_wall_pct_median.map_or_else(
                 || renderer.paint(Role::Muted, "n/a").to_string(),
-                |v| {
-                    let ratio = format_speedup_short(v);
-                    let txt = if ratio.is_empty() {
-                        format!("{v:+.1}%")
-                    } else {
-                        format!("{v:+.1}% ({ratio})")
-                    };
-                    renderer.paint(v_role, txt).to_string()
-                },
+                |v| renderer.paint(v_role, format_pct_with_ratio(v)).to_string(),
             );
             let ci_str = s.paired_wall_pct_ci.as_ref().map_or_else(
                 || renderer.paint(Role::Muted, "n/a").to_string(),

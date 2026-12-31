@@ -245,7 +245,10 @@ pub struct BenchSweepReport {
 }
 
 /// Persisted benchmark artifact: either a `-L` parameter sweep or a single paired comparison.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Deserialized explicitly via `show::load_artifact` rather than `#[serde(untagged)]`
+/// so signed `i128` delta fields round-trip reliably.
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum BenchArtifact {
     Sweep(BenchSweepReport),
@@ -388,6 +391,9 @@ pub fn explain_profile_diff(
 }
 
 pub fn fmt_ns(ns: f64) -> String {
+    if !ns.is_finite() {
+        return "n/a".to_owned();
+    }
     let abs = ns.abs();
     if abs == 0.0 {
         return "0 ns".to_owned();

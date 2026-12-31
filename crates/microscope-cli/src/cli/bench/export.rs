@@ -58,10 +58,25 @@ pub(super) fn format_speedup_phrase(pct: f64) -> String {
     }
 }
 
+pub(super) fn format_pct_with_ratio(pct: f64) -> String {
+    let ratio = format_speedup_short(pct);
+    if ratio.is_empty() {
+        format!("{pct:+.1}%")
+    } else {
+        format!("{pct:+.1}% ({ratio})")
+    }
+}
+
 /// Formats large hardware counters cleanly (e.g. `214M`, `4.2M`, `18.3K`, `850`).
 #[must_use]
 pub fn fmt_si(value: f64) -> String {
+    if !value.is_finite() {
+        return "n/a".to_owned();
+    }
     let abs = value.abs();
+    if abs == 0.0 {
+        return "0".to_owned();
+    }
     let sign = if value.is_sign_negative() { "-" } else { "" };
     if abs >= 1_000_000_000.0 {
         format!("{sign}{:.2}G", abs / 1e9)
@@ -797,13 +812,9 @@ fn write_metrics_table(
         let wall_delta = s.paired_wall_pct_median.map_or_else(
             || format_delta_cell(bw.median, cw.median, true, renderer),
             |pct| {
-                let ratio = format_speedup_short(pct);
-                let txt = if ratio.is_empty() {
-                    format!("{pct:+.1}%")
-                } else {
-                    format!("{pct:+.1}% ({ratio})")
-                };
-                renderer.paint(verdict_role(s.verdict), txt).to_string()
+                renderer
+                    .paint(verdict_role(s.verdict), format_pct_with_ratio(pct))
+                    .to_string()
             },
         );
         table.row(vec![
@@ -919,9 +930,10 @@ fn write_next_steps(
 }
 
 pub(super) fn shell_quote(raw: &str) -> String {
-    if raw
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'+'))
+    if !raw.is_empty()
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'+')
+        })
     {
         raw.to_owned()
     } else {

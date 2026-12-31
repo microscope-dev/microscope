@@ -1,21 +1,21 @@
 //! Paired benchmark workflow (`microscope bench`).
 
 mod args;
-pub mod export;
+mod export;
 mod followup;
 mod hooks;
 pub mod inspect;
+#[cfg(test)]
+mod integration_tests;
 mod progress;
 pub mod report;
 mod runner;
 pub mod show;
-pub mod stats;
-pub mod store;
-pub mod sweep;
+mod stats;
+mod store;
+mod sweep;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_integration;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -52,43 +52,15 @@ pub fn run_bench_with_path(
     match artifact_res {
         Ok(mut artifact) => {
             let render_opts = args.render_options();
-            if args.json || args.output.is_some() {
-                inspect::enrich_artifact(&mut artifact, render_opts);
-            }
-            if let Some(path) = &args.output {
-                let res = serde_json::to_string_pretty(&artifact)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|json| {
-                        std::fs::write(path, format!("{json}\n")).map_err(anyhow::Error::from)
-                    });
-                if let Err(error) = res {
-                    return (super::failed(&error), None);
-                }
-            }
-            if let Some(md_path) = &args.export_markdown {
-                let mut md = Vec::new();
-                let res = show::write_artifact_markdown(&artifact, &mut md)
-                    .and_then(|()| std::fs::write(md_path, md).map_err(anyhow::Error::from));
-                if let Err(error) = res {
-                    return (super::failed(&error), None);
-                }
-            }
-
-            let write_res = if args.json {
-                serde_json::to_string_pretty(&artifact)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|json| super::print(&json).map_err(anyhow::Error::from))
-            } else {
-                let renderers = super::Renderers::detect(color.unwrap_or_default(), false);
-                let mut out = std::io::stdout().lock();
-                show::write_artifact_text_with(
-                    &artifact,
-                    &renderers.stdout(),
-                    render_opts,
-                    &mut out,
-                )
-            };
-            if let Err(error) = write_res {
+            if let Err(error) = show::emit_artifact(
+                &mut artifact,
+                args.output.as_deref(),
+                args.export_markdown.as_deref(),
+                args.json,
+                false,
+                color,
+                render_opts,
+            ) {
                 return (super::failed(&error), None);
             }
 
@@ -97,16 +69,7 @@ pub fn run_bench_with_path(
                 BenchArtifact::Sweep(s) => s.report_path.as_ref().map(PathBuf::from),
             });
             if args.web.web && report_path.is_none() {
-                let tmp = std::env::temp_dir().join(format!(
-                    "microscope-bench-web-{}-{}.json",
-                    std::process::id(),
-                    runner::next_temp_seq()
-                ));
-                if let Ok(json) = serde_json::to_string_pretty(&artifact)
-                    && std::fs::write(&tmp, format!("{json}\n")).is_ok()
-                {
-                    report_path = Some(tmp);
-                }
+                report_path = show::write_temp_web_artifact(&artifact);
             }
 
             (

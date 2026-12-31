@@ -12,10 +12,19 @@ static RUN_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Root directory storing local benchmark runs: `$XDG_STATE_HOME/microscope/bench`.
 #[must_use]
 pub fn bench_runs_root() -> Option<PathBuf> {
-    if cfg!(test) || std::env::var_os("MICROSCOPE_BENCH_NO_STORE").is_some() {
+    if cfg!(test) || env_flag_enabled("MICROSCOPE_BENCH_NO_STORE") {
         return None;
     }
     state_directory().map(|dir| dir.join("bench"))
+}
+
+pub(super) fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|raw| {
+        let trimmed = raw.trim();
+        !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("0")
+            && !trimmed.eq_ignore_ascii_case("false")
+    })
 }
 
 /// Allocates a fresh local benchmark run directory under `root/<id>/`.
@@ -38,17 +47,7 @@ fn utc_timestamp_compact() -> String {
     let hour = sod / 3_600;
     let min = (sod % 3_600) / 60;
     let sec = sod % 60;
-    // Howard Hinnant's civil-from-days algorithm (UTC, valid for all 64-bit timestamps).
-    let z = days.cast_signed() + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097).cast_unsigned();
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(m <= 2);
+    let (year, m, d) = microscope_primitives::time::civil_from_days(days.cast_signed());
     format!("{year:04}{m:02}{d:02}-{hour:02}{min:02}{sec:02}")
 }
 

@@ -98,36 +98,53 @@ pub fn load_artifact(path: &Path) -> Result<BenchArtifact> {
     }
 }
 
+/// Applies a candidate's first phase failure onto its stats without discarding
+/// measured timing pairs.
+pub(super) fn invalidate_candidate_on_phase_failure(
+    stats: &mut super::stats::PairedComparisonStats,
+    first: &super::report::PhaseFailure,
+) {
+    stats.verdict = Verdict::Invalid;
+    stats.verdict_reason = format!(
+        "phase {} failed on {} (exit {:?}, signal {:?}, timed_out={}): {}; measured timings retained for diagnosis",
+        first.phase, first.build, first.exit_code, first.signal, first.timed_out, first.detail
+    );
+}
+
+/// Computes report-level overall verdict and winner, overriding to `Invalid`
+/// whenever any top-level phase failure occurred.
+pub(super) fn summarize_report_verdict(
+    candidates: &[super::report::CandidateBenchReport],
+    top_phase_failures: &[super::report::PhaseFailure],
+) -> (Verdict, Option<String>, Option<String>) {
+    let (mut overall_verdict, mut winner, mut winner_note) = summarize_overall(candidates);
+    if !top_phase_failures.is_empty() {
+        overall_verdict = Verdict::Invalid;
+        winner = None;
+        if winner_note.is_none() && candidates.len() > 1 {
+            winner_note =
+                Some("A benchmark phase failed before completion; no winner named.".to_owned());
+        }
+    }
+    (overall_verdict, winner, winner_note)
+}
+
 /// Re-evaluates all raw pair observations in `report` against `threshold_pct`
 /// without re-running any benchmarked binaries. Preserves phase-failure invalidation.
 pub fn reevaluate_report(report: &mut BenchReport, threshold_pct: f64) {
     for cand in &mut report.candidates {
         let mut stats = evaluate_pairs(&cand.pairs, threshold_pct);
         if let Some(first) = cand.phase_failures.first() {
-            stats.verdict = Verdict::Invalid;
-            stats.verdict_reason = format!(
-                "phase {} failed on {} (exit {:?}, signal {:?}, timed_out={}): {}; measured timings retained for diagnosis",
-                first.phase,
-                first.build,
-                first.exit_code,
-                first.signal,
-                first.timed_out,
-                first.detail
-            );
-        } else if !report.phase_failures.is_empty() && cand.pairs.is_empty() {
-            stats.verdict = Verdict::Invalid;
+            invalidate_candidate_on_phase_failure(&mut stats, first);
+        } else if let Some(first) = report.phase_failures.first()
+            && cand.pairs.is_empty()
+        {
+            invalidate_candidate_on_phase_failure(&mut stats, first);
         }
         cand.stats = stats;
     }
-    let (mut overall_verdict, mut winner, mut winner_note) = summarize_overall(&report.candidates);
-    if !report.phase_failures.is_empty() {
-        overall_verdict = Verdict::Invalid;
-        winner = None;
-        if winner_note.is_none() && report.candidates.len() > 1 {
-            winner_note =
-                Some("A benchmark phase failed before completion; no winner named.".to_owned());
-        }
-    }
+    let (overall_verdict, winner, winner_note) =
+        summarize_report_verdict(&report.candidates, &report.phase_failures);
     report.overall_verdict = overall_verdict;
     report.winner = winner;
     report.winner_note = winner_note;
@@ -157,6 +174,59 @@ pub fn load_and_prepare(args: &ShowArgs, runs_root: Option<&Path>) -> Result<Ben
     Ok(artifact)
 }
 
+/// Shared output pipeline for `microscope bench` and `microscope bench show`:
+/// enriches optional JSON diffs, writes `-o`/`--export-markdown` files, and
+/// emits JSON, Markdown, or styled text to stdout.
+pub(super) fn emit_artifact(
+    artifact: &mut BenchArtifact,
+    output: Option<&Path>,
+    export_markdown: Option<&Path>,
+    json: bool,
+    markdown: bool,
+    color: Option<ColorChoice>,
+    render_opts: export::RenderOptions<'_>,
+) -> Result<()> {
+    if json || output.is_some() {
+        super::inspect::enrich_artifact(artifact, render_opts);
+    }
+    if let Some(path) = output {
+        let text = serde_json::to_string_pretty(artifact)?;
+        std::fs::write(path, format!("{text}\n"))
+            .with_context(|| format!("writing benchmark JSON {}", path.display()))?;
+    }
+    if let Some(md_path) = export_markdown {
+        let mut md = Vec::new();
+        write_artifact_markdown(artifact, &mut md)?;
+        std::fs::write(md_path, md)
+            .with_context(|| format!("writing benchmark Markdown {}", md_path.display()))?;
+    }
+    if json {
+        let text = serde_json::to_string_pretty(artifact)?;
+        crate::cli::print(&text)?;
+    } else if markdown {
+        let mut out = std::io::stdout().lock();
+        write_artifact_markdown(artifact, &mut out)?;
+    } else {
+        let renderers = crate::cli::Renderers::detect(color.unwrap_or_default(), false);
+        let mut out = std::io::stdout().lock();
+        write_artifact_text_with(artifact, &renderers.stdout(), render_opts, &mut out)?;
+    }
+    Ok(())
+}
+
+/// Writes `artifact` to a temporary JSON file so `--web` can serve an in-memory
+/// or re-evaluated report without modifying saved run files on disk.
+pub(super) fn write_temp_web_artifact(artifact: &BenchArtifact) -> Option<PathBuf> {
+    let tmp = std::env::temp_dir().join(format!(
+        "microscope-bench-web-{}-{}.json",
+        std::process::id(),
+        super::runner::next_temp_seq()
+    ));
+    let json = serde_json::to_string_pretty(artifact).ok()?;
+    std::fs::write(&tmp, format!("{json}\n")).ok()?;
+    Some(tmp)
+}
+
 #[must_use]
 pub fn run_show_with_path(
     args: &ShowArgs,
@@ -180,45 +250,24 @@ pub fn run_show_with_path(
         tree: args.tree,
         disassemble: args.disassemble.as_deref(),
     };
-    if args.json || args.output.is_some() {
-        super::inspect::enrich_artifact(&mut artifact, render_opts);
-    }
-
-    if let Some(path) = &args.output {
-        let res = serde_json::to_string_pretty(&artifact)
-            .map_err(anyhow::Error::from)
-            .and_then(|json| {
-                std::fs::write(path, format!("{json}\n")).map_err(anyhow::Error::from)
-            });
-        if let Err(error) = res {
-            return (crate::cli::failed(&error), None);
-        }
-    }
-    if let Some(md_path) = &args.export_markdown {
-        let mut md = Vec::new();
-        let res = write_artifact_markdown(&artifact, &mut md)
-            .and_then(|()| std::fs::write(md_path, md).map_err(anyhow::Error::from));
-        if let Err(error) = res {
-            return (crate::cli::failed(&error), None);
-        }
-    }
-
-    let write_res = if args.json {
-        serde_json::to_string_pretty(&artifact)
-            .map_err(anyhow::Error::from)
-            .and_then(|json| crate::cli::print(&json).map_err(anyhow::Error::from))
-    } else if args.markdown {
-        let mut out = std::io::stdout().lock();
-        write_artifact_markdown(&artifact, &mut out)
-    } else {
-        let renderers = crate::cli::Renderers::detect(color.unwrap_or_default(), false);
-        let mut out = std::io::stdout().lock();
-        write_artifact_text_with(&artifact, &renderers.stdout(), render_opts, &mut out)
-    };
-    if let Err(error) = write_res {
+    if let Err(error) = emit_artifact(
+        &mut artifact,
+        args.output.as_deref(),
+        args.export_markdown.as_deref(),
+        args.json,
+        args.markdown,
+        color,
+        render_opts,
+    ) {
         return (crate::cli::failed(&error), None);
     }
-    let web_path = args.output.clone().unwrap_or(resolved_path);
+    let web_path = args.output.clone().unwrap_or_else(|| {
+        if args.web.web && args.threshold.is_some() {
+            write_temp_web_artifact(&artifact).unwrap_or(resolved_path)
+        } else {
+            resolved_path
+        }
+    });
     (
         ExitCode::from(artifact.overall_verdict().exit_code()),
         Some(web_path),

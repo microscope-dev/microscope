@@ -4,19 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{Path as RoutePath, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
-use axum::response::{IntoResponse as _, Response};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::Response;
 use axum::routing::get;
-use microscope_engine::profiler::{Disassembly, Look, Profile, Query, Source};
-use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::cli::bench::inspect::disassemble_side;
 use crate::cli::bench::report::{BenchArtifact, BenchReport, ProfileExplanation};
 use crate::cli::bench::show::load_artifact;
 
-use super::{App, Target, json_response, plain};
+use super::{App, Target, file, json_response, plain};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -66,8 +64,8 @@ async fn get_bench(State(app): State<Arc<App>>, headers: HeaderMap) -> Response 
     };
     let loaded = tokio::task::spawn_blocking(move || load_artifact(&path)).await;
     match loaded {
-        Ok(Ok(artifact)) => match serde_json::to_value(&artifact) {
-            Ok(val) => json_response(StatusCode::OK, &val),
+        Ok(Ok(artifact)) => match serde_json::to_string(&artifact) {
+            Ok(body) => file(body.into_bytes(), "application/json"),
             Err(err) => plain(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         },
         Ok(Err(err)) => plain(StatusCode::INTERNAL_SERVER_ERROR, &format!("{err:#}")),
@@ -123,15 +121,7 @@ async fn get_capture(
     };
 
     match tokio::fs::read(&path).await {
-        Ok(bytes) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/octet-stream"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            Body::from(bytes),
-        )
-            .into_response(),
+        Ok(bytes) => file(bytes, "application/octet-stream"),
         Err(err) => plain(
             StatusCode::NOT_FOUND,
             &format!("cannot read {}: {err}", path.display()),
@@ -176,7 +166,7 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_disasm_query(uri: &Uri) -> DisasmParams {
+fn parse_disasm_query(uri: &Uri) -> Result<DisasmParams, String> {
     let mut case = 0usize;
     let mut candidate = 1usize;
     let mut symbol = String::new();
@@ -185,87 +175,30 @@ fn parse_disasm_query(uri: &Uri) -> DisasmParams {
         let Some((k, v)) = pair.split_once('=') else {
             continue;
         };
+        let key = percent_decode(k);
         let val = percent_decode(v);
-        match k {
+        match key.as_str() {
             "case" => {
-                if let Ok(parsed) = val.parse::<usize>() {
-                    case = parsed;
-                }
+                case = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid case index {val:?}"))?;
             }
             "candidate" => {
-                if let Ok(parsed) = val.parse::<usize>() {
-                    candidate = parsed;
-                }
+                candidate = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid candidate index {val:?}"))?;
             }
             "symbol" => symbol = val,
             "base_symbol" if !val.is_empty() => base_symbol = Some(val),
             _ => {}
         }
     }
-    DisasmParams {
+    Ok(DisasmParams {
         case,
         candidate,
         symbol,
         base_symbol,
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct DisasmInstructionJson {
-    address: String,
-    text: String,
-    own: u64,
-    total: u64,
-    share_pct: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    file: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<u32>,
-}
-
-#[derive(Debug, Serialize)]
-struct DisasmSideJson {
-    module: String,
-    weight: u64,
-    instructions: Vec<DisasmInstructionJson>,
-}
-
-#[expect(clippy::cast_precision_loss, reason = "display percentage")]
-fn serialize_disassembly(dis: &Disassembly) -> DisasmSideJson {
-    let total_weight = dis.weight.max(1) as f64;
-    let mut instructions = Vec::new();
-    for block in &dis.blocks {
-        for inst in &block.instructions {
-            let loc = inst.lines.first();
-            instructions.push(DisasmInstructionJson {
-                address: format!("0x{:x}", inst.address),
-                text: inst.text(),
-                own: inst.own,
-                total: inst.total,
-                share_pct: inst.own as f64 * 100.0 / total_weight,
-                file: loc.and_then(|l| l.file.clone()),
-                line: loc.and_then(|l| (l.line > 0).then_some(l.line)),
-            });
-        }
-    }
-    DisasmSideJson {
-        module: dis.module.clone(),
-        weight: dis.weight,
-        instructions,
-    }
-}
-
-fn disassemble_side(path: &Path, symbol: &str) -> Result<DisasmSideJson, String> {
-    let profile = Profile::read(path)
-        .map_err(|err| format!("opening {}: {err}", path.display()))?
-        .profile;
-    let query = Query {
-        source: Source::Samples,
-        look: Look::Code,
-        ..Query::default()
-    };
-    let dis = profile.disassemble(&query, symbol)?;
-    Ok(serialize_disassembly(&dis))
+    })
 }
 
 async fn get_disassembly(State(app): State<Arc<App>>, headers: HeaderMap, uri: Uri) -> Response {
@@ -275,7 +208,10 @@ async fn get_disassembly(State(app): State<Arc<App>>, headers: HeaderMap, uri: U
     let Some(report_path) = bench_report_path(&app).map(Path::to_path_buf) else {
         return plain(StatusCode::NOT_FOUND, "not serving a benchmark report");
     };
-    let params = parse_disasm_query(&uri);
+    let params = match parse_disasm_query(&uri) {
+        Ok(params) => params,
+        Err(msg) => return plain(StatusCode::BAD_REQUEST, &msg),
+    };
     if params.symbol.trim().is_empty() {
         return plain(
             StatusCode::BAD_REQUEST,
