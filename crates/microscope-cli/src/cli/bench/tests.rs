@@ -317,26 +317,28 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
         }
     }
 
-    // End-to-end with calibrated batch (work_count >= 2): calibration passes cleanly
-    // in at most 2 rounds (<= 5 calls), then a later invocation during measured pairs prints WRONG.
+    // End-to-end with calibrated batch (work_count >= 2):
+    // Each invocation sleeps >= 15ms targeting 80ms, so calibration finishes in 2 rounds
+    // (work_count in 2..=6, total calibration calls in 3..=7). With 6 pairs (>= 12 calls),
+    // call #11 is guaranteed to occur inside a measured pair rather than calibration.
     let counter_e2e = dir.join("e2e-cnt");
     let base_e2e = make_script(
         &dir,
         "base-e2e.sh",
-        // sleep-ok: workload (controlled 25ms duration so calibration finishes in <= 2 rounds)
-        "sleep 0.025; printf 'ok-payload\\n'",
+        // sleep-ok: workload (controlled 15ms duration so calibration chooses work_count in 2..=6)
+        "sleep 0.015; printf 'ok-payload\\n'",
     );
     let cand_e2e = make_script(
         &dir,
         "cand-e2e.sh",
         &format!(
-            // sleep-ok: workload (matches baseline duration so calibration chooses batch >= 2)
-            "sleep 0.025; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 9 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
+            // sleep-ok: workload (matches baseline duration so calibration finishes in <= 7 calls)
+            "sleep 0.015; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 11 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
             counter_e2e.display()
         ),
     );
-    for order in ["AB,BA,AB,BA", "BA,AB,BA,AB"] {
+    for order in ["AB,BA,AB,BA,AB,BA", "BA,AB,BA,AB,BA,AB"] {
         let _ = std::fs::remove_file(&counter_e2e);
         let rep = execute_bench(&parse_bench(&[
             "microscope",
@@ -349,7 +351,7 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             "--order",
             order,
             "--min-duration",
-            "60ms",
+            "80ms",
             "--check-output",
             "--json",
         ]))
@@ -735,12 +737,12 @@ fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
             .is_some_and(|n| n.contains("cap"))
     );
 
-    // Live fast/slow pair: baseline ~35ms, candidate ~12ms, target 45ms.
+    // Live fast/slow pair: slow baseline (~60ms) already meets 50ms at work=1,
+    // while fast candidate (~2ms) forces multi-build calibration to raise work_count >= 2.
     let dir = temp_dir("cal-live");
-    // sleep-ok: workload (controlled durations for live multi-build calibration test)
-    let slow = make_script(&dir, "slow.sh", "sleep 0.035; printf 'ok\\n'");
-    // sleep-ok: workload (controlled durations for live multi-build calibration test)
-    let fast = make_script(&dir, "fast.sh", "sleep 0.012; printf 'ok\\n'");
+    // sleep-ok: workload (controlled slow baseline for live multi-build calibration test)
+    let slow = make_script(&dir, "slow.sh", "sleep 0.06; printf 'ok\\n'");
+    let fast = make_script(&dir, "fast.sh", "printf 'ok\\n'");
     let rep = execute_bench(&parse_bench(&[
         "microscope",
         "--baseline",
@@ -750,9 +752,9 @@ fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
         "--warmup",
         "0",
         "--repeat",
-        "2",
+        "1",
         "--min-duration",
-        "45ms",
+        "50ms",
     ]))
     .unwrap();
     let cal = rep
