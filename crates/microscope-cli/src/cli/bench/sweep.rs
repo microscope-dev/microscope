@@ -176,17 +176,27 @@ pub fn execute_sweep(args: &BenchArgs, color: Option<ColorChoice>) -> Result<Ben
 /// Executes a `-L / --param` sweep, optionally persisting `bench.json` (and
 /// per-case follow-up `.usprof` files under `case-N/`) into `state_root`.
 #[cfg(test)]
-pub fn execute_sweep_in_store(
+pub(super) fn execute_sweep_with_measurer(
     args: &BenchArgs,
     state_root: Option<&Path>,
+    measure: &mut super::runner::SideMeasurer<'_>,
 ) -> Result<BenchSweepReport> {
-    execute_sweep_in_store_with_color(args, state_root, None)
+    execute_sweep_in_store_with(args, state_root, None, Some(measure))
 }
 
 fn execute_sweep_in_store_with_color(
     args: &BenchArgs,
     state_root: Option<&Path>,
     color: Option<ColorChoice>,
+) -> Result<BenchSweepReport> {
+    execute_sweep_in_store_with(args, state_root, color, None)
+}
+
+fn execute_sweep_in_store_with(
+    args: &BenchArgs,
+    state_root: Option<&Path>,
+    color: Option<ColorChoice>,
+    mut measure: Option<&mut super::runner::SideMeasurer<'_>>,
 ) -> Result<BenchSweepReport> {
     let mut seen_names = std::collections::BTreeSet::new();
     for param in &args.params {
@@ -230,13 +240,23 @@ fn execute_sweep_in_store_with_color(
             );
             case_args.profile_dir = None;
         }
-        let report = execute_bench_in_dir(
-            &case_args,
-            case_dir.as_deref(),
-            false,
-            Some(&progress),
-            color,
-        )?;
+        let report = match measure.as_deref_mut() {
+            Some(m) => super::runner::execute_bench_in_dir_with(
+                &case_args,
+                case_dir.as_deref(),
+                false,
+                Some(&progress),
+                color,
+                m,
+            )?,
+            None => execute_bench_in_dir(
+                &case_args,
+                case_dir.as_deref(),
+                false,
+                Some(&progress),
+                color,
+            )?,
+        };
         progress.emit_completed_line(&format_completed_sweep_line(
             case_index,
             total_cases,

@@ -5,8 +5,6 @@ mod export;
 mod followup;
 mod hooks;
 pub mod inspect;
-#[cfg(test)]
-mod integration_tests;
 mod progress;
 pub mod report;
 mod runner;

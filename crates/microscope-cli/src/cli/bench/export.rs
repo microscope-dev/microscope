@@ -125,19 +125,6 @@ fn format_phase_failure(failure: &PhaseFailure) -> String {
     format!("{} — {}", parts.join(", "), failure.detail)
 }
 
-/// Renders a plain (uncolored) confidence interval bar relative to `0%` (`│`).
-#[cfg(test)]
-#[must_use]
-pub fn render_ci_bar(median_pct: f64, ci: &ConfidenceInterval, threshold_pct: f64) -> String {
-    render_ci_bar_styled(
-        median_pct,
-        ci,
-        threshold_pct,
-        Verdict::PracticallyEquivalent,
-        &Renderer::new(false),
-    )
-}
-
 /// Renders a colored confidence interval bar (`[━━◆━━]`) relative to `0%` (`│`).
 #[must_use]
 pub fn render_ci_bar_styled(

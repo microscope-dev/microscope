@@ -1,21 +1,37 @@
-//! End-to-end and deterministic unit tests for `microscope bench` (items A–C, E, G).
+//! Clock-independent acceptance tests for `microscope bench`.
+//!
+//! Timing-dependent paths (verdicts, calibration, multi-candidate winners,
+//! parameter sweeps, threshold re-evaluation) run through the real pipeline
+//! with a deterministic `SideMeasurer` so they never depend on host speed or
+//! scheduler jitter. Real subprocess tests exercise process launch, args,
+//! `--shell`, `--input`, hooks, `--check-output`, `--validator`, timeouts,
+//! and `--profile` failure isolation without asserting wall-clock ratios.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use clap::Parser as _;
+use microscope_data::capture::fixture::CaptureFixture;
+use microscope_engine::backend::sha256_hex;
 use microscope_engine::profiler::Profile;
 
+use crate::present::terminal::{ColorChoice, Renderer};
+
 use super::args::{BenchArgs, ShellSpec};
-use super::export::{render_ci_bar, write_markdown, write_text_styled};
-use super::report::{CandidateBenchReport, ExecutableIdentity, explain_profile_diff, write_text};
+use super::export::{RenderOptions, write_markdown, write_text_styled, write_text_styled_with};
+use super::inspect::enrich_artifact;
+use super::report::{
+    BenchArtifact, CandidateBenchReport, ExecutableIdentity, explain_profile_diff, write_text,
+};
 use super::runner::{
-    MAX_CALIBRATION_WORK_COUNT, TargetExec, calibrate_all_builds, compare_batch_outputs,
-    execute_bench, framed_batch_sha256, measure_side, summarize_overall,
+    MAX_CALIBRATION_WORK_COUNT, TargetExec, compare_batch_outputs, execute_bench_in_store,
+    execute_bench_with_measurer, framed_batch_sha256, measure_side, summarize_overall,
 };
 use super::stats::{
     ConfidenceInterval, PairOrder, PairedComparisonStats, SideMeasurement, Verdict,
 };
+use super::store;
+use super::sweep::execute_sweep_with_measurer;
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -56,29 +72,34 @@ fn make_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
-/// Runs `path` once to clear cold OS/dyld/AMFI script-launch overhead (macOS)
-/// and returns the wall-clock duration in milliseconds of a second warm run.
-fn probe_warm_wall_ms(path: &Path) -> u64 {
-    let run_once = || {
-        measure_side(
-            &TargetExec::Direct(path.to_path_buf()),
-            &ShellSpec::None,
-            "probe",
-            1,
-            &[],
-            None,
-            &[],
-            &[],
-            None,
-            None,
-            None,
-            false,
-            None,
-        )
-        .unwrap()
-    };
-    let _cold = run_once();
-    run_once().wall_ns / 1_000_000
+fn synthetic_side(wall_ns: u64, payloads: Option<&[&[u8]]>) -> SideMeasurement {
+    let (output_sha256, invocation_output_sha256) = payloads.map_or_else(
+        || (None, Vec::new()),
+        |items| {
+            let digests: Vec<(usize, String)> = items
+                .iter()
+                .map(|bytes| (bytes.len(), sha256_hex(bytes)))
+                .collect();
+            let batch = framed_batch_sha256(&digests);
+            let per_inv = digests.into_iter().map(|(_, h)| h).collect();
+            (batch, per_inv)
+        },
+    );
+    SideMeasurement {
+        wall_ns,
+        cpu_ns: None,
+        cycles: None,
+        instructions: None,
+        pmu_unavailable_reason: None,
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        output_sha256,
+        invocation_output_sha256,
+        failed_invocation: None,
+        check_ok: true,
+        failure_detail: None,
+    }
 }
 
 fn synthetic_candidate(
@@ -138,129 +159,375 @@ fn synthetic_candidate(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "end-to-end trust test matrix")]
-fn end_to_end_bench_self_slowdown_broken_candidate_and_replay_order() {
-    let dir = temp_dir("e2e");
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end acceptance flow covering verdicts, exit codes, replay, show, and export"
+)]
+fn deterministic_verdicts_exit_codes_replay_show_and_export() {
+    let dir = temp_dir("det-pipeline");
+    let state_root = dir.join("state");
+    let before = make_script(&dir, "before.sh", "true");
+    let after = make_script(&dir, "after.sh", "true");
 
-    let fast = make_script(&dir, "fast.sh", "printf 'checksum-ok\\n'");
-    // sleep-ok: workload (controlled 50ms slowdown for paired bench verdict test)
-    let slow = make_script(&dir, "slow.sh", "sleep 0.05; printf 'checksum-ok\\n'");
-    let wrong_out = make_script(&dir, "wrong.sh", "printf 'checksum-BAD\\n'");
-    let crashing = make_script(&dir, "crash.sh", "echo boom >&2; exit 7");
+    // 1. Faster (-20% -> exit 0) vs Slower (+25% -> exit 6) vs Equivalent (0% -> exit 0) vs Noisy (exit 5).
+    for (case, base_ns, cand_ns_fn, expected_verdict, expected_exit) in [
+        (
+            "faster",
+            100_000_000_u64,
+            (|_: usize| 80_000_000_u64) as fn(usize) -> u64,
+            Verdict::Faster,
+            0_u8,
+        ),
+        ("slower", 80_000_000, |_| 100_000_000, Verdict::Slower, 6),
+        (
+            "equiv",
+            100_000_000,
+            |_| 100_000_000,
+            Verdict::PracticallyEquivalent,
+            0,
+        ),
+        (
+            "noisy",
+            100_000_000,
+            |i| if i % 2 == 0 { 115_000_000 } else { 85_000_000 },
+            Verdict::Inconclusive,
+            5,
+        ),
+    ] {
+        let mut pair_idx = 0usize;
+        let args = parse_bench(&[
+            "microscope",
+            before.to_str().unwrap(),
+            after.to_str().unwrap(),
+            "-n",
+            "scalar",
+            "-n",
+            "avx2",
+            "--no-config",
+            "-w",
+            "1",
+            "-r",
+            "8",
+            "--check-output",
+        ]);
+        let report = execute_bench_with_measurer(&args, Some(&state_root), &mut |req, _, _| {
+            let wall = if req.role.starts_with("baseline") {
+                base_ns
+            } else {
+                let w = cand_ns_fn(pair_idx);
+                if req.role == "candidate" {
+                    pair_idx += 1;
+                }
+                w
+            };
+            Ok(synthetic_side(wall, Some(&[b"ok\n"])))
+        })
+        .unwrap();
+        assert_eq!(report.overall_verdict, expected_verdict, "{case}");
+        assert_eq!(report.overall_verdict.exit_code(), expected_exit, "{case}");
+        assert_eq!(
+            report.environment.workload_equivalence, "verified_by_stdout_sha256",
+            "{case}"
+        );
+        assert_eq!(report.baseline.display(), "scalar");
+        assert_eq!(report.candidates[0].candidate.display(), "avx2");
+    }
 
-    // 1. Controlled slowdown (fast vs slow -> Slower; slow vs fast -> Faster).
-    let slower_report = execute_bench(&parse_bench(&[
+    // 2. Save report, verify ANSI/Markdown/compact/verbose exports, replay exact pair order,
+    //    and re-evaluate offline via `bench show latest --threshold`.
+    let args = parse_bench(&[
         "microscope",
-        "--baseline",
-        fast.to_str().unwrap(),
-        "--candidate",
-        slow.to_str().unwrap(),
-        "--warmup",
-        "1",
-        "--repeat",
-        "6",
-        "--check-output",
-        "--json",
-    ]))
-    .unwrap();
-    assert_eq!(slower_report.overall_verdict, Verdict::Slower);
-    assert_eq!(
-        slower_report.environment.workload_equivalence,
-        "verified_by_stdout_sha256"
-    );
-    assert_eq!(slower_report.reader_version, microscope_engine::VERSION);
-    assert_eq!(slower_report.reader_build_id, microscope_engine::BUILD_ID);
-
-    let faster_report = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        slow.to_str().unwrap(),
-        "--candidate",
-        fast.to_str().unwrap(),
-        "--warmup",
+        before.to_str().unwrap(),
+        after.to_str().unwrap(),
+        "-n",
+        "scalar",
+        "-n",
+        "avx2",
+        "--no-config",
+        "-w",
         "0",
-        "--repeat",
-        "6",
+        "-r",
+        "8",
         "--check-output",
-    ]))
+    ]);
+    let mut report = execute_bench_with_measurer(&args, Some(&state_root), &mut |req, _, _| {
+        let wall = if req.role.starts_with("baseline") {
+            100_000_000
+        } else {
+            90_000_000
+        };
+        Ok(synthetic_side(wall, Some(&[b"ok\n"])))
+    })
     .unwrap();
-    assert_eq!(faster_report.overall_verdict, Verdict::Faster);
+    assert_eq!(report.overall_verdict, Verdict::Faster);
 
-    // Save JSON and replay its exact recorded pair order.
-    let saved_json = dir.join("prior.json");
-    std::fs::write(
-        &saved_json,
-        serde_json::to_string_pretty(&slower_report).unwrap(),
+    let saved_path = PathBuf::from(report.environment.report_path.as_deref().unwrap());
+    assert!(saved_path.is_file());
+    assert_eq!(
+        store::resolve_bench_report_in("latest", Some(&state_root)).unwrap(),
+        saved_path
+    );
+
+    let mut ansi = Vec::new();
+    write_text_styled(&report, &Renderer::new(true), &mut ansi).unwrap();
+    let ansi_text = String::from_utf8(ansi).unwrap();
+    assert!(
+        ansi_text.contains("\x1b[") && ansi_text.contains("scalar") && ansi_text.contains("avx2")
+    );
+
+    let mut compact = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions::default(),
+        &mut compact,
     )
     .unwrap();
-    let replayed = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        fast.to_str().unwrap(),
-        "--candidate",
-        fast.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--replay-order",
-        saved_json.to_str().unwrap(),
-    ]))
-    .unwrap();
-    let orig_order: Vec<PairOrder> = slower_report.candidates[0]
-        .pairs
-        .iter()
-        .map(|p| p.order)
-        .collect();
-    let rep_order: Vec<PairOrder> = replayed.candidates[0]
-        .pairs
-        .iter()
-        .map(|p| p.order)
-        .collect();
-    assert_eq!(orig_order, rep_order);
-    assert_eq!(replayed.environment.workload_equivalence, "unverified");
+    let compact_text = String::from_utf8(compact).unwrap();
+    assert!(compact_text.contains("Next steps:") && !compact_text.contains("Primary metric"));
 
-    // 2. Trust test 3: candidate returning wrong output is caught by --check-output
-    // and never retains a successful verification label.
-    let bad_out = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        slow.to_str().unwrap(),
-        "--candidate",
-        wrong_out.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "6",
-        "--check-output",
-    ]))
+    let mut verbose = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions {
+            verbose: true,
+            ..Default::default()
+        },
+        &mut verbose,
+    )
     .unwrap();
-    assert_eq!(bad_out.overall_verdict, Verdict::Invalid);
-    assert_eq!(bad_out.overall_verdict.exit_code(), 4);
-    assert_eq!(
-        bad_out.environment.workload_equivalence,
-        "verification_failed"
+    assert!(
+        String::from_utf8(verbose)
+            .unwrap()
+            .contains("Primary metric")
     );
 
-    // 3. Crashing candidate preserves diagnostics and prevents speedup verdict.
-    let crashed = execute_bench(&parse_bench(&[
+    let mut md = Vec::new();
+    write_markdown(&report, &mut md).unwrap();
+    let md_text = String::from_utf8(md).unwrap();
+    assert!(md_text.contains("| Candidate | Paired Wall") && md_text.contains("`avx2`"));
+
+    // Replay order from saved JSON via `--order <file>` and `--replay-order <file>`.
+    let orig_order: Vec<PairOrder> = report.candidates[0].pairs.iter().map(|p| p.order).collect();
+    for flag in ["--order", "--replay-order"] {
+        let replay_args = parse_bench(&[
+            "microscope",
+            before.to_str().unwrap(),
+            after.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            flag,
+            saved_path.to_str().unwrap(),
+        ]);
+        let replayed = execute_bench_with_measurer(&replay_args, None, &mut |_, _, _| {
+            Ok(synthetic_side(10_000_000, None))
+        })
+        .unwrap();
+        let rep_order: Vec<PairOrder> = replayed.candidates[0]
+            .pairs
+            .iter()
+            .map(|p| p.order)
+            .collect();
+        assert_eq!(orig_order, rep_order, "flag {flag}");
+    }
+
+    // Offline `bench show latest --threshold`: -10% CI is PracticallyEquivalent at 15%, Faster at 5%.
+    let show_eq = parse_bench(&["microscope", "show", "latest", "--threshold", "15.0"]);
+    let Some(super::BenchCommand::Show(eq_args)) = show_eq.subcommand else {
+        panic!("expected Show");
+    };
+    assert_eq!(
+        super::show::load_and_prepare(&eq_args, Some(&state_root))
+            .unwrap()
+            .overall_verdict(),
+        Verdict::PracticallyEquivalent
+    );
+
+    let show_web = parse_bench(&[
         "microscope",
-        "--baseline",
+        "show",
+        saved_path.to_str().unwrap(),
+        "--threshold",
+        "42.5",
+        "--web",
+    ]);
+    let Some(super::BenchCommand::Show(web_args)) = show_web.subcommand else {
+        panic!("expected Show");
+    };
+    let (_code, web_path) = super::show::run_show_with_path(&web_args, None);
+    let web_path = web_path.expect("re-evaluated temp file for --web");
+    assert_ne!(web_path, saved_path);
+    let BenchArtifact::Single(served) = super::show::load_artifact(&web_path).unwrap() else {
+        panic!("expected single report");
+    };
+    assert!((served.candidates[0].stats.threshold_pct - 42.5).abs() < 1e-6);
+    let _ = std::fs::remove_file(&web_path);
+
+    // Signed i128 deltas inside ProfileExplanation round-trip through JSON.
+    let mut cap = CaptureFixture::new();
+    cap.setting("weight", "nanoseconds");
+    cap.sample_stack(&["hot_fn"], 20_000_000);
+    let mut b1 = Vec::new();
+    microscope_data::capture::file::write(&cap.finish(), &mut b1).unwrap();
+    let p1 = Profile::from_bytes(&b1).unwrap().profile;
+    let mut cap2 = CaptureFixture::new();
+    cap2.setting("weight", "nanoseconds");
+    cap2.sample_stack(&["hot_fn"], 14_000_000);
+    let mut b2 = Vec::new();
+    microscope_data::capture::file::write(&cap2.finish(), &mut b2).unwrap();
+    let p2 = Profile::from_bytes(&b2).unwrap().profile;
+    report.candidates[0].profile_explanation = Some(explain_profile_diff(
+        &p1,
+        &p2,
+        Path::new("base.usprof"),
+        Path::new("cand.usprof"),
+        1,
+    ));
+    std::fs::write(&saved_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    assert!(matches!(
+        super::show::load_artifact(&saved_path).unwrap(),
+        BenchArtifact::Single(_)
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers multi-build calibration, cap/shortfall, and per-invocation batch checks"
+)]
+fn deterministic_calibration_and_per_invocation_batch_verification() {
+    let dir = temp_dir("det-cal");
+    let slow = make_script(&dir, "slow.sh", "true");
+    let fast = make_script(&dir, "fast.sh", "true");
+
+    // 1. Slow baseline (100ms) already meets 90ms at work=1, while fast candidate (35ms)
+    //    forces multi-build calibration to pick work_count=3 (105ms >= 90ms).
+    let cal_args = parse_bench(&[
+        "microscope",
         slow.to_str().unwrap(),
-        "--candidate",
-        crashing.to_str().unwrap(),
-        "--warmup",
+        fast.to_str().unwrap(),
+        "--no-config",
+        "-w",
         "0",
-        "--repeat",
-        "2",
-    ]))
+        "-r",
+        "6",
+        "--min-duration",
+        "90ms",
+        "--check-output",
+    ]);
+    let rep = execute_bench_with_measurer(&cal_args, None, &mut |req, _, _| {
+        let per_inv = if req.role.starts_with("baseline") {
+            100_000_000
+        } else {
+            35_000_000
+        };
+        let payloads: Vec<&[u8]> = vec![b"ok\n"; usize::try_from(req.work_count).unwrap()];
+        Ok(synthetic_side(per_inv * req.work_count, Some(&payloads)))
+    })
     .unwrap();
-    assert_eq!(crashed.overall_verdict, Verdict::Invalid);
-    assert!(
-        crashed.candidates[0].pairs[0]
-            .exclusion_reason
-            .as_deref()
-            .is_some_and(|r| r.contains("boom") && r.contains("Some(7)")),
-        "{:?}",
-        crashed.candidates[0].pairs[0].exclusion_reason
+    let cal = rep
+        .environment
+        .calibration
+        .as_ref()
+        .expect("calibration summary");
+    assert_eq!(cal.chosen_work_count, 3);
+    assert!(!cal.capped && !cal.shortfall);
+    assert_eq!(cal.builds.len(), 2);
+    assert!(cal.builds.iter().all(|b| b.met_target));
+    assert_eq!(rep.overall_verdict, Verdict::Faster);
+
+    // 2. Very fast candidate (50us) hits MAX_CALIBRATION_WORK_COUNT and reports cap + shortfall.
+    let cap_rep = execute_bench_with_measurer(&cal_args, None, &mut |req, _, _| {
+        let per_inv = if req.role.starts_with("baseline") {
+            1_000_000
+        } else {
+            50_000
+        };
+        let payloads: Vec<&[u8]> = vec![b"ok\n"; usize::try_from(req.work_count).unwrap()];
+        Ok(synthetic_side(per_inv * req.work_count, Some(&payloads)))
+    })
+    .unwrap();
+    let cap = cap_rep.environment.calibration.as_ref().unwrap();
+    assert_eq!(cap.chosen_work_count, MAX_CALIBRATION_WORK_COUNT);
+    assert!(cap.capped && cap.shortfall);
+    assert!(!cap.builds[1].met_target);
+    assert_eq!(
+        cap.builds[1].shortfall_ns,
+        90_000_000 - 50_000 * MAX_CALIBRATION_WORK_COUNT
+    );
+    assert!(cap.note.as_deref().is_some_and(|n| n.contains("cap")));
+
+    // 3. Corrupting ANY single invocation (1..=3) inside a calibrated batch invalidates the run
+    //    in both AB and BA pair orders, naming the exact pair and invocation.
+    for corrupt_inv in 1..=3_u64 {
+        for order in ["AB,BA,AB,BA,AB,BA", "BA,AB,BA,AB,BA,AB"] {
+            let mut cand_pairs = 0_u32;
+            let batch_args = parse_bench(&[
+                "microscope",
+                slow.to_str().unwrap(),
+                fast.to_str().unwrap(),
+                "--no-config",
+                "-w",
+                "0",
+                "--order",
+                order,
+                "--min-duration",
+                "90ms",
+                "--check-output",
+            ]);
+            let bad = execute_bench_with_measurer(&batch_args, None, &mut |req, _, _| {
+                let per_inv = if req.role.starts_with("baseline") {
+                    100_000_000
+                } else {
+                    35_000_000
+                };
+                let n = usize::try_from(req.work_count).unwrap();
+                let mut payloads: Vec<&[u8]> = vec![b"ok\n"; n];
+                if req.role == "candidate" {
+                    cand_pairs += 1;
+                    if cand_pairs == 2 {
+                        payloads[usize::try_from(corrupt_inv - 1).unwrap()] = b"WRONG\n";
+                    }
+                }
+                Ok(synthetic_side(per_inv * req.work_count, Some(&payloads)))
+            })
+            .unwrap();
+            assert_eq!(bad.environment.work_count_per_pair_side, 3);
+            assert_eq!(bad.overall_verdict, Verdict::Invalid);
+            assert_eq!(bad.overall_verdict.exit_code(), 4);
+            assert_eq!(bad.environment.workload_equivalence, "verification_failed");
+            let bad_pair = bad.candidates[0]
+                .pairs
+                .iter()
+                .find(|p| !p.usable)
+                .expect("corrupted pair");
+            assert_eq!(bad_pair.candidate.failed_invocation, Some(corrupt_inv));
+            assert!(
+                bad_pair
+                    .exclusion_reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("pair 2")
+                        && r.contains(&format!("invocation {corrupt_inv} of 3"))),
+                "{:?}",
+                bad_pair.exclusion_reason
+            );
+        }
+    }
+
+    // 4. Framed batch hashing preserves invocation boundaries and order: ["ab","c"] != ["a","bc"] != ["c","ab"].
+    let ab_c = synthetic_side(1000, Some(&[b"ab", b"c"]));
+    let a_bc = synthetic_side(1000, Some(&[b"a", b"bc"]));
+    let c_ab = synthetic_side(1000, Some(&[b"c", b"ab"]));
+    assert_ne!(ab_c.output_sha256, a_bc.output_sha256);
+    assert_ne!(ab_c.output_sha256, c_ab.output_sha256);
+    assert!(compare_batch_outputs("pair 1", 2, &ab_c, &ab_c).is_none());
+    assert_eq!(
+        compare_batch_outputs("pair 1", 2, &ab_c, &a_bc).map(|(i, _)| i),
+        Some(1)
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -269,294 +536,10 @@ fn end_to_end_bench_self_slowdown_broken_candidate_and_replay_order() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "tests every batch invocation 1..4 in AB/BA order plus calibrated e2e"
+    reason = "covers multi-candidate winner invariance and -L parameter sweep end-to-end"
 )]
-fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
-    let dir = temp_dir("batch-check");
-    let good = make_script(&dir, "good.sh", "printf 'ok-payload\\n'");
-
-    // Corrupt invocation 1, 2, 3, or 4 out of a 4-invocation batch in both AB and BA order.
-    for corrupt_inv in 1..=4_u64 {
-        let counter_file = dir.join(format!("cnt-{corrupt_inv}"));
-        let flaky = make_script(
-            &dir,
-            &format!("flaky-{corrupt_inv}.sh"),
-            &format!(
-                "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-                 if [ \"$n\" -eq {corrupt_inv} ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
-                counter_file.display()
-            ),
-        );
-
-        for order in ["AB", "BA"] {
-            let _ = std::fs::remove_file(&counter_file);
-            let good_exec = TargetExec::Direct(good.clone());
-            let flaky_exec = TargetExec::Direct(flaky.clone());
-            let base_m = measure_side(
-                &good_exec,
-                &ShellSpec::None,
-                "baseline",
-                4,
-                &[],
-                None,
-                &[],
-                &[],
-                None,
-                None,
-                None,
-                true,
-                None,
-            )
-            .unwrap();
-            let cand_m = measure_side(
-                &flaky_exec,
-                &ShellSpec::None,
-                "candidate",
-                4,
-                &[],
-                None,
-                &[],
-                &[],
-                None,
-                None,
-                None,
-                true,
-                None,
-            )
-            .unwrap();
-            assert_eq!(base_m.invocation_output_sha256.len(), 4);
-            assert_eq!(cand_m.invocation_output_sha256.len(), 4);
-            let (bad_inv, msg) = compare_batch_outputs("pair 1", 4, &base_m, &cand_m)
-                .unwrap_or_else(|| panic!("corrupt inv {corrupt_inv} ({order}) must fail"));
-            assert_eq!(bad_inv, corrupt_inv);
-            assert!(
-                msg.contains("pair 1") && msg.contains(&format!("invocation {corrupt_inv} of 4")),
-                "unexpected message: {msg}"
-            );
-
-            // Same check with a custom --validator: later passing invocations cannot hide failure.
-            let _ = std::fs::remove_file(&counter_file);
-            let val_m = measure_side(
-                &flaky_exec,
-                &ShellSpec::None,
-                "candidate",
-                4,
-                &[],
-                None,
-                &[],
-                &[],
-                None,
-                None,
-                None,
-                false,
-                Some("grep -qx 'ok-payload' \"$MICROSCOPE_BENCH_OUTPUT_FILE\""),
-            )
-            .unwrap();
-            assert!(!val_m.succeeded());
-            assert!(!val_m.check_ok);
-            assert_eq!(val_m.failed_invocation, Some(corrupt_inv));
-            assert!(
-                val_m
-                    .failure_detail
-                    .as_deref()
-                    .is_some_and(|d| d.contains(&format!("invocation {corrupt_inv} of 4"))),
-                "unexpected detail: {:?}",
-                val_m.failure_detail
-            );
-        }
-    }
-
-    // End-to-end with calibrated batch (work_count >= 2):
-    // Use pure POSIX shell state (no extra `cat` subprocess), warm each script once to
-    // clear macOS first-exec AMFI/dyld overhead, and target ~2.5x the warm 25ms
-    // invocation time so calibration reliably finishes in 2 rounds with work_count in
-    // 2..=4 (total calibration calls <= 5). With 6 pairs (>= 12 measured calls, >= 15
-    // total calls), call #11 always lands inside a measured pair rather than calibration.
-    let counter_e2e = dir.join("e2e-cnt");
-    let base_e2e = make_script(
-        &dir,
-        "base-e2e.sh",
-        // sleep-ok: workload (controlled 25ms duration for calibrated batch test)
-        "sleep 0.025; printf 'ok-payload\\n'",
-    );
-    let cand_e2e = make_script(
-        &dir,
-        "cand-e2e.sh",
-        &format!(
-            // sleep-ok: workload (matches baseline duration so calibration finishes in <= 5 calls)
-            "sleep 0.025; f=\"{}\"; n=0; [ -f \"$f\" ] && read -r n < \"$f\"; n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 11 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
-            counter_e2e.display()
-        ),
-    );
-    let warm_ms = probe_warm_wall_ms(&base_e2e)
-        .max(probe_warm_wall_ms(&cand_e2e))
-        .max(25);
-    let target_ms = (warm_ms * 2 + 15).clamp(70, 250);
-    let min_dur_arg = format!("{target_ms}ms");
-    for order in ["AB,BA,AB,BA,AB,BA", "BA,AB,BA,AB,BA,AB"] {
-        let _ = std::fs::remove_file(&counter_e2e);
-        let rep = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            base_e2e.to_str().unwrap(),
-            "--candidate",
-            cand_e2e.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--order",
-            order,
-            "--min-duration",
-            &min_dur_arg,
-            "--check-output",
-            "--json",
-        ]))
-        .unwrap();
-        assert!(
-            rep.phase_failures.is_empty(),
-            "calibration should succeed: {:?}",
-            rep.phase_failures
-        );
-        assert!(
-            rep.environment.work_count_per_pair_side >= 2,
-            "expected calibrated batch >= 2, got {}",
-            rep.environment.work_count_per_pair_side
-        );
-        assert_eq!(rep.overall_verdict, Verdict::Invalid);
-        assert_eq!(rep.overall_verdict.exit_code(), 4);
-        assert!(rep.winner.is_none());
-        assert_eq!(rep.environment.workload_equivalence, "verification_failed");
-        let bad_pair = rep.candidates[0]
-            .pairs
-            .iter()
-            .find(|p| !p.usable)
-            .expect("corrupted invocation must invalidate its pair");
-        assert!(bad_pair.candidate.failed_invocation.is_some());
-        assert!(
-            bad_pair
-                .exclusion_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("pair ") && r.contains("invocation ")),
-            "{:?}",
-            bad_pair.exclusion_reason
-        );
-    }
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn round2_b_distinguishes_boundaries_order_empty_binary_and_large_stdout() {
-    let dir = temp_dir("batch-boundaries");
-
-    // 1. Distinguish ["ab", "c"] vs ["a", "bc"] (exact boundary preservation).
-    let digest_left = microscope_engine::backend::sha256_hex(b"ab");
-    let digest_right = microscope_engine::backend::sha256_hex(b"c");
-    let alt_left = microscope_engine::backend::sha256_hex(b"a");
-    let alt_right = microscope_engine::backend::sha256_hex(b"bc");
-
-    let batch1 =
-        framed_batch_sha256(&[(2, digest_left.clone()), (1, digest_right.clone())]).unwrap();
-    let batch2 = framed_batch_sha256(&[(1, alt_left.clone()), (2, alt_right.clone())]).unwrap();
-    let batch_rev =
-        framed_batch_sha256(&[(1, digest_right.clone()), (2, digest_left.clone())]).unwrap();
-    assert_ne!(batch1, batch2, "['ab','c'] must differ from ['a','bc']");
-    assert_ne!(
-        batch1, batch_rev,
-        "order must matter: ['ab','c'] vs ['c','ab']"
-    );
-
-    let side_from = |out: Option<String>, invs: Vec<String>| SideMeasurement {
-        wall_ns: 1000,
-        cpu_ns: None,
-        cycles: None,
-        instructions: None,
-        pmu_unavailable_reason: None,
-        exit_code: Some(0),
-        signal: None,
-        timed_out: false,
-        output_sha256: out,
-        invocation_output_sha256: invs,
-        failed_invocation: None,
-        check_ok: true,
-        failure_detail: None,
-    };
-    let s1 = side_from(
-        Some(batch1),
-        vec![digest_left.clone(), digest_right.clone()],
-    );
-    let s2 = side_from(Some(batch2), vec![alt_left, alt_right]);
-    let s1_copy = side_from(
-        framed_batch_sha256(&[(2, digest_left.clone()), (1, digest_right.clone())]),
-        vec![digest_left, digest_right],
-    );
-    assert!(compare_batch_outputs("pair 1", 2, &s1, &s1_copy).is_none());
-    let (bad_inv, _) = compare_batch_outputs("pair 1", 2, &s1, &s2).expect("must mismatch");
-    assert_eq!(bad_inv, 1);
-
-    // 2. Empty, binary (NUL bytes + non-UTF-8), and large (~256 KiB) stdout all serialize cleanly to JSON.
-    let empty_sh = make_script(&dir, "empty.sh", "true");
-    let binary_sh = make_script(
-        &dir,
-        "binary.sh",
-        "printf '\\000\\377\\200\\001\\376binary\\000'",
-    );
-    let large_sh = make_script(
-        &dir,
-        "large.sh",
-        "dd if=/dev/zero bs=4096 count=64 2>/dev/null",
-    );
-
-    for prog in [&empty_sh, &binary_sh, &large_sh] {
-        let rep = execute_bench(&parse_bench(&[
-            "microscope",
-            "--baseline",
-            prog.to_str().unwrap(),
-            "--candidate",
-            prog.to_str().unwrap(),
-            "--warmup",
-            "0",
-            "--repeat",
-            "2",
-            "--check-output",
-            "--json",
-        ]))
-        .unwrap();
-        assert_eq!(rep.candidates[0].stats.invalid_pairs, 0);
-        assert_eq!(
-            rep.environment.workload_equivalence,
-            "verified_by_stdout_sha256"
-        );
-        // Must serialize as valid JSON without corrupting the JSON stream.
-        let json_text = serde_json::to_string_pretty(&rep).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-        assert_eq!(parsed["schema_version"], 1);
-    }
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn round2_c_multi_candidate_compares_winner_against_every_contender() {
-    // Exact Round 2 C regression: [-86, -83] (-84), [-69, -66] (-67), [-91, -49] (-50).
-    let make_trio = || {
-        vec![
-            synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
-            synthetic_candidate(2, "cand-2", -67.0, Some((-69.0, -66.0)), Verdict::Faster),
-            synthetic_candidate(3, "cand-3", -50.0, Some((-91.0, -49.0)), Verdict::Faster),
-        ]
-    };
-
-    let (verdict, winner, note) = summarize_overall(&make_trio());
-    assert_eq!(verdict, Verdict::Faster);
-    assert!(winner.is_none(), "wide contender overlaps leader");
-    let note = note.expect("overlap note");
-    assert!(
-        note.contains("cand-1") && note.contains("cand-3"),
-        "note should explain overlap with cand-3: {note}"
-    );
-
-    // All 6 permutations produce the same unset-winner decision.
+fn deterministic_multi_candidate_winner_and_parameter_sweep() {
+    // 1. Multi-candidate winner selection compares leader against EVERY contender across all 6 permutations.
     let perms = [
         [0, 1, 2],
         [0, 2, 1],
@@ -565,67 +548,43 @@ fn round2_c_multi_candidate_compares_winner_against_every_contender() {
         [2, 0, 1],
         [2, 1, 0],
     ];
-    let base = make_trio();
-    for perm in perms {
-        let reordered: Vec<CandidateBenchReport> = perm
-            .iter()
-            .enumerate()
-            .map(|(new_idx, &old_idx)| {
-                let mut c = base[old_idx].clone();
-                c.candidate_index = new_idx + 1;
-                c
-            })
-            .collect();
-        let (v, w, n) = summarize_overall(&reordered);
-        assert_eq!(v, Verdict::Faster);
-        assert!(w.is_none(), "perm {perm:?} must not name a winner");
-        assert!(n.is_some());
-    }
-
-    // Touching bounds ([-86, -83] vs [-83, -70]): NOT strictly disjoint -> no winner.
-    let touching = vec![
+    let overlapping = [
         synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
-        synthetic_candidate(2, "cand-2", -75.0, Some((-83.0, -70.0)), Verdict::Faster),
+        synthetic_candidate(2, "cand-2", -67.0, Some((-69.0, -66.0)), Verdict::Faster),
+        synthetic_candidate(3, "cand-3", -50.0, Some((-91.0, -49.0)), Verdict::Faster),
     ];
-    let (_, touch_winner, _) = summarize_overall(&touching);
-    assert!(
-        touch_winner.is_none(),
-        "touching bounds must not name a winner"
-    );
-
-    // Exact tie: no winner.
-    let tied = vec![
-        synthetic_candidate(1, "cand-1", -50.0, Some((-55.0, -45.0)), Verdict::Faster),
-        synthetic_candidate(2, "cand-2", -50.0, Some((-55.0, -45.0)), Verdict::Faster),
-    ];
-    let (_, tie_winner, _) = summarize_overall(&tied);
-    assert!(
-        tie_winner.is_none(),
-        "tied intervals must not name a winner"
-    );
-
-    // Moving third interval to [-55, -49]: cand-1 is strictly below both cand-2 and cand-3!
     let clear = [
         synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
         synthetic_candidate(2, "cand-2", -67.0, Some((-69.0, -66.0)), Verdict::Faster),
         synthetic_candidate(3, "cand-3", -50.0, Some((-55.0, -49.0)), Verdict::Faster),
     ];
     for perm in perms {
-        let reordered: Vec<CandidateBenchReport> = perm
-            .iter()
-            .enumerate()
-            .map(|(new_idx, &old_idx)| {
-                let mut c = clear[old_idx].clone();
-                c.candidate_index = new_idx + 1;
-                c
-            })
-            .collect();
-        let (v, w, _) = summarize_overall(&reordered);
+        let reorder = |src: &[CandidateBenchReport; 3]| -> Vec<CandidateBenchReport> {
+            perm.iter()
+                .enumerate()
+                .map(|(i, &old)| {
+                    let mut c = src[old].clone();
+                    c.candidate_index = i + 1;
+                    c
+                })
+                .collect()
+        };
+        let (v, w, note) = summarize_overall(&reorder(&overlapping));
         assert_eq!(v, Verdict::Faster);
-        assert_eq!(w.as_deref(), Some("cand-1"), "perm {perm:?}");
+        assert!(w.is_none(), "wide contender overlaps leader: {perm:?}");
+        assert!(note.is_some());
+
+        let (v2, w2, _) = summarize_overall(&reorder(&clear));
+        assert_eq!(v2, Verdict::Faster);
+        assert_eq!(w2.as_deref(), Some("cand-1"), "perm {perm:?}");
     }
 
-    // Invalid contender still prevents any winner even when cand-1 is clearly faster.
+    // Touching bounds and invalid contenders decline to name a winner.
+    let touching = vec![
+        synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
+        synthetic_candidate(2, "cand-2", -75.0, Some((-83.0, -70.0)), Verdict::Faster),
+    ];
+    assert!(summarize_overall(&touching).1.is_none());
     let with_invalid = vec![
         synthetic_candidate(1, "cand-1", -84.0, Some((-86.0, -83.0)), Verdict::Faster),
         synthetic_candidate(2, "cand-2", -10.0, Some((-12.0, -8.0)), Verdict::Invalid),
@@ -633,461 +592,92 @@ fn round2_c_multi_candidate_compares_winner_against_every_contender() {
     let (v_inv, w_inv, _) = summarize_overall(&with_invalid);
     assert_eq!(v_inv, Verdict::Invalid);
     assert!(w_inv.is_none());
-}
 
-#[test]
-fn bench_profile_explanation_ranks_absolute_own_cost_even_when_share_rises() {
-    use microscope_data::capture::fixture::CaptureFixture;
+    // 2. Full `-L mode=light,heavy -L n=1,2` cartesian sweep with mixed Slower + Faster verdicts.
+    let dir = temp_dir("det-sweep");
+    let state_root = dir.join("state");
+    let base = make_script(&dir, "base.sh", "true");
+    let cand = make_script(&dir, "cand.sh", "true");
 
-    // Baseline: hot_fn = 20ms (20% of 100ms), other_fn = 80ms (80%).
-    let mut base_cap = CaptureFixture::new();
-    base_cap.setting("weight", "nanoseconds");
-    base_cap.sample_stack(&["hot_fn"], 20_000_000);
-    base_cap.sample_stack(&["other_fn"], 80_000_000);
-    let mut base_bytes = Vec::new();
-    microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
-    let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
-
-    // Candidate: hot_fn = 15ms (30% of 50ms — share rose, but absolute cost dropped 5ms!),
-    // other_fn = 35ms (70%).
-    let mut cand_cap = CaptureFixture::new();
-    cand_cap.setting("weight", "nanoseconds");
-    cand_cap.sample_stack(&["hot_fn"], 15_000_000);
-    cand_cap.sample_stack(&["other_fn"], 35_000_000);
-    let mut cand_bytes = Vec::new();
-    microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
-    let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
-
-    let exp = explain_profile_diff(
-        &base_prof,
-        &cand_prof,
-        Path::new("base.usprof"),
-        Path::new("cand.usprof"),
-        1,
-    );
-    let hot = exp
-        .top_changes
-        .iter()
-        .find(|r| r.function == "hot_fn")
-        .expect("hot_fn row");
-    assert!((hot.before_own_ns - 20_000_000.0).abs() < 1e-6);
-    assert!((hot.after_own_ns - 15_000_000.0).abs() < 1e-6);
-    assert!((hot.delta_own_ns - (-5_000_000.0)).abs() < 1e-6);
-    assert_eq!(hot.raw_before_own_ns, 20_000_000);
-    assert_eq!(hot.raw_after_own_ns, 15_000_000);
-    assert_eq!(hot.raw_delta_own_ns, -5_000_000);
-    assert!((hot.share_before_pct - 20.0).abs() < 0.1);
-    assert!((hot.share_after_pct - 30.0).abs() < 0.1);
-    assert!(hot.sampled_estimate);
-}
-
-#[test]
-fn round2_f_bench_large_work_preserves_sub_nanosecond_functions_in_explanation() {
-    use microscope_data::capture::fixture::CaptureFixture;
-
-    let mut base_cap = CaptureFixture::new();
-    base_cap.setting("weight", "nanoseconds");
-    base_cap.sample_stack(&["hot_memcmp"], 276_230_571);
-    let mut base_bytes = Vec::new();
-    microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
-    let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
-
-    let mut cand_cap = CaptureFixture::new();
-    cand_cap.setting("weight", "nanoseconds");
-    cand_cap.sample_stack(&["hot_memcmp"], 138_115_285);
-    let mut cand_bytes = Vec::new();
-    microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
-    let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
-
-    let exp = explain_profile_diff(
-        &base_prof,
-        &cand_prof,
-        Path::new("base.usprof"),
-        Path::new("cand.usprof"),
-        1_000_000_000,
-    );
-    assert!(exp.available);
-    assert_eq!(exp.unit, "nanoseconds per unit");
-    let row = exp
-        .top_changes
-        .iter()
-        .find(|r| r.function == "hot_memcmp")
-        .expect("sub-nanosecond function must remain in explanation");
-    assert_eq!(row.status, "changed");
-    assert!((row.before_own_ns - 0.276_230_571).abs() < 1e-9);
-    assert!((row.after_own_ns - 0.138_115_285).abs() < 1e-9);
-    assert_eq!(row.raw_before_own_ns, 276_230_571);
-    assert_eq!(row.raw_after_own_ns, 138_115_285);
-    assert_eq!(super::report::fmt_ns(row.before_own_ns), "0.27623 ns");
-}
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "covers deterministic and live multi-build calibration"
-)]
-fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
-    let ok_with_wall = |wall_ns: u64| SideMeasurement {
-        wall_ns,
-        cpu_ns: None,
-        cycles: None,
-        instructions: None,
-        pmu_unavailable_reason: None,
-        exit_code: Some(0),
-        signal: None,
-        timed_out: false,
-        output_sha256: None,
-        invocation_output_sha256: Vec::new(),
-        failed_invocation: None,
-        check_ok: true,
-        failure_detail: None,
-    };
-
-    // Deterministic case 1: baseline = 100ms, candidate = 40ms, target = 90ms.
-    // Must calibrate to work_count = 3 (candidate reaches 120ms >= 90ms).
-    let builds = vec![
-        ("baseline".to_owned(), "./base".to_owned()),
-        ("candidate-1".to_owned(), "./fast".to_owned()),
-    ];
-    let (work, summary) = calibrate_all_builds(
-        90_000_000,
-        MAX_CALIBRATION_WORK_COUNT,
-        &builds,
-        false,
-        |w| {
-            Ok(vec![
-                ok_with_wall(100_000_000 * w),
-                ok_with_wall(40_000_000 * w),
-            ])
-        },
-    )
-    .unwrap()
-    .expect("calibration succeeds");
-    assert_eq!(work, 3);
-    assert!(!summary.capped);
-    assert!(!summary.shortfall);
-    assert_eq!(summary.builds.len(), 2);
-    assert_eq!(summary.builds[0].achieved_wall_ns, 300_000_000);
-    assert!(summary.builds[0].met_target);
-    assert_eq!(summary.builds[1].achieved_wall_ns, 120_000_000);
-    assert!(summary.builds[1].met_target);
-
-    // Deterministic case 2: very fast candidate (50us) hits cap 1024 -> reports cap & shortfall.
-    let (capped_work, capped_summary) = calibrate_all_builds(
-        90_000_000,
-        MAX_CALIBRATION_WORK_COUNT,
-        &builds,
-        false,
-        |w| Ok(vec![ok_with_wall(1_000_000 * w), ok_with_wall(50_000 * w)]),
-    )
-    .unwrap()
-    .expect("capped calibration still returns summary");
-    assert_eq!(capped_work, MAX_CALIBRATION_WORK_COUNT);
-    assert!(capped_summary.capped);
-    assert!(capped_summary.shortfall);
-    assert!(!capped_summary.builds[1].met_target);
-    assert_eq!(
-        capped_summary.builds[1].shortfall_ns,
-        90_000_000 - 50_000 * MAX_CALIBRATION_WORK_COUNT
-    );
-    assert!(
-        capped_summary
-            .note
-            .as_deref()
-            .is_some_and(|n| n.contains("cap"))
-    );
-
-    // Live fast/slow pair: slow baseline already meets target at work=1,
-    // while fast candidate forces multi-build calibration to raise work_count >= 2.
-    // Give fast.sh a 15ms floor and warm both scripts once to clear macOS cold-start
-    // latency so calibration reliably picks work_count in 2..=4 and finishes in <1s.
-    let dir = temp_dir("cal-live");
-    // sleep-ok: workload (controlled 15ms floor so warm work_count stays in 2..=4)
-    let fast = make_script(&dir, "fast.sh", "sleep 0.015; printf 'ok\\n'");
-    let fast_ms = probe_warm_wall_ms(&fast).max(15);
-    let cal_target_ms = (fast_ms * 2 + 15).clamp(50, 250);
-    let slow_ms = u32::try_from(cal_target_ms + 25).unwrap_or(275);
-    let slow_secs = format!("{:.3}", f64::from(slow_ms) / 1000.0);
-    let slow = make_script(
-        &dir,
-        "slow.sh",
-        // sleep-ok: workload (controlled slow baseline exceeding cal_target_ms at work=1)
-        &format!("sleep {slow_secs}; printf 'ok\\n'"),
-    );
-    let _ = probe_warm_wall_ms(&slow);
-    let cal_target_arg = format!("{cal_target_ms}ms");
-    let rep = execute_bench(&parse_bench(&[
+    let args = parse_bench(&[
         "microscope",
-        "--baseline",
-        slow.to_str().unwrap(),
-        "--candidate",
-        fast.to_str().unwrap(),
-        "--warmup",
+        base.to_str().unwrap(),
+        cand.to_str().unwrap(),
+        "--no-config",
+        "-n",
+        "before",
+        "-n",
+        "after",
+        "-L",
+        "mode=light,heavy",
+        "-L",
+        "n=1,2",
+        "-w",
         "0",
-        "--repeat",
-        "1",
-        "--min-duration",
-        &cal_target_arg,
-    ]))
-    .unwrap();
-    let cal = rep
-        .environment
-        .calibration
-        .as_ref()
-        .expect("calibration summary");
-    assert!(
-        cal.chosen_work_count >= 2,
-        "expected work_count >= 2, got {}",
-        cal.chosen_work_count
-    );
-    assert_eq!(cal.builds.len(), 2);
-    assert!(cal.builds.iter().all(|b| b.met_target), "{cal:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn round2_e_warmup_and_calibration_failures_are_visible_and_prevent_success() {
-    let dir = temp_dir("phase-failures");
-    let good = make_script(&dir, "good.sh", "printf 'good\\n'");
-
-    // 1. Warmup exit 12 on call #1 only, then succeeds on calls #2+.
-    let cnt1 = dir.join("cnt-exit");
-    let warmup_exit = make_script(
-        &dir,
-        "warmup-exit.sh",
-        &format!(
-            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 1 ]; then echo fail-warmup >&2; exit 12; fi; printf 'good\\n'",
-            cnt1.display()
-        ),
-    );
-    let rep_exit = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        good.to_str().unwrap(),
-        "--candidate",
-        warmup_exit.to_str().unwrap(),
-        "--warmup",
-        "1",
-        "--repeat",
-        "6",
-    ]))
-    .unwrap();
-    assert_eq!(rep_exit.overall_verdict, Verdict::Invalid);
-    assert_eq!(rep_exit.overall_verdict.exit_code(), 4);
-    let f = rep_exit.phase_failures.first().expect("warmup failure");
-    assert_eq!(f.phase, "warmup");
-    assert_eq!(f.build, "candidate-1");
-    assert_eq!(f.exit_code, Some(12));
-    assert_eq!(f.invocation, Some(1));
-    let mut rendered = Vec::new();
-    write_text(&rep_exit, &mut rendered).unwrap();
-    let txt = String::from_utf8(rendered).unwrap();
-    assert!(txt.contains("phase warmup") && txt.contains("candidate-1") && txt.contains("exit 12"));
-
-    // 2. Warmup wrong stdout on call #1 with --check-output.
-    let cnt2 = dir.join("cnt-out");
-    let warmup_wrong = make_script(
-        &dir,
-        "warmup-wrong.sh",
-        &format!(
-            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 1 ]; then printf 'WRONG\\n'; else printf 'good\\n'; fi",
-            cnt2.display()
-        ),
-    );
-    let rep_wrong = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        good.to_str().unwrap(),
-        "--candidate",
-        warmup_wrong.to_str().unwrap(),
-        "--warmup",
-        "1",
-        "--repeat",
+        "-r",
         "6",
         "--check-output",
-    ]))
+        "--",
+        "{mode}",
+        "{n}",
+    ]);
+    let sweep = execute_sweep_with_measurer(&args, Some(&state_root), &mut |req, _, _| {
+        let mode = req.shared_args.first().map_or("", String::as_str);
+        let is_base = req.role.starts_with("baseline");
+        // light: candidate is Slower (+25%); heavy: candidate is Faster (-50%).
+        let wall = match (mode, is_base) {
+            ("light", true) => 80_000_000,
+            ("light", false) | ("heavy", true) => 100_000_000,
+            ("heavy", false) => 50_000_000,
+            _ => 10_000_000,
+        };
+        let payload = req.shared_args.join(":");
+        Ok(synthetic_side(wall, Some(&[payload.as_bytes()])))
+    })
     .unwrap();
-    assert_eq!(rep_wrong.overall_verdict, Verdict::Invalid);
-    assert_eq!(rep_wrong.overall_verdict.exit_code(), 4);
-    assert_eq!(
-        rep_wrong.environment.workload_equivalence,
-        "verification_failed"
-    );
-    assert_eq!(rep_wrong.phase_failures[0].phase, "warmup");
-    assert_eq!(rep_wrong.phase_failures[0].build, "candidate-1");
-    assert_eq!(rep_wrong.phase_failures[0].invocation, Some(1));
+    assert_eq!(sweep.kind, "bench_sweep");
+    assert_eq!(sweep.cases.len(), 4);
+    assert_eq!(sweep.cases[0].label, "mode=light, n=1");
+    assert_eq!(sweep.cases[3].label, "mode=heavy, n=2");
+    assert_eq!(sweep.cases[0].report.overall_verdict, Verdict::Slower);
+    assert_eq!(sweep.cases[2].report.overall_verdict, Verdict::Faster);
+    assert_eq!(sweep.cases[3].report.overall_verdict, Verdict::Faster);
+    // Any Slower case makes the aggregate sweep Slower (exit code 6).
+    assert_eq!(sweep.overall_verdict, Verdict::Slower);
+    assert_eq!(sweep.overall_verdict.exit_code(), 6);
 
-    // 3. Calibration timeout on candidate.
-    // sleep-ok: workload (intentional hang caught by 30ms bench --timeout)
-    let hang = make_script(&dir, "hang.sh", "sleep 2; printf 'good\\n'");
-    let rep_cal_to = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        good.to_str().unwrap(),
-        "--candidate",
-        hang.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "2",
-        "--min-duration",
-        "10ms",
-        "--timeout",
-        "30ms",
-    ]))
-    .unwrap();
-    assert_eq!(rep_cal_to.overall_verdict, Verdict::Invalid);
-    assert_eq!(rep_cal_to.overall_verdict.exit_code(), 4);
-    let f_cal = rep_cal_to
-        .phase_failures
-        .first()
-        .expect("calibration failure");
-    assert_eq!(f_cal.phase, "calibration");
-    assert_eq!(f_cal.build, "candidate-1");
-    assert!(f_cal.timed_out);
+    // Round-trip saved sweep JSON through `bench show` and text/Markdown renderers.
+    let report_path = PathBuf::from(sweep.report_path.as_deref().unwrap());
+    let loaded = super::show::load_artifact(&report_path).unwrap();
+    assert!(matches!(loaded, BenchArtifact::Sweep(_)));
+    let mut text_buf = Vec::new();
+    super::show::write_artifact_text(&loaded, &Renderer::new(false), &mut text_buf).unwrap();
+    let text = String::from_utf8(text_buf).unwrap();
+    assert!(text.contains("parameter sweep: 4 cases") && text.contains("Next steps:"));
+    let mut md_buf = Vec::new();
+    super::show::write_artifact_markdown(&loaded, &mut md_buf).unwrap();
+    let md = String::from_utf8(md_buf).unwrap();
+    assert!(md.contains("| mode | n | Candidate |") && md.contains("| `heavy` | `2` | `after` |"));
 
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "verifies 7th-execution profile failure preserves 6 timings plus timeout bounding"
-)]
-fn round2_e_seventh_execution_failing_in_profile_keeps_six_timings_and_marks_explanation_unavailable()
- {
-    let dir = temp_dir("profile-7th-fail");
-    // sleep-ok: workload (slower baseline so 6 pairs would otherwise be Faster)
-    let base = make_script(&dir, "base.sh", "sleep 0.04; printf 'ok\\n'");
-    let cnt = dir.join("cand-calls");
-    let cand = make_script(
-        &dir,
-        "cand.sh",
-        &format!(
-            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 7 ]; then echo 'profile-boom' >&2; exit 18; fi; printf 'ok\\n'",
-            cnt.display()
-        ),
-    );
-    let prof_dir = dir.join("profiles");
-
-    let rep = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
+    // Duplicate -L parameter name is rejected.
+    let dup = parse_bench(&[
+        "bench",
         base.to_str().unwrap(),
-        "--candidate",
         cand.to_str().unwrap(),
-        "--warmup",
+        "-L",
+        "size=1,2",
+        "-L",
+        "size=3,4",
+        "--no-config",
+        "-w",
         "0",
-        "--repeat",
-        "6",
-        "--profile",
-        "--profile-dir",
-        prof_dir.to_str().unwrap(),
-    ]))
-    .unwrap();
-
-    // All 6 measured pairs and timing statistics stay completely intact.
-    let c = &rep.candidates[0];
-    assert_eq!(c.pairs.len(), 6);
-    assert_eq!(c.stats.usable_pairs, 6);
-    assert_eq!(c.stats.invalid_pairs, 0);
-    assert!(c.stats.paired_wall_pct_median.is_some());
-    assert!(c.stats.paired_wall_pct_ci.is_some());
-
-    // Never attribute a speedup to a failed workload.
-    assert_eq!(c.stats.verdict, Verdict::Invalid);
-    assert_eq!(rep.overall_verdict, Verdict::Invalid);
-    assert_eq!(rep.overall_verdict.exit_code(), 4);
-
-    // Follow-up explanation is explicitly unavailable with phase="profile" and exit_code=18
-    // (or a profiler error if perf_event_open is restricted on this host).
-    let exp = c
-        .profile_explanation
-        .as_ref()
-        .expect("profile_explanation present");
-    assert!(!exp.available);
-    assert_eq!(exp.status, "unavailable");
-    assert_eq!(exp.phase, "profile");
-    let failure = exp.failure.as_ref().expect("profile failure details");
-    assert_eq!(failure.phase, "profile");
-    if failure.build == "candidate-1" && failure.exit_code.is_some() {
-        assert_eq!(failure.exit_code, Some(18));
-    }
-
-    // Both text and JSON preserve the phase and status clearly.
-    let json = serde_json::to_value(&rep).unwrap();
-    assert_eq!(json["candidates"][0]["pairs"].as_array().unwrap().len(), 6);
-    assert_eq!(
-        json["candidates"][0]["profile_explanation"]["available"],
-        false
-    );
-    assert_eq!(
-        json["candidates"][0]["profile_explanation"]["status"],
-        "unavailable"
-    );
-    assert_eq!(
-        json["candidates"][0]["profile_explanation"]["phase"],
-        "profile"
-    );
-
-    let mut rendered = Vec::new();
-    write_text(&rep, &mut rendered).unwrap();
-    let txt = String::from_utf8(rendered).unwrap();
-    assert!(
-        txt.contains("Follow-up profile diff   unavailable"),
-        "{txt}"
-    );
-    assert!(txt.contains("phase: profile"), "{txt}");
-
-    // Also verify `--timeout` bounds a hanging follow-up profiling invocation promptly.
-    // sleep-ok: workload (intentional hang bounded by 150ms bench --timeout in profile phase)
-    let prof_hang = make_script(&dir, "prof-hang.sh", "sleep 5; printf 'ok\\n'");
-    let cnt_hang = dir.join("hang-calls");
-    let cand_hang = make_script(
-        &dir,
-        "cand-hang.sh",
-        &format!(
-            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -ge 2 ]; then exec \"{}\"; fi; printf 'ok\\n'",
-            cnt_hang.display(),
-            prof_hang.display()
-        ),
-    );
-    let started = std::time::Instant::now();
-    let rep_to = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        base.to_str().unwrap(),
-        "--candidate",
-        cand_hang.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "1",
-        "--timeout",
-        "150ms",
-        "--profile",
-        "--profile-dir",
-        dir.join("profiles-to").to_str().unwrap(),
-    ]))
-    .unwrap();
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
-        "profiling timeout must bound hanging child promptly, took {:?}",
-        started.elapsed()
-    );
-    assert_eq!(rep_to.overall_verdict, Verdict::Invalid);
-    assert_eq!(rep_to.candidates[0].pairs.len(), 1);
-    assert!(
-        !rep_to.candidates[0]
-            .profile_explanation
-            .as_ref()
-            .expect("profile_explanation")
-            .available
-    );
+        "-r",
+        "2",
+    ]);
+    let dup_err =
+        execute_sweep_with_measurer(&dup, None, &mut |_, _, _| Ok(synthetic_side(1_000, None)))
+            .unwrap_err();
+    assert!(format!("{dup_err:#}").contains("duplicate --param"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1095,36 +685,34 @@ fn round2_e_seventh_execution_failing_in_profile_keeps_six_timings_and_marks_exp
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "checks paths/args with spaces, exit code 2, help text, and live JSON schema key parity"
+    reason = "real subprocess E2E covering spaces, shell mode, binary/large output, validator, crashes, and CLI exit 2"
 )]
-fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
-    use microscope_data::capture::fixture::CaptureFixture;
-    use microscope_engine::profiler::{Granularity, Query};
+fn real_process_args_shell_output_validation_and_error_handling() {
+    let dir = temp_dir("real-proc");
 
-    let dir = temp_dir("spaces-and-cli");
-    let spaced_dir = dir.join("dir with spaces");
-    let prog = make_script(
-        &spaced_dir,
+    // 1. Paths and shared args with spaces/metacharacters run without shell evaluation.
+    let spaced = make_script(
+        &dir.join("dir with spaces"),
         "my bench prog.sh",
         "printf 'argc=%d arg1=[%s] arg2=[%s]\\n' \"$#\" \"$1\" \"$2\"",
     );
-
-    // 1. Paths and arguments containing spaces work directly without implicit shell evaluation.
-    let rep = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        prog.to_str().unwrap(),
-        "--candidate",
-        prog.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "2",
-        "--check-output",
-        "--",
-        "--flag",
-        "hello world; echo INJECTED",
-    ]))
+    let rep = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            spaced.to_str().unwrap(),
+            spaced.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--check-output",
+            "--",
+            "--flag",
+            "hello world; echo INJECTED",
+        ]),
+        None,
+    )
     .unwrap();
     assert_eq!(rep.candidates[0].stats.usable_pairs, 2);
     assert_eq!(
@@ -1136,210 +724,174 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
         vec!["--flag", "hello world; echo INJECTED"]
     );
 
-    // 2. Malformed `--order AB,wrong` is rejected during CLI parsing (clap exit code 2)
-    // before launching either program.
+    // 2. `--shell` mode passes command strings with flags plus `--` shared args.
+    let mode_script = make_script(&dir, "app.sh", "printf 'mode=%s tail=%s\\n' \"$1\" \"$2\"");
+    let shell_rep = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            "--shell",
+            &format!("{} --mode=a", mode_script.display()),
+            &format!("{} --mode=a", mode_script.display()),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--check-output",
+            "--",
+            "payload-42",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert!(shell_rep.environment.shell.is_some());
+    assert_eq!(shell_rep.candidates[0].stats.usable_pairs, 2);
+    assert_eq!(
+        shell_rep.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+
+    // 3. Empty, binary (NUL + non-UTF-8), and 256 KiB stdout verify and serialize as valid JSON.
+    let empty_sh = make_script(&dir, "empty.sh", "true");
+    let binary_sh = make_script(
+        &dir,
+        "binary.sh",
+        "printf '\\000\\377\\200\\001\\376bin\\000'",
+    );
+    let large_sh = make_script(
+        &dir,
+        "large.sh",
+        "dd if=/dev/zero bs=4096 count=64 2>/dev/null",
+    );
+    for prog in [&empty_sh, &binary_sh, &large_sh] {
+        let out = execute_bench_in_store(
+            &parse_bench(&[
+                "microscope",
+                prog.to_str().unwrap(),
+                prog.to_str().unwrap(),
+                "--no-config",
+                "-w",
+                "0",
+                "-r",
+                "2",
+                "--check-output",
+                "--json",
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.candidates[0].stats.invalid_pairs, 0);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&out).unwrap()).unwrap();
+        assert_eq!(parsed["schema_version"], 1);
+    }
+
+    // 4. Wrong stdout caught by `--check-output` AND `--validator` (including mid-batch).
+    let good = make_script(&dir, "good.sh", "printf 'ok\\n'");
+    let wrong = make_script(&dir, "wrong.sh", "printf 'BAD\\n'");
+    let bad_out = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            wrong.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--check-output",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(bad_out.overall_verdict, Verdict::Invalid);
+    assert_eq!(bad_out.overall_verdict.exit_code(), 4);
+    assert_eq!(
+        bad_out.environment.workload_equivalence,
+        "verification_failed"
+    );
+
+    let counter = dir.join("val-cnt");
+    let flaky_inv3 = make_script(
+        &dir,
+        "flaky-3.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && read -r n < \"$f\"; n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 3 ]; then printf 'BAD\\n'; else printf 'ok\\n'; fi",
+            counter.display()
+        ),
+    );
+    let val_m = measure_side(
+        &TargetExec::Direct(flaky_inv3),
+        &ShellSpec::None,
+        "candidate",
+        4,
+        &[],
+        None,
+        &[],
+        &[],
+        None,
+        None,
+        None,
+        false,
+        Some("grep -qx 'ok' \"$MICROSCOPE_BENCH_OUTPUT_FILE\""),
+    )
+    .unwrap();
+    assert!(!val_m.succeeded() && !val_m.check_ok);
+    assert_eq!(val_m.failed_invocation, Some(3));
+    assert!(
+        val_m
+            .failure_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("invocation 3 of 4"))
+    );
+
+    // 5. Crashing candidate preserves stderr and exit code in exclusion_reason.
+    let crashing = make_script(&dir, "crash.sh", "echo boom >&2; exit 7");
+    let crashed = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            crashing.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(crashed.overall_verdict, Verdict::Invalid);
+    assert!(
+        crashed.candidates[0].pairs[0]
+            .exclusion_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("boom") && r.contains("Some(7)"))
+    );
+
+    // 6. CLI usage errors (malformed --order, missing targets) exit 2 without running scripts.
     let sentinel = dir.join("must-not-run");
     let trap = make_script(
         &dir,
         "trap.sh",
         &format!("touch \"{}\"", sentinel.display()),
     );
-    let err = BenchWrap::try_parse_from([
+    let bad_order = BenchWrap::try_parse_from([
         "microscope",
-        "--baseline",
         trap.to_str().unwrap(),
-        "--candidate",
         trap.to_str().unwrap(),
         "--order",
         "AB,wrong",
     ])
-    .expect_err("invalid --order must fail CLI parsing");
-    assert_eq!(err.exit_code(), 2);
-    assert!(
-        !sentinel.exists(),
-        "must not launch either program on usage error"
-    );
+    .expect_err("malformed --order");
+    assert_eq!(bad_order.exit_code(), 2);
+    assert!(!sentinel.exists());
 
-    // 3. Help text accurately describes direct executable paths (no "command string").
-    let help = <BenchWrap as clap::CommandFactory>::command()
-        .term_width(0)
-        .render_long_help()
-        .to_string();
-    assert!(
-        !help.contains("command string"),
-        "help must not claim command string parsing:\n{help}"
-    );
-    assert!(help.contains("without shell evaluation"), "{help}");
-
-    // 4. Schema/version key alignment across compact help, single profile, diff, and bench JSON.
-    let help_doc = crate::cli::help::describe_with_depth(
-        &crate::args::command(clap::ColorChoice::Never),
-        Some(1),
-    );
-    assert_eq!(help_doc["schema_version"], 1);
-    assert_eq!(help_doc["version"], microscope_engine::VERSION);
-    assert_eq!(help_doc["build_id"], microscope_engine::BUILD_ID);
-
-    let bench_doc = serde_json::to_value(&rep).unwrap();
-    assert_eq!(bench_doc["schema_version"], 1);
-    assert_eq!(bench_doc["reader_version"], microscope_engine::VERSION);
-    assert_eq!(bench_doc["reader_build_id"], microscope_engine::BUILD_ID);
-
-    // Single profile & diff JSON also expose reader_version/reader_build_id and
-    // separate metadata.recorder_version/recorder_build_id.
-    let mut cap = CaptureFixture::new();
-    cap.setting("weight", "nanoseconds");
-    cap.setting("recorder version", "0.9.9-rec");
-    cap.setting("recorder build", "abc123rec");
-    cap.sample_stack(&["work"], 10_000_000);
-    let mut bytes = Vec::new();
-    microscope_data::capture::file::write(&cap.finish(), &mut bytes).unwrap();
-    let sample_profile = Profile::from_bytes(&bytes).unwrap().profile;
-    let keys = sample_profile.keys(Granularity::Function);
-    let query = Query::default();
-    let opts = crate::cli::profile::json::JsonOptions {
-        limit: 10,
-        metric: None,
-        event: None,
-        base_event: None,
-        exact_symbols: false,
-        work: None,
-        base_work: None,
-        threads: None,
-        current_run: None,
-        base_run: None,
-        current: crate::cli::profile::json::JsonSideMeta::default(),
-        base: crate::cli::profile::json::JsonSideMeta::default(),
-    };
-    let mut single_buf = Vec::new();
-    crate::cli::profile::json::write_report(
-        &sample_profile,
-        "prog",
-        &keys,
-        &query,
-        None,
-        opts,
-        &mut single_buf,
-    )
-    .unwrap();
-    let single_doc: serde_json::Value = serde_json::from_slice(&single_buf).unwrap();
-    assert_eq!(single_doc["schema_version"], 1);
-    assert_eq!(single_doc["reader_version"], microscope_engine::VERSION);
-    assert_eq!(single_doc["reader_build_id"], microscope_engine::BUILD_ID);
-    assert_eq!(single_doc["metadata"]["recorder_version"], "0.9.9-rec");
-    assert_eq!(single_doc["metadata"]["recorder_build_id"], "abc123rec");
-
-    let diff_opts = crate::cli::profile::json::JsonOptions {
-        limit: 10,
-        metric: None,
-        event: None,
-        base_event: None,
-        exact_symbols: false,
-        work: None,
-        base_work: None,
-        threads: None,
-        current_run: None,
-        base_run: None,
-        current: crate::cli::profile::json::JsonSideMeta::default(),
-        base: crate::cli::profile::json::JsonSideMeta::default(),
-    };
-    let mut diff_buf = Vec::new();
-    crate::cli::profile::json::write_report(
-        &sample_profile,
-        "prog",
-        &keys,
-        &query,
-        Some((&sample_profile, "base_prog", &keys, &query)),
-        diff_opts,
-        &mut diff_buf,
-    )
-    .unwrap();
-    let diff_doc: serde_json::Value = serde_json::from_slice(&diff_buf).unwrap();
-    assert_eq!(diff_doc["schema_version"], 1);
-    assert_eq!(diff_doc["reader_version"], microscope_engine::VERSION);
-    assert_eq!(diff_doc["reader_build_id"], microscope_engine::BUILD_ID);
-    assert_eq!(diff_doc["metadata"]["recorder_version"], "0.9.9-rec");
-    assert_eq!(diff_doc["metadata"]["recorder_build_id"], "abc123rec");
+    let missing = parse_bench(&["microscope", good.to_str().unwrap()]);
     assert_eq!(
-        diff_doc["diff"]["base_metadata"]["recorder_version"],
-        "0.9.9-rec"
-    );
-    assert_eq!(
-        diff_doc["diff"]["base_metadata"]["recorder_build_id"],
-        "abc123rec"
-    );
-
-    let schema_doc = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/json-schemas.md"),
-    )
-    .expect("read docs/reference/json-schemas.md");
-    assert!(
-        schema_doc.contains("\"version\""),
-        "schema doc documents help version key"
-    );
-    assert!(
-        schema_doc.contains("\"build_id\""),
-        "schema doc documents help build_id key"
-    );
-    assert!(schema_doc.contains("\"reader_version\""));
-    assert!(schema_doc.contains("\"reader_build_id\""));
-    assert!(schema_doc.contains("\"recorder_version\""));
-    assert!(schema_doc.contains("\"recorder_build_id\""));
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn bench_multi_candidate_declines_winner_on_overlapping_intervals_and_validator_works() {
-    let dir = temp_dir("multi");
-    let ok = make_script(&dir, "ok.sh", "printf '42\\n'");
-    let bad = make_script(&dir, "bad.sh", "printf '99\\n'");
-
-    // Multi-candidate self-comparison declines to name a winner.
-    let multi = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        ok.to_str().unwrap(),
-        "--candidate",
-        ok.to_str().unwrap(),
-        "--candidate",
-        ok.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "6",
-    ]))
-    .unwrap();
-    assert_eq!(multi.candidates.len(), 2);
-    assert!(multi.winner.is_none());
-    assert!(multi.winner_note.is_some());
-
-    // Render text to verify write_text works cleanly.
-    let mut rendered = Vec::new();
-    write_text(&multi, &mut rendered).unwrap();
-    let text = String::from_utf8(rendered).unwrap();
-    assert!(text.contains("Multi-candidate summary:"));
-
-    // Custom --validator catches incorrect output even when exit code is 0,
-    // and marks workload_equivalence as verification_failed (no successful label survives).
-    let validated = execute_bench(&parse_bench(&[
-        "microscope",
-        "--baseline",
-        ok.to_str().unwrap(),
-        "--candidate",
-        bad.to_str().unwrap(),
-        "--warmup",
-        "0",
-        "--repeat",
-        "2",
-        "--validator",
-        "grep -qx 42 \"$MICROSCOPE_BENCH_OUTPUT_FILE\"",
-    ]))
-    .unwrap();
-    assert_eq!(validated.overall_verdict, Verdict::Invalid);
-    assert_eq!(
-        validated.environment.workload_equivalence,
-        "verification_failed"
+        super::run_bench(&missing, Some(ColorChoice::Never)),
+        std::process::ExitCode::from(2)
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -1348,182 +900,531 @@ fn bench_multi_candidate_declines_winner_on_overlapping_intervals_and_validator_
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "Phase 1 ergonomics end-to-end coverage"
+    reason = "real subprocess E2E covering hooks, stdin --input, config layering, and run store"
 )]
-fn phase1_positional_names_shell_order_profile_export_and_styled() {
-    let dir = temp_dir("phase1");
-    let fast = make_script(&dir, "fast.sh", "printf 'arg=%s\\n' \"$*\"");
-    // sleep-ok: workload (controlled 40ms slowdown for paired bench verdict test)
-    let slow = make_script(&dir, "slow.sh", "sleep 0.04; printf 'arg=%s\\n' \"$*\"");
-    let mode_script = make_script(
-        &dir,
-        "app.sh",
-        // sleep-ok: workload (controlled 40ms slowdown when --mode=slow is passed via --shell)
-        "if [ \"$1\" = \"--mode=slow\" ]; then sleep 0.04; fi; printf 'tail=%s\\n' \"$2\"",
-    );
+fn real_lifecycle_hooks_stdin_config_and_store() {
+    let dir = temp_dir("real-hooks-cfg");
+    let state_root = dir.join("state");
+    let log = dir.join("hooks.log");
+    let input = dir.join("payload.txt");
+    std::fs::write(&input, "line-one\nline-two\n").unwrap();
 
-    // 1. Positional targets + -n/--name + -w/-r + shared args + -o + --export-markdown.
-    let out_json = dir.join("out.json");
-    let out_md = dir.join("out.md");
-    let args = parse_bench(&[
-        "microscope",
-        fast.to_str().unwrap(),
-        slow.to_str().unwrap(),
-        "-n",
-        "scalar",
-        "-n",
-        "avx2",
-        "-w",
-        "0",
-        "-r",
-        "6",
-        "--check-output",
-        "-o",
-        out_json.to_str().unwrap(),
-        "--export-markdown",
-        out_md.to_str().unwrap(),
-        "--",
-        "--flag",
-        "hello",
-    ]);
-    let report = execute_bench(&args).unwrap();
-    assert_eq!(report.baseline.display(), "scalar");
-    assert_eq!(report.candidates[0].candidate.display(), "avx2");
-    assert_eq!(report.environment.shared_args, vec!["--flag", "hello"]);
-    assert_eq!(report.overall_verdict, Verdict::Slower);
+    let reader = make_script(&dir, "cat.sh", "cat");
+    let setup_cmd = format!("echo setup >> '{}'", log.display());
+    let prepare_cmd = format!(
+        "echo \"prepare:$MICROSCOPE_BENCH_ROLE\" >> '{}'",
+        log.display()
+    );
+    let cleanup_cmd = format!("echo cleanup >> '{}'", log.display());
 
-    // Verify styled ANSI rendering + plain rendering + CI bar + Markdown export.
-    let mut ansi = Vec::new();
-    let color_renderer = crate::present::terminal::Renderer::new(true);
-    write_text_styled(&report, &color_renderer, &mut ansi).unwrap();
-    let ansi_text = String::from_utf8(ansi).unwrap();
-    assert!(
-        ansi_text.contains("\x1b["),
-        "expected ANSI escapes: {ansi_text}"
-    );
-    assert!(ansi_text.contains("scalar"));
-    assert!(ansi_text.contains("avx2"));
-    assert!(ansi_text.contains("Distribution"));
-
-    let mut md = Vec::new();
-    write_markdown(&report, &mut md).unwrap();
-    let md_text = String::from_utf8(md).unwrap();
-    assert!(md_text.contains("| Candidate | Paired Wall"));
-    assert!(md_text.contains("`avx2`"));
-    assert!(md_text.contains("Slower"));
-
-    // Run through run_bench to verify -o and --export-markdown files are actually written.
-    let exit_code = super::run_bench(&args, Some(crate::present::terminal::ColorChoice::Never));
-    assert_eq!(
-        exit_code,
-        std::process::ExitCode::from(6),
-        "Slower verdict exits with 6"
-    );
-    assert!(out_json.exists(), "-o should write JSON file");
-    assert!(
-        out_md.exists(),
-        "--export-markdown should write Markdown file"
-    );
-    let json_val: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
-    assert_eq!(json_val["baseline"]["display_name"], "scalar");
-    assert_eq!(
-        json_val["candidates"][0]["candidate"]["display_name"],
-        "avx2"
-    );
-    assert!(
-        std::fs::read_to_string(&out_md)
-            .unwrap()
-            .contains("| Candidate |")
-    );
-
-    // 2. Unified --order <FILE> replays the saved JSON order!
-    let replayed = execute_bench(&parse_bench(&[
-        "microscope",
-        fast.to_str().unwrap(),
-        slow.to_str().unwrap(),
-        "-w",
-        "0",
-        "-r",
-        "6",
-        "--order",
-        out_json.to_str().unwrap(),
-    ]))
+    // 1. Setup -> (warmup + pairs) * prepare -> cleanup, with --input re-opened per invocation.
+    let report = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            reader.to_str().unwrap(),
+            reader.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "1",
+            "-r",
+            "2",
+            "--check-output",
+            "--input",
+            input.to_str().unwrap(),
+            "--setup",
+            &setup_cmd,
+            "--prepare",
+            &prepare_cmd,
+            "--cleanup",
+            &cleanup_cmd,
+        ]),
+        Some(&state_root),
+    )
     .unwrap();
-    let orig_orders: Vec<PairOrder> = report.candidates[0].pairs.iter().map(|p| p.order).collect();
-    let replay_orders: Vec<PairOrder> = replayed.candidates[0]
-        .pairs
-        .iter()
-        .map(|p| p.order)
+    assert_eq!(report.candidates[0].stats.usable_pairs, 2);
+    assert_eq!(
+        report.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+    let run_dir = PathBuf::from(report.environment.run_dir.as_deref().unwrap());
+    let report_path = PathBuf::from(report.environment.report_path.as_deref().unwrap());
+    assert!(run_dir.starts_with(&state_root) && report_path.is_file());
+    let run_id = run_dir.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        store::resolve_bench_report_in(run_id, Some(&state_root)).unwrap(),
+        report_path
+    );
+    assert_eq!(
+        store::resolve_bench_report_in(run_dir.to_str().unwrap(), Some(&state_root)).unwrap(),
+        report_path
+    );
+
+    let entries: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
         .collect();
-    assert_eq!(orig_orders, replay_orders);
+    assert_eq!(entries.first().map(String::as_str), Some("setup"));
+    assert_eq!(entries.last().map(String::as_str), Some("cleanup"));
+    assert_eq!(
+        entries.iter().filter(|l| l.starts_with("prepare:")).count(),
+        6
+    );
 
-    // 3. Invalid inline --order (not a file, bad token) fails CLI parsing with exit code 2.
-    let bad_err = BenchWrap::try_parse_from([
-        "microscope",
-        fast.to_str().unwrap(),
-        slow.to_str().unwrap(),
-        "-w",
-        "0",
-        "-r",
-        "2",
-        "--order",
-        "AB,not-a-valid-order",
-    ])
-    .expect_err("invalid --order must fail CLI parsing");
-    assert_eq!(bad_err.exit_code(), 2);
-
-    // 4. --shell mode compares two invocations of one command with different flags + `--` args!
-    let shell_report = execute_bench(&parse_bench(&[
-        "microscope",
-        "--shell",
-        &format!("{} --mode=slow", mode_script.display()),
-        &format!("{} --mode=fast", mode_script.display()),
-        "-n",
-        "slow-mode",
-        "-n",
-        "fast-mode",
-        "-w",
-        "0",
-        "-r",
-        "6",
-        "--check-output",
-        "--",
-        "payload-42",
-    ]))
+    // 2. Failing --setup skips pairs and still runs --cleanup; failing --prepare / --cleanup invalidate.
+    let cleanup_ran = dir.join("cleanup-ran");
+    let setup_fail = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            reader.to_str().unwrap(),
+            reader.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--setup",
+            "exit 3",
+            "--cleanup",
+            &format!("echo ok > '{}'", cleanup_ran.display()),
+        ]),
+        None,
+    )
     .unwrap();
-    assert_eq!(shell_report.overall_verdict, Verdict::Faster);
-    assert!(shell_report.environment.shell.is_some());
-    assert_eq!(shell_report.baseline.display(), "slow-mode");
-    assert_eq!(shell_report.candidates[0].candidate.display(), "fast-mode");
+    assert_eq!(setup_fail.overall_verdict, Verdict::Invalid);
+    assert_eq!(setup_fail.phase_failures[0].phase, "setup");
+    assert!(setup_fail.candidates[0].pairs.is_empty());
+    assert!(cleanup_ran.exists());
 
-    // 5. Missing targets exits with code 2 (usage error).
-    let missing = parse_bench(&["microscope", fast.to_str().unwrap()]);
-    assert!(missing.resolve_targets().is_err());
-    let code = super::run_bench(&missing, Some(crate::present::terminal::ColorChoice::Never));
-    assert_eq!(code, std::process::ExitCode::from(2));
+    let prep_fail = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            reader.to_str().unwrap(),
+            reader.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--prepare",
+            "exit 5",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(prep_fail.overall_verdict, Verdict::Invalid);
+    assert_eq!(prep_fail.candidates[0].stats.usable_pairs, 0);
 
-    // 6. Unified --profile=<DIR> parses cleanly without needing --profile-dir.
-    let prof_dir = dir.join("custom-prof");
-    let prof_args = parse_bench(&[
-        "microscope",
-        fast.to_str().unwrap(),
-        slow.to_str().unwrap(),
-        &format!("--profile={}", prof_dir.display()),
-    ]);
-    assert!(prof_args.profile_enabled());
-    assert_eq!(prof_args.explicit_profile_dir(), Some(prof_dir));
+    let cleanup_fail = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            reader.to_str().unwrap(),
+            reader.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+            "--cleanup",
+            "exit 9",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cleanup_fail.overall_verdict, Verdict::Invalid);
+    assert!(
+        cleanup_fail
+            .phase_failures
+            .iter()
+            .any(|f| f.phase == "cleanup" && f.exit_code == Some(9))
+    );
 
-    // 7. render_ci_bar produces a non-empty bounded visual bar.
-    let ci = ConfidenceInterval {
-        low_pct: -18.0,
-        high_pct: -7.0,
-        nominal_level: 0.95,
-        achieved_coverage: 0.97,
-        method: "exact_binomial_sign_test_95".to_owned(),
-    };
-    let bar = render_ci_bar(-12.5, &ci, 2.0);
-    assert!(bar.contains('│') && bar.contains('◆') && bar.contains('[') && bar.contains(']'));
+    assert!(
+        execute_bench_in_store(
+            &parse_bench(&[
+                "microscope",
+                reader.to_str().unwrap(),
+                reader.to_str().unwrap(),
+                "--no-config",
+                "--input",
+                dir.join("missing.bin").to_str().unwrap(),
+            ]),
+            None,
+        )
+        .is_err()
+    );
+
+    // 3. `[bench]` config defaults and CLI / `--set` overrides.
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        "[bench]\nwarmup = 1\nrepeat = 3\nthreshold = 7.5\ncheck-output = true\n",
+    )
+    .unwrap();
+    let ok = make_script(&dir, "ok.sh", "printf 'same\\n'");
+    let cfg_rep = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            ok.to_str().unwrap(),
+            ok.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg_rep.environment.warmup_per_build, 1);
+    assert_eq!(cfg_rep.candidates[0].stats.total_pairs, 3);
+    assert!((cfg_rep.candidates[0].stats.threshold_pct - 7.5).abs() < 1e-9);
+    assert_eq!(
+        cfg_rep.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+
+    let overridden = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            ok.to_str().unwrap(),
+            ok.to_str().unwrap(),
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--set",
+            "bench.threshold=12.0",
+            "-w",
+            "0",
+            "-r",
+            "2",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(overridden.environment.warmup_per_build, 0);
+    assert_eq!(overridden.candidates[0].stats.total_pairs, 2);
+    assert!((overridden.candidates[0].stats.threshold_pct - 12.0).abs() < 1e-9);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "real subprocess E2E covering warmup failures, timeout termination, and follow-up profile failure isolation"
+)]
+fn real_phase_failures_warmup_timeout_and_profile_isolation() {
+    let dir = temp_dir("real-phases");
+    let good = make_script(&dir, "good.sh", "printf 'good\\n'");
+
+    // 1. Warmup exit 12 on call #1 prevents success and reports phase=warmup.
+    let cnt1 = dir.join("cnt-exit");
+    let warmup_exit = make_script(
+        &dir,
+        "warmup-exit.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && read -r n < \"$f\"; n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 1 ]; then echo fail-warmup >&2; exit 12; fi; printf 'good\\n'",
+            cnt1.display()
+        ),
+    );
+    let rep_exit = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            warmup_exit.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "1",
+            "-r",
+            "2",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(rep_exit.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_exit.overall_verdict.exit_code(), 4);
+    assert_eq!(rep_exit.phase_failures[0].phase, "warmup");
+    assert_eq!(rep_exit.phase_failures[0].exit_code, Some(12));
+    let mut txt = Vec::new();
+    write_text(&rep_exit, &mut txt).unwrap();
+    let txt = String::from_utf8(txt).unwrap();
+    assert!(txt.contains("phase warmup") && txt.contains("exit 12"));
+
+    // 2. Warmup stdout mismatch with --check-output fails cleanly before pairs.
+    let wrong = make_script(&dir, "wrong.sh", "printf 'WRONG\\n'");
+    let rep_wrong = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            wrong.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "1",
+            "-r",
+            "2",
+            "--check-output",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(rep_wrong.overall_verdict, Verdict::Invalid);
+    assert_eq!(
+        rep_wrong.environment.workload_equivalence,
+        "verification_failed"
+    );
+    assert_eq!(rep_wrong.phase_failures[0].phase, "warmup");
+
+    // 3. `--timeout` terminates a genuinely stuck child (`sleep 60`) while a fast sibling completes.
+    //    Use a generous 500ms timeout so `good.sh` never times out even on slow/loaded CI hosts.
+    // sleep-ok: workload (intentional 60s hang killed by 500ms bench --timeout)
+    let hang = make_script(&dir, "hang.sh", "sleep 60; printf 'good\\n'");
+    let rep_to = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            hang.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "1",
+            "--timeout",
+            "500ms",
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(rep_to.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_to.overall_verdict.exit_code(), 4);
+    assert!(rep_to.candidates[0].pairs[0].candidate.timed_out);
+
+    // 4. Candidate failing only in follow-up `--profile` (call #7) keeps all 6 pairs intact
+    //    and marks profile_explanation unavailable with phase="profile".
+    let cnt7 = dir.join("cnt-7");
+    let fail_in_prof = make_script(
+        &dir,
+        "fail-prof.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && read -r n < \"$f\"; n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 7 ]; then echo 'profile-boom' >&2; exit 18; fi; printf 'good\\n'",
+            cnt7.display()
+        ),
+    );
+    let rep_prof = execute_bench_in_store(
+        &parse_bench(&[
+            "microscope",
+            good.to_str().unwrap(),
+            fail_in_prof.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "6",
+            "--profile",
+            "--profile-dir",
+            dir.join("profiles").to_str().unwrap(),
+        ]),
+        None,
+    )
+    .unwrap();
+    let cand = &rep_prof.candidates[0];
+    assert_eq!(cand.pairs.len(), 6);
+    assert_eq!(cand.stats.usable_pairs, 6);
+    assert_eq!(cand.stats.invalid_pairs, 0);
+    assert_eq!(rep_prof.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_prof.overall_verdict.exit_code(), 4);
+    let exp = cand
+        .profile_explanation
+        .as_ref()
+        .expect("profile_explanation");
+    assert!(!exp.available && exp.status == "unavailable" && exp.phase == "profile");
+    let failure = exp.failure.as_ref().expect("profile failure");
+    if failure.build == "candidate-1" && failure.exit_code.is_some() {
+        assert_eq!(failure.exit_code, Some(18));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers profile explanation ranking, sub-ns work scaling, and tree/disassembly enrichment"
+)]
+fn profile_explanation_tree_and_disassembly_enrichment() {
+    let dir = temp_dir("prof-enrich");
+
+    // 1. Absolute own-cost ranking holds even when relative share rises, and large --work
+    //    preserves sub-nanosecond functions without truncating to zero.
+    let mut base_cap = CaptureFixture::new();
+    base_cap.setting("weight", "nanoseconds");
+    base_cap.sample_stack(&["hot_fn", "main"], 20_000_000);
+    base_cap.sample_stack(&["other_fn", "main"], 80_000_000);
+    let mut base_bytes = Vec::new();
+    microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
+    let base_usprof = dir.join("base.usprof");
+    std::fs::write(&base_usprof, &base_bytes).unwrap();
+    let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
+
+    let mut cand_cap = CaptureFixture::new();
+    cand_cap.setting("weight", "nanoseconds");
+    cand_cap.sample_stack(&["hot_fn", "main"], 15_000_000);
+    cand_cap.sample_stack(&["other_fn", "main"], 35_000_000);
+    let mut cand_bytes = Vec::new();
+    microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
+    let cand_usprof = dir.join("cand.usprof");
+    std::fs::write(&cand_usprof, &cand_bytes).unwrap();
+    let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
+
+    let exp = explain_profile_diff(&base_prof, &cand_prof, &base_usprof, &cand_usprof, 1);
+    let hot = exp
+        .top_changes
+        .iter()
+        .find(|r| r.function == "hot_fn")
+        .expect("hot_fn");
+    assert!((hot.delta_own_ns - (-5_000_000.0)).abs() < 1e-6);
+    assert!(hot.share_after_pct > hot.share_before_pct);
+
+    let sub_ns = explain_profile_diff(
+        &base_prof,
+        &cand_prof,
+        &base_usprof,
+        &cand_usprof,
+        1_000_000_000,
+    );
+    let sub_row = sub_ns
+        .top_changes
+        .iter()
+        .find(|r| r.function == "hot_fn")
+        .expect("sub-nanosecond row retained");
+    assert!((sub_row.before_own_ns - 0.02).abs() < 1e-9);
+    assert_eq!(sub_ns.unit, "nanoseconds per unit");
+
+    // 2. `--tree` and `--disassemble` flag parsing (imply --profile; don't swallow targets)
+    //    and offline JSON/text enrichment on a deterministic report.
+    let disasm_args = parse_bench(&["bench", "--disassemble", "./before", "./after"]);
+    assert_eq!(disasm_args.disassemble.as_deref(), Some(""));
+    assert!(disasm_args.profile_enabled());
+    let (b_t, c_t) = disasm_args.resolve_targets().unwrap();
+    assert_eq!(
+        (b_t.command.as_str(), c_t[0].command.as_str()),
+        ("./before", "./after")
+    );
+
+    let prog = make_script(&dir, "p.sh", "true");
+    let mut report = execute_bench_with_measurer(
+        &parse_bench(&[
+            "bench",
+            prog.to_str().unwrap(),
+            prog.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+        ]),
+        None,
+        &mut |_, _, _| Ok(synthetic_side(10_000_000, None)),
+    )
+    .unwrap();
+
+    let mut no_prof = Vec::new();
+    write_text_styled_with(
+        &report,
+        &Renderer::new(false),
+        RenderOptions {
+            verbose: false,
+            tree: true,
+            disassemble: Some(""),
+        },
+        &mut no_prof,
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8(no_prof)
+            .unwrap()
+            .contains("recorded without --profile")
+    );
+
+    report.candidates[0].profile_explanation = Some(exp);
+    let mut artifact = BenchArtifact::Single(Box::new(report));
+    enrich_artifact(
+        &mut artifact,
+        RenderOptions {
+            verbose: false,
+            tree: true,
+            disassemble: Some(""),
+        },
+    );
+    let json = serde_json::to_value(&artifact).unwrap();
+    let tree_json = &json["candidates"][0]["profile_explanation"]["call_tree_diff"];
+    assert_eq!(tree_json["available"], true);
+    assert!(
+        tree_json["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["function"] == "hot_fn")
+    );
+    assert_eq!(
+        json["candidates"][0]["profile_explanation"]["disassembly_diff"]["symbol"],
+        "other_fn"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_help_and_json_schema_version_contract() {
+    let help = <BenchWrap as clap::CommandFactory>::command()
+        .term_width(0)
+        .render_long_help()
+        .to_string();
+    assert!(!help.contains("command string"));
+    assert!(help.contains("without shell evaluation"));
+
+    let help_doc = crate::cli::help::describe_with_depth(
+        &crate::args::command(clap::ColorChoice::Never),
+        Some(1),
+    );
+    assert_eq!(help_doc["schema_version"], 1);
+    assert_eq!(help_doc["version"], microscope_engine::VERSION);
+    assert_eq!(help_doc["build_id"], microscope_engine::BUILD_ID);
+
+    let dir = temp_dir("schema");
+    let prog = make_script(&dir, "p.sh", "true");
+    let rep = execute_bench_with_measurer(
+        &parse_bench(&[
+            "microscope",
+            prog.to_str().unwrap(),
+            prog.to_str().unwrap(),
+            "--no-config",
+            "-w",
+            "0",
+            "-r",
+            "2",
+        ]),
+        None,
+        &mut |_, _, _| Ok(synthetic_side(10_000_000, None)),
+    )
+    .unwrap();
+    let bench_doc = serde_json::to_value(&rep).unwrap();
+    assert_eq!(bench_doc["schema_version"], 1);
+    assert_eq!(bench_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(bench_doc["reader_build_id"], microscope_engine::BUILD_ID);
+
+    let schema_doc = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/json-schemas.md"),
+    )
+    .expect("read docs/reference/json-schemas.md");
+    for key in [
+        "\"version\"",
+        "\"build_id\"",
+        "\"reader_version\"",
+        "\"reader_build_id\"",
+        "\"recorder_version\"",
+        "\"recorder_build_id\"",
+    ] {
+        assert!(schema_doc.contains(key), "missing {key} in json-schemas.md");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

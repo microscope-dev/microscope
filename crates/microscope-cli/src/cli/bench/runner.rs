@@ -813,10 +813,38 @@ fn invalidated_candidates_for_early_failure(
         .collect()
 }
 
-/// Executes the full paired benchmark workflow using the default local bench store.
-#[cfg(test)]
-pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
-    execute_bench_with_color(args, None)
+/// Inputs for one side measurement (calibration, warmup, or pair side).
+pub(super) struct MeasureRequest<'a> {
+    pub(super) target: &'a TargetExec,
+    pub(super) role: &'a str,
+    pub(super) work_count: u64,
+    pub(super) shared_args: &'a [String],
+    pub(super) role_env: &'a [BenchEnvVar],
+}
+
+pub(super) type SideMeasurer<'a> = dyn FnMut(&MeasureRequest<'_>, &BenchArgs, &EffectiveBenchSettings) -> Result<SideMeasurement>
+    + 'a;
+
+fn measure_side_live(
+    req: &MeasureRequest<'_>,
+    args: &BenchArgs,
+    settings: &EffectiveBenchSettings,
+) -> Result<SideMeasurement> {
+    measure_side(
+        req.target,
+        &settings.shell,
+        req.role,
+        req.work_count,
+        req.shared_args,
+        args.cwd.as_deref(),
+        &args.env,
+        req.role_env,
+        args.input.as_deref(),
+        args.prepare.as_deref(),
+        settings.timeout,
+        settings.check_output,
+        args.validator.as_deref(),
+    )
 }
 
 /// Executes the full paired benchmark workflow with explicit terminal color choice.
@@ -839,17 +867,48 @@ pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Re
     execute_bench_in_dir(args, run_dir.as_deref(), true, None, None)
 }
 
+/// Executes the full paired benchmark workflow using a caller-supplied side measurer.
+#[cfg(test)]
+pub(super) fn execute_bench_with_measurer(
+    args: &BenchArgs,
+    state_root: Option<&Path>,
+    measure: &mut SideMeasurer<'_>,
+) -> Result<BenchReport> {
+    let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
+    execute_bench_in_dir_with(args, run_dir.as_deref(), true, None, None, measure)
+}
+
 /// Executes the full paired benchmark workflow inside an explicit optional `run_dir`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "coordinates config, hooks, affinity, calibration, warmups, balanced pairs, and follow-up profiling"
-)]
 pub(super) fn execute_bench_in_dir(
     args: &BenchArgs,
     run_dir: Option<&Path>,
     write_json: bool,
     shared_progress: Option<&Progress>,
     color: Option<ColorChoice>,
+) -> Result<BenchReport> {
+    execute_bench_in_dir_with(
+        args,
+        run_dir,
+        write_json,
+        shared_progress,
+        color,
+        &mut measure_side_live,
+    )
+}
+
+/// Executes the full paired benchmark workflow inside an explicit optional `run_dir`
+/// using the supplied `measure` backend.
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates config, hooks, affinity, calibration, warmups, balanced pairs, and follow-up profiling"
+)]
+pub(super) fn execute_bench_in_dir_with(
+    args: &BenchArgs,
+    run_dir: Option<&Path>,
+    write_json: bool,
+    shared_progress: Option<&Progress>,
+    color: Option<ColorChoice>,
+    measure: &mut SideMeasurer<'_>,
 ) -> Result<BenchReport> {
     let settings = EffectiveBenchSettings::resolve(args)?;
     let (baseline_arg, candidate_args) = args.resolve_targets().map_err(anyhow::Error::msg)?;
@@ -939,37 +998,29 @@ pub(super) fn execute_bench_in_dir(
                     p.calibrating(build_count, work, target_ns);
                 }
                 let mut res = Vec::with_capacity(1 + candidate_targets.len());
-                res.push(measure_side(
-                    &baseline_exec,
-                    &settings.shell,
-                    "baseline-calibration",
-                    work,
-                    &args.args,
-                    args.cwd.as_deref(),
-                    &args.env,
-                    &args.baseline_env,
-                    args.input.as_deref(),
-                    args.prepare.as_deref(),
-                    settings.timeout,
-                    settings.check_output,
-                    args.validator.as_deref(),
+                res.push(measure(
+                    &MeasureRequest {
+                        target: &baseline_exec,
+                        role: "baseline-calibration",
+                        work_count: work,
+                        shared_args: &args.args,
+                        role_env: &args.baseline_env,
+                    },
+                    args,
+                    &settings,
                 )?);
                 for (idx, (cand_exec, _)) in candidate_targets.iter().enumerate() {
                     let role = format!("candidate-{}-calibration", idx + 1);
-                    res.push(measure_side(
-                        cand_exec,
-                        &settings.shell,
-                        &role,
-                        work,
-                        &args.args,
-                        args.cwd.as_deref(),
-                        &args.env,
-                        &args.candidate_env,
-                        args.input.as_deref(),
-                        args.prepare.as_deref(),
-                        settings.timeout,
-                        settings.check_output,
-                        args.validator.as_deref(),
+                    res.push(measure(
+                        &MeasureRequest {
+                            target: cand_exec,
+                            role: &role,
+                            work_count: work,
+                            shared_args: &args.args,
+                            role_env: &args.candidate_env,
+                        },
+                        args,
+                        &settings,
                     )?);
                 }
                 Ok(res)
@@ -1009,20 +1060,16 @@ pub(super) fn execute_bench_in_dir(
         if let Some(p) = shared_progress.or(owned_progress.as_ref()) {
             p.warmup(round, settings.warmup);
         }
-        let base_m = measure_side(
-            &baseline_exec,
-            &settings.shell,
-            "baseline-warmup",
-            work_count,
-            &args.args,
-            args.cwd.as_deref(),
-            &args.env,
-            &args.baseline_env,
-            args.input.as_deref(),
-            args.prepare.as_deref(),
-            settings.timeout,
-            settings.check_output,
-            args.validator.as_deref(),
+        let base_m = measure(
+            &MeasureRequest {
+                target: &baseline_exec,
+                role: "baseline-warmup",
+                work_count,
+                shared_args: &args.args,
+                role_env: &args.baseline_env,
+            },
+            args,
+            &settings,
         )?;
         if !base_m.succeeded() {
             warmup_failures.push(phase_failure_from_side(
@@ -1035,20 +1082,17 @@ pub(super) fn execute_bench_in_dir(
         }
         for (idx, (cand_exec, cand_id)) in candidate_targets.iter().enumerate() {
             let role = format!("candidate-{}", idx + 1);
-            let cand_m = measure_side(
-                cand_exec,
-                &settings.shell,
-                &format!("{role}-warmup"),
-                work_count,
-                &args.args,
-                args.cwd.as_deref(),
-                &args.env,
-                &args.candidate_env,
-                args.input.as_deref(),
-                args.prepare.as_deref(),
-                settings.timeout,
-                settings.check_output,
-                args.validator.as_deref(),
+            let warmup_role = format!("{role}-warmup");
+            let cand_m = measure(
+                &MeasureRequest {
+                    target: cand_exec,
+                    role: &warmup_role,
+                    work_count,
+                    shared_args: &args.args,
+                    role_env: &args.candidate_env,
+                },
+                args,
+                &settings,
             )?;
             if !cand_m.succeeded() {
                 warmup_failures.push(phase_failure_from_side(
@@ -1121,45 +1165,28 @@ pub(super) fn execute_bench_in_dir(
             let Some((cand_exec, _)) = candidate_targets.get(cand_idx) else {
                 continue;
             };
-            let run_base = || {
-                measure_side(
-                    &baseline_exec,
-                    &settings.shell,
-                    "baseline",
-                    work_count,
-                    &args.args,
-                    args.cwd.as_deref(),
-                    &args.env,
-                    &args.baseline_env,
-                    args.input.as_deref(),
-                    args.prepare.as_deref(),
-                    settings.timeout,
-                    settings.check_output,
-                    args.validator.as_deref(),
-                )
+            let base_req = MeasureRequest {
+                target: &baseline_exec,
+                role: "baseline",
+                work_count,
+                shared_args: &args.args,
+                role_env: &args.baseline_env,
             };
-            let run_cand = || {
-                measure_side(
-                    cand_exec,
-                    &settings.shell,
-                    "candidate",
-                    work_count,
-                    &args.args,
-                    args.cwd.as_deref(),
-                    &args.env,
-                    &args.candidate_env,
-                    args.input.as_deref(),
-                    args.prepare.as_deref(),
-                    settings.timeout,
-                    settings.check_output,
-                    args.validator.as_deref(),
-                )
+            let cand_req = MeasureRequest {
+                target: cand_exec,
+                role: "candidate",
+                work_count,
+                shared_args: &args.args,
+                role_env: &args.candidate_env,
             };
             let (base_m, mut cand_m) = match pair_order {
-                PairOrder::AB => (run_base()?, run_cand()?),
+                PairOrder::AB => (
+                    measure(&base_req, args, &settings)?,
+                    measure(&cand_req, args, &settings)?,
+                ),
                 PairOrder::BA => {
-                    let c = run_cand()?;
-                    let b = run_base()?;
+                    let c = measure(&cand_req, args, &settings)?;
+                    let b = measure(&base_req, args, &settings)?;
                     (b, c)
                 }
             };

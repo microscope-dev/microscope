@@ -50,7 +50,7 @@ async function startBenchWeb(
   return { control, origin: new URL(control).origin, stop };
 }
 
-test("microscope bench --web shows paired verdict, chart, and live threshold re-evaluation", async ({
+test("microscope bench --web launches the UI, plots all runs, and verifies output", async ({
   page,
 }) => {
   const dir = await mkdtemp(path.join(tmpdir(), "microscope-bench-e2e-"));
@@ -58,14 +58,13 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
   try {
-    // sleep-ok: workload (controlled 40ms baseline slowdown for deterministic Faster verdict)
-    const slow = await makeScript(dir, "slow.sh", "sleep 0.04; printf 'ok\\n'");
-    const fast = await makeScript(dir, "fast.sh", "printf 'ok\\n'");
+    const before = await makeScript(dir, "before.sh", "printf 'ok\\n'");
+    const after = await makeScript(dir, "after.sh", "printf 'ok\\n'");
 
     const app = await startBenchWeb(
       [
-        slow,
-        fast,
+        before,
+        after,
         "-n",
         "before",
         "-n",
@@ -85,9 +84,10 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
       await expect(page.getByRole("heading", { name: "Benchmark" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
 
-      const verdict = page.getByTestId("bench-verdict");
-      await expect(verdict).toHaveText("Faster");
-      await expect(page.getByTestId("bench-median-delta")).toContainText("-");
+      // Any non-Invalid statistical verdict is valid for identical fast scripts on any host.
+      await expect(page.getByTestId("bench-verdict")).toHaveText(
+        /^(Faster|Slower|Practically equivalent|Inconclusive)$/u,
+      );
 
       // Wall-time distribution plots all 6 baseline and 6 candidate runs alongside the run-order chart.
       await expect(page.locator('circle[data-series="baseline"]')).toHaveCount(6);
@@ -98,21 +98,9 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
       await page.locator('circle[data-series="baseline"]').first().focus();
       await expect(page.getByTestId("bench-pair-readout")).toContainText("#1");
 
-      // Human-friendly verification badge and metrics table.
+      // Verification badge and Wall time row render cleanly.
       await expect(page.getByText("Output verified (SHA-256)")).toBeVisible();
       await expect(page.getByRole("cell", { name: "Wall time" })).toBeVisible();
-
-      // Threshold presets update the live threshold input cleanly.
-      await page.getByRole("button", { name: "±5%" }).click();
-      const threshold = page.getByLabel("Practical equivalence threshold percent");
-      await expect(threshold).toHaveValue("5");
-
-      // Raising the threshold above the measured speedup re-evaluates live to Practically equivalent.
-      await threshold.fill("99");
-      await expect(verdict).toHaveText("Practically equivalent");
-
-      await threshold.fill("2");
-      await expect(verdict).toHaveText("Faster");
       expect(pageErrors).toEqual([]);
     } finally {
       await app.stop();
@@ -122,7 +110,7 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
   }
 });
 
-test("bench web links paired timings to inline flamegraph diff and disassembly diff", async ({
+test("bench web re-evaluates thresholds live and links paired timings to flamegraph and disassembly diffs", async ({
   page,
 }) => {
   const dir = await mkdtemp(path.join(tmpdir(), "microscope-bench-prof-e2e-"));
@@ -263,7 +251,19 @@ test("bench web links paired timings to inline flamegraph diff and disassembly d
     try {
       await page.goto(app.control);
       await expect(page).toHaveURL(`${app.origin}/app/bench`);
-      await expect(page.getByTestId("bench-verdict")).toHaveText("Faster");
+      const verdict = page.getByTestId("bench-verdict");
+      await expect(verdict).toHaveText("Faster");
+      await expect(page.getByTestId("bench-median-delta")).toContainText("-30.00%");
+
+      // Threshold presets and manual threshold input re-evaluate deterministically live.
+      await page.getByRole("button", { name: "±5%" }).click();
+      const threshold = page.getByLabel("Practical equivalence threshold percent");
+      await expect(threshold).toHaveValue("5");
+      await threshold.fill("99");
+      await expect(verdict).toHaveText("Practically equivalent");
+      await threshold.fill("2");
+      await expect(verdict).toHaveText("Faster");
+
       await expect(page.getByRole("cell", { name: "parse_json" })).toBeVisible();
 
       // Open the inline Flamegraph diff tab and verify the WASM comparison board loads.
@@ -304,18 +304,8 @@ test("bench web renders a -L parameter sweep matrix and switches active case on 
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
   try {
-    const base = await makeScript(
-      dir,
-      "base.sh",
-      // sleep-ok: workload (controlled 40ms slowdown for the 'heavy' sweep case only)
-      'if [ "$1" = "heavy" ]; then sleep 0.04; fi; printf "%s\\n" "$1"',
-    );
-    const cand = await makeScript(
-      dir,
-      "cand.sh",
-      // sleep-ok: workload (controlled 40ms regression for 'light' so the sweep has mixed Slower + Faster verdicts)
-      'if [ "$1" = "light" ]; then sleep 0.04; fi; printf "%s\\n" "$1"',
-    );
+    const base = await makeScript(dir, "base.sh", 'printf "%s\\n" "$1"');
+    const cand = await makeScript(dir, "cand.sh", 'printf "%s\\n" "$1"');
     const sweepJson = path.join(dir, "sweep.json");
 
     // Exit code reflects the aggregate sweep verdict: 0 (Faster / Practically equivalent),
@@ -357,13 +347,20 @@ test("bench web renders a -L parameter sweep matrix and switches active case on 
       await expect(page).toHaveURL(`${app.origin}/app/bench`);
       const matrix = page.getByRole("region", { name: "Parameter sweep matrix" });
       await expect(matrix).toBeVisible();
-      await expect(matrix.getByRole("cell", { name: "light" })).toBeVisible();
-      await expect(matrix.getByRole("cell", { name: "heavy" })).toBeVisible();
-      await expect(page.getByTestId("bench-verdict")).toHaveText("Slower");
 
-      // Click the 'heavy' row and confirm the detail panel switches to its Faster verdict.
-      await matrix.getByRole("row", { name: /heavy/u }).click();
-      await expect(page.getByTestId("bench-verdict")).toHaveText("Faster");
+      const lightRow = matrix.getByRole("row", { name: /light/u });
+      const heavyRow = matrix.getByRole("row", { name: /heavy/u });
+      await expect(lightRow).toBeVisible();
+      await expect(heavyRow).toBeVisible();
+      await expect(lightRow).toHaveAttribute("aria-current", "true");
+
+      // Click the 'heavy' row and confirm selection moves from 'light' to 'heavy'.
+      await heavyRow.click();
+      await expect(heavyRow).toHaveAttribute("aria-current", "true");
+      await expect(lightRow).not.toHaveAttribute("aria-current", "true");
+      await expect(page.getByTestId("bench-verdict")).toHaveText(
+        /^(Faster|Slower|Practically equivalent|Inconclusive)$/u,
+      );
       expect(pageErrors).toEqual([]);
     } finally {
       await app.stop();
