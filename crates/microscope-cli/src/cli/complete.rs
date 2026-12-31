@@ -289,6 +289,19 @@ fn exception_words(argument: usize, first: Option<&str>) -> Vec<String> {
 }
 
 const TOGGLES: [&str; 2] = ["views", "runtime-frames"];
+const DRAW_RENDERERS: [&str; 10] = [
+    "bar-chart",
+    "bitmap",
+    "bits",
+    "box-plot",
+    "donut-chart",
+    "flame-graph",
+    "heatmap",
+    "histogram",
+    "line-plot",
+    "scatter-plot",
+];
+const DRAW_OPTIONS: [&str; 5] = ["-i", "--interactive", "-r", "--renderer", "--set"];
 
 fn split_completion_prefix(line: &str, position: usize) -> (&str, usize) {
     let mut pos = position.min(line.len());
@@ -303,6 +316,10 @@ fn split_completion_prefix(line: &str, position: usize) -> (&str, usize) {
     (before, start)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "single command-completion dispatch table"
+)]
 pub fn complete(
     line: &str,
     position: usize,
@@ -392,6 +409,11 @@ pub fn complete(
         Command::Condition | Command::Ignore | Command::Hits => {
             return expression(before, context, fields, &[]);
         }
+
+        Command::Draw if matches!(words.last().copied(), Some("-r" | "--renderer")) => {
+            words_of(&DRAW_RENDERERS)
+        }
+        Command::Draw => return expression(before, context, fields, &DRAW_OPTIONS),
 
         Command::Print
         | Command::Pp

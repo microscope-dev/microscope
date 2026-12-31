@@ -184,6 +184,9 @@ impl From<AssemblySyntax> for DisassemblySyntax {
 
 enum Control {
     Continue(String),
+    /// Output already rendered directly to the terminal (e.g. inline Kitty graphics);
+    /// emit any trailing caption directly without invoking the pager.
+    Rendered(String),
     ClearScreen,
     Quit(Option<String>),
 }
@@ -238,6 +241,7 @@ struct ReplUi {
     changes: std::sync::Mutex<stops::Changes>,
     completion_code: std::sync::Mutex<Option<complete::Code>>,
     completion_names: std::sync::Mutex<Option<complete::Names>>,
+    visual: std::sync::Mutex<commands::visual::ReplVisualState>,
     unfollowed_exec: std::sync::atomic::AtomicBool,
     /// Scripted commands print their outcome as JSON objects.
     json: std::sync::atomic::AtomicBool,
@@ -254,6 +258,7 @@ impl ReplUi {
             changes: std::sync::Mutex::default(),
             completion_code: std::sync::Mutex::default(),
             completion_names: std::sync::Mutex::default(),
+            visual: std::sync::Mutex::default(),
             unfollowed_exec: std::sync::atomic::AtomicBool::new(false),
             json: std::sync::atomic::AtomicBool::new(false),
         }
@@ -866,7 +871,7 @@ impl Cli {
         };
 
         match result {
-            Ok(Control::Continue(output)) => {
+            Ok(Control::Continue(output) | Control::Rendered(output)) => {
                 emit(&outcome(true, "output", &output))?;
                 Ok(true)
             }
@@ -901,6 +906,13 @@ impl Cli {
             Control::Continue(output) => {
                 if !output.is_empty() {
                     self.show(&output).await?;
+                }
+
+                Ok(true)
+            }
+            Control::Rendered(output) => {
+                if !output.is_empty() {
+                    emit(&output)?;
                 }
 
                 Ok(true)

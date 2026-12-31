@@ -5,16 +5,13 @@
 //! [`HostValue::Record`] in the answer's `"data"` binary frame, accompanied by
 //! lightweight JSON metadata (input names, program paths, and slice offsets).
 
-use std::sync::Arc;
-
-use microscope_engine::{Evaluation, EvaluationMode, Expression, VariableState};
 pub use microscope_visual::{ArrayKind, HostValue, decode_value};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::protocol::{Binary, ErrorBody};
 use super::session::{Answer, Session, error, parse};
-use crate::present::value::host_value::{Walk, WalkedInput, input_limits, pointee_with_drawings};
+use crate::present::value::draw::{PrepareDrawError, prepare_draw_inputs};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,15 +32,6 @@ struct RendererInfo {
     name: String,
     origin: String,
     digest: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DrawInput {
-    name: String,
-    path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path_offset: Option<u64>,
 }
 
 impl Session {
@@ -83,98 +71,29 @@ impl Session {
         let arguments = parse::<DrawArguments>(arguments, "microscope/draw arguments")?;
         let context = self.frame_context(arguments.frame_id)?;
         let handle = self.target_handle()?;
-        let expression = Expression::parse(&arguments.expression)
-            .map_err(|failure| error(microscope_engine::Error::Expression(failure)))?;
-        let evaluation = handle
-            .at(context)
-            .evaluate_with(&expression, EvaluationMode::Read, input_limits())
-            .await
-            .map_err(error)?;
-        let Evaluation::Value { value, .. } = evaluation else {
-            return Err(ErrorBody::new(
-                "a range of elements is drawn one element at a time",
-            ));
-        };
 
-        let value = pointee_with_drawings(&handle, context, &arguments.expression, value).await;
-        let offered = match &value.state {
-            VariableState::Available {
-                presentation: Some(presentation),
-                ..
-            } => presentation
-                .visualizers
-                .iter()
-                .find(|visualizer| *visualizer.renderer.name == *arguments.renderer)
-                .cloned(),
-            _ => None,
-        };
+        let prepared = prepare_draw_inputs(
+            &handle,
+            context,
+            &arguments.expression,
+            Some(&arguments.renderer),
+        )
+        .await
+        .map_err(map_prepare_error)?;
 
-        let is_offered = offered.is_some();
-        let mut walk = Walk::new(&handle);
-
-        let (renderer, inputs) = if let Some(visualizer) = offered {
-            let inputs = handle
-                .visualizer_inputs(Arc::clone(&visualizer.inputs), input_limits())
-                .await
-                .map_err(error)?;
-            (Arc::clone(&visualizer.renderer), walk.inputs(&inputs).await)
-        } else {
-            let renderer = handle
-                .renderers()
-                .await
-                .map_err(error)?
-                .iter()
-                .find(|renderer| *renderer.name == *arguments.renderer)
-                .cloned()
-                .ok_or_else(|| {
-                    ErrorBody::new(format!("no renderer is named `{}`", arguments.renderer))
-                })?;
-            let walked = walk
-                .value(value.type_info.as_ref(), &value.state, "values", 0)
-                .await;
-
-            (
-                renderer,
-                vec![WalkedInput {
-                    name: "values".to_owned(),
-                    value: walked,
-                    path: Some(String::new()),
-                    path_offset: None,
-                }],
-            )
-        };
-
-        let mut problem = None;
-        let mut meta = Vec::new();
-        let mut record = Vec::new();
-        for input in inputs {
-            match input.value {
-                Ok(value) => {
-                    meta.push(DrawInput {
-                        name: input.name.clone(),
-                        path: input.path,
-                        path_offset: input.path_offset,
-                    });
-                    record.push((input.name, value));
-                }
-                Err(reason) => {
-                    problem = Some(reason);
-                    break;
-                }
+        let (meta, problem, bytes) = match prepared.inputs {
+            Ok(inputs) => {
+                let bytes = inputs.encode();
+                (Some(inputs.meta), None, bytes)
             }
-        }
-
-        let bytes = if problem.is_some() {
-            Vec::new()
-        } else {
-            microscope_visual::encode_value(&HostValue::Record(record))
+            Err(reason) => (None, Some(reason), Vec::new()),
         };
 
         Ok(Answer {
             body: json!({
-                "renderer": info(&renderer),
-                "offered": is_offered,
-                "inputs": problem.is_none().then_some(meta),
+                "renderer": info(&prepared.renderer),
+                "offered": prepared.offered,
+                "inputs": meta,
                 "problem": problem,
             }),
             binary: Some(Binary {
@@ -182,6 +101,13 @@ impl Session {
                 bytes,
             }),
         })
+    }
+}
+
+fn map_prepare_error(err: PrepareDrawError) -> ErrorBody {
+    match err {
+        PrepareDrawError::Expression(e) | PrepareDrawError::Engine(e) => error(e),
+        other => ErrorBody::new(other.to_string()),
     }
 }
 

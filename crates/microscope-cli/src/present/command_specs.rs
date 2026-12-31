@@ -28,6 +28,7 @@ pub enum Command {
     Continue,
     Print,
     Pp,
+    Draw,
     Call,
     Display,
     Undisplay,
@@ -293,6 +294,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         [],
         "pp [expression...]",
         "Print an expression's value laid out to the width, or every local expanded; pp takes print's formats"
+    ),
+    command!(
+        Draw,
+        "draw",
+        [],
+        "draw [-i|--interactive] [-r|--renderer <name>] [--set <key=val>...] <expression...>",
+        "Draw an expression using a built-in or .views visualizer in the terminal; -i opens the interactive viewer, -r picks a renderer, and --set sets a visualizer control"
     ),
     command!(
         Call,
@@ -653,6 +661,7 @@ pub const fn in_console(command: Command) -> bool {
             | Command::Edit
             | Command::Display
             | Command::Undisplay
+            | Command::Draw
     )
 }
 

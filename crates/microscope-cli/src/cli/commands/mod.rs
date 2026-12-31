@@ -149,7 +149,18 @@ impl CommandSession {
             Command::Whatis => inspect::whatis(self, rest).await?,
             Command::Ptype => inspect::ptype(self, format, rest).await?,
             Command::Globals => inspect::globals(self, first).await?,
-            Command::Views => inspect::views(self, arguments).await?,
+            Command::Views => {
+                let output = inspect::views(self, arguments).await?;
+                if matches!(first, Some("load" | "clear"))
+                    && let Some(ui) = ui
+                {
+                    ui.visual
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .invalidate_views();
+                }
+                output
+            }
             Command::Set => inspect::set(self, rest, spec).await?,
             Command::Jump => self.jump(required(0)?, spec, ui).await?,
             Command::Examine => {
@@ -200,6 +211,7 @@ impl CommandSession {
             | Command::Undisplay
             | Command::Edit
             | Command::Clear
+            | Command::Draw
             | Command::Quit => bail!(
                 "`{}` is not available in the debug console; use the debugger's controls",
                 spec.name
@@ -622,6 +634,7 @@ impl Cli {
                     .await?
             }
             Command::Edit => code::edit(&self.session).await?,
+            Command::Draw => return visual::draw(self, rest, spec).await,
             Command::Clear => return Ok(Control::ClearScreen),
             Command::Quit => return Ok(Control::Quit(None)),
             Command::Detach if arguments.is_empty() => {
@@ -643,6 +656,7 @@ mod code;
 mod inspect;
 mod parse;
 mod traps;
+pub(super) mod visual;
 
 pub use parse::{executes_programs, loaded_images};
 pub(super) use parse::{join_lines, parse_break, parse_display_ids};
