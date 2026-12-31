@@ -1,5 +1,5 @@
 use anyhow::Result;
-use microscope_engine::profiler::{MarkerKind, Profile, Source};
+use microscope_engine::profiler::{MarkerKind, Profile, RunRecord, Source};
 
 use super::super::format::plural;
 use super::args::MetricArg;
@@ -542,6 +542,7 @@ pub(super) fn summary(
     profile: &Profile,
     selected_event: Option<u32>,
     threads: Option<&ThreadSelection>,
+    selected_run: Option<&RunRecord>,
     limit: usize,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
@@ -550,14 +551,14 @@ pub(super) fn summary(
     let (sample_count, total) = filtered_event_totals(profile, selected_event, thread_rows);
     let unit_owned = report::event_unit(profile, Source::Samples, selected_event);
     let unit = unit_owned.as_ref();
-    let filtered = threads.is_some();
+    let extra_filtered = threads.is_some() && selected_run.is_none();
     write_summary_header(
         profile,
         sample_count,
         total,
         selected_event,
         unit,
-        filtered,
+        threads.is_some(),
         out,
     )?;
 
@@ -584,17 +585,37 @@ pub(super) fn summary(
         writeln!(out, "The recording kept {window} it reached.")?;
     }
 
-    if !filtered {
+    if let Some(rec) = selected_run {
+        let total_runs = super::diagnostics::run_count(profile);
+        let cov_text = if rec.counted_cpu_ns > 0 {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "coverage percentage needs f64 display precision"
+            )]
+            let pct = (rec.sampled_cpu_ns as f64 * 100.0 / rec.counted_cpu_ns as f64).min(100.0);
+            format!(", coverage {pct:.0}%")
+        } else {
+            String::new()
+        };
+        let status =
+            super::diagnostics::run_status_label(rec.exit_code, rec.signal, rec.interrupted);
+        let run_weight = report::format_weight(rec.weight.into(), unit, false);
+        writeln!(
+            out,
+            "Selected repetition: run {} of {total_runs} (1 observation: {run_weight}, mean {run_weight}, no spread estimate, {} samples{cov_text}, status {status}).",
+            rec.index, rec.samples
+        )?;
+        writeln!(
+            out,
+            "Whole-file metadata: {total_runs} runs total (aggregate {}); use without --iteration or with --runs to inspect all repetitions.",
+            report::format_weight(profile.total_weight().into(), unit, false)
+        )?;
+    } else if !extra_filtered {
         wrapper_exec_hint(profile, selected_event, total, unit, out)?;
         coverage(profile, sample_count, unit, lost, out)?;
         if let Some(reps) = super::diagnostics::RepetitionsReport::from_profile(profile, unit) {
             let fmt = |v: u64| report::format_weight(v.into(), unit, false);
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "summary mean/median are non-negative"
-            )]
-            let fmt_f = |v: f64| report::format_weight((v.round() as u64).into(), unit, false);
+            let fmt_f = |v: f64| report::format_weight_f64(v, unit, false);
             writeln!(
                 out,
                 "Repetitions ({} runs): total {}, mean {}, median {}{}.{}",
@@ -624,7 +645,8 @@ pub(super) fn summary(
     let event = selected_event.unwrap_or(0);
     if let Some(starved) = without_a_counter(profile, event) {
         writeln!(out, "T{}.", &starved[1..])?;
-    } else if !filtered
+    } else if !extra_filtered
+        && selected_run.is_none()
         && event == 0
         && let Some(warning) = zero_samples_warning(profile)
     {
@@ -643,7 +665,7 @@ pub(super) fn summary(
     {
         writeln!(out, "Note: {fallback}.")?;
     }
-    pmu_summary(profile, unit, filtered, out)?;
+    pmu_summary_with_run(profile, unit, extra_filtered, selected_run, out)?;
     syscall_overhead_note(profile, out)?;
     snapshots(profile, out)?;
 
@@ -681,23 +703,43 @@ pub(super) fn resolve_report_event(
     Ok((recorded.len() > 1).then_some(0))
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "GHz display needs no more precision than f64's"
-)]
+#[cfg(test)]
 pub(super) fn pmu_summary(
     profile: &Profile,
     unit: &str,
     filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let hw = HardwareCounters::from_profile(profile);
-    let scope = if filtered { " (all processes)" } else { "" };
+    pmu_summary_with_run(profile, unit, filtered, None, out)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "GHz display needs no more precision than f64's"
+)]
+pub(super) fn pmu_summary_with_run(
+    profile: &Profile,
+    unit: &str,
+    filtered: bool,
+    selected_run: Option<&RunRecord>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let hw = HardwareCounters::from_profile_with_run(profile, selected_run);
+    let scope = if let Some(rec) = selected_run {
+        format!(" (run {})", rec.index)
+    } else if filtered {
+        " (all processes)".to_owned()
+    } else {
+        String::new()
+    };
 
     if let Some(cycles) = hw.cycles.filter(|&c| c > 0) {
         let mut parts = Vec::new();
         if unit == "nanoseconds" {
-            let cpu_ns = profile.counted().max(profile.sampled_cpu());
+            let cpu_ns = selected_run.map_or_else(
+                || profile.counted().max(profile.sampled_cpu()),
+                |rec| rec.counted_cpu_ns.max(rec.sampled_cpu_ns).max(rec.weight),
+            );
             if cpu_ns > 0 {
                 let ghz = cycles as f64 / cpu_ns as f64;
                 parts.push(format!("Effective clock: {ghz:.2} GHz"));
@@ -720,6 +762,8 @@ pub(super) fn pmu_summary(
                 report::grouped(u128::from(cycles)),
             )?;
         }
+    } else if let Some(reason) = &hw.unavailable_reason {
+        writeln!(out, "Hardware counters{scope}: unavailable ({reason})")?;
     }
 
     let mut detail = Vec::new();
@@ -774,6 +818,7 @@ fn fmt_pct_delta(pct: Option<f64>) -> String {
     pct.map_or_else(|| "n/a".to_owned(), |p| format!("{p:+.1}%"))
 }
 
+#[cfg(test)]
 pub(super) fn pmu_diff_summary(
     base: &Profile,
     current: &Profile,
@@ -782,10 +827,42 @@ pub(super) fn pmu_diff_summary(
     show_clock_note: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let before = HardwareCounters::from_profile(base);
-    let after = HardwareCounters::from_profile(current);
+    pmu_diff_summary_with_runs(
+        base,
+        current,
+        None,
+        None,
+        metric,
+        filtered,
+        show_clock_note,
+        out,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "compares PMU counters with optional selected repetition context on each side"
+)]
+pub(super) fn pmu_diff_summary_with_runs(
+    base: &Profile,
+    current: &Profile,
+    base_run: Option<&RunRecord>,
+    current_run: Option<&RunRecord>,
+    metric: Option<MetricArg>,
+    filtered: bool,
+    show_clock_note: bool,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let before = HardwareCounters::from_profile_with_run(base, base_run);
+    let after = HardwareCounters::from_profile_with_run(current, current_run);
     let diff = HardwareCountersDiff::between(&before, &after);
-    let scope = if filtered { " (all processes)" } else { "" };
+    let scope = match (base_run, current_run, filtered) {
+        (Some(b), Some(c), _) => format!(" (before run {}, after run {})", b.index, c.index),
+        (Some(b), None, _) => format!(" (before run {}, after whole file)", b.index),
+        (None, Some(c), _) => format!(" (before whole file, after run {})", c.index),
+        (None, None, true) => " (all processes)".to_owned(),
+        (None, None, false) => String::new(),
+    };
 
     if let Some(cycles) = &diff.cycles
         && cycles.before > 0
@@ -808,6 +885,32 @@ pub(super) fn pmu_diff_summary(
             writeln!(
                 out,
                 "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct})"
+            )?;
+        }
+    } else if let Some(insns) = &diff.instructions
+        && insns.before > 0
+        && insns.after > 0
+    {
+        writeln!(
+            out,
+            "Hardware counters{scope}: {} \u{2192} {} instructions ({})",
+            report::grouped(u128::from(insns.before)),
+            report::grouped(u128::from(insns.after)),
+            fmt_pct_delta(insns.pct_change),
+        )?;
+    } else if base_run.is_some() || current_run.is_some() {
+        let reasons: Vec<&str> = [
+            before.unavailable_reason.as_deref(),
+            after.unavailable_reason.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !reasons.is_empty() {
+            writeln!(
+                out,
+                "Hardware counters{scope}: unavailable ({})",
+                reasons.join("; ")
             )?;
         }
     }
@@ -868,8 +971,8 @@ pub(super) fn pmu_diff_summary(
 
     if show_clock_note
         && let (Some(ghz0), Some(ghz1)) = (
-            report::effective_clock_ghz(base),
-            report::effective_clock_ghz(current),
+            report::effective_clock_ghz_for_run(base, base_run),
+            report::effective_clock_ghz_for_run(current, current_run),
         )
         && ghz0 > 0.0
     {

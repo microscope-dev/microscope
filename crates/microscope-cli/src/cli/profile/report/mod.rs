@@ -9,8 +9,15 @@ use microscope_engine::profiler::symbol_norm::{
 };
 use microscope_engine::profiler::{
     CallTree, Cost, Costs, DiffTree, Disassembly, Granularity, IBS_STALLS_EVENT, Keys, Look,
-    MetricScale as CoreMetricScale, NO_KEY, Profile, ProfileEvent, Query, Side, Source,
+    MetricScale as CoreMetricScale, NO_KEY, Profile, ProfileEvent, Query, RunRecord, Side, Source,
     TAGGED_EVENT, Transform, diff_costs, diff_trees,
+};
+
+mod format;
+pub use format::grouped;
+use format::{
+    COMPARISON, comparison_with_basis, own_comparison_with_basis, percent, relative, relative_f64,
+    table, weight, weight_f64,
 };
 
 #[derive(Debug, Clone)]
@@ -25,21 +32,47 @@ impl<'a> std::ops::Deref for MetricScale<'a> {
 }
 
 impl<'a> MetricScale<'a> {
-    pub fn resolve_for_event(
+    pub fn resolve_for_event_with_run(
         profile: &'a Profile,
         source: Source,
         requested: Option<Metric>,
         event: Option<u32>,
+        selected_run: Option<&RunRecord>,
     ) -> Result<Self> {
         let native = event_unit(profile, source, event);
-        let denominator =
-            event.map_or_else(|| profile.total_weight(), |ev| profile.event_totals(ev).1);
-        let pmu_cycles = profile
-            .setting("pmu cycles")
-            .and_then(|v| v.parse::<u64>().ok());
-        let pmu_instructions = profile
-            .setting("pmu instructions")
-            .and_then(|v| v.parse::<u64>().ok());
+        let (denominator, pmu_cycles, pmu_instructions) = if let Some(rec) = selected_run {
+            let denom = if event.is_some() {
+                super::summary::filtered_event_totals(profile, event, Some(&rec.thread_rows)).1
+            } else {
+                rec.weight
+            };
+            if requested == Some(Metric::Cycles) && native != "cycles" && rec.cycles.is_none() {
+                bail!(
+                    "--metric cycles is unavailable for selected repetition {}: per-run cycles were not recorded (whole-file PMU totals are not substituted)",
+                    rec.index
+                );
+            }
+            if requested == Some(Metric::Instructions)
+                && native != "instructions"
+                && rec.instructions.is_none()
+            {
+                bail!(
+                    "--metric instructions is unavailable for selected repetition {}: per-run instructions were not recorded (whole-file PMU totals are not substituted)",
+                    rec.index
+                );
+            }
+            (denom, rec.cycles, rec.instructions)
+        } else {
+            let denom =
+                event.map_or_else(|| profile.total_weight(), |ev| profile.event_totals(ev).1);
+            let pmu_cycles = profile
+                .setting("pmu cycles")
+                .and_then(|v| v.parse::<u64>().ok());
+            let pmu_instructions = profile
+                .setting("pmu instructions")
+                .and_then(|v| v.parse::<u64>().ok());
+            (denom, pmu_cycles, pmu_instructions)
+        };
         CoreMetricScale::resolve(
             native,
             source,
@@ -86,19 +119,36 @@ impl<'a> MetricScale<'a> {
     dead_code,
     reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"
 )]
+pub fn effective_clock_ghz(profile: &Profile) -> Option<f64> {
+    effective_clock_ghz_for_run(profile, None)
+}
+
+#[allow(
+    dead_code,
+    reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"
+)]
 #[expect(
     clippy::cast_precision_loss,
     reason = "GHz display needs no more precision than f64's"
 )]
-pub fn effective_clock_ghz(profile: &Profile) -> Option<f64> {
+pub fn effective_clock_ghz_for_run(
+    profile: &Profile,
+    selected_run: Option<&RunRecord>,
+) -> Option<f64> {
     if profile.setting("weight").unwrap_or("nanoseconds") != "nanoseconds" {
         return None;
     }
-    let cycles = profile
-        .setting("pmu cycles")
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&c| c > 0)?;
-    let total_ns = profile.total_weight();
+    let (cycles, total_ns) = if let Some(rec) = selected_run {
+        let cycles = rec.cycles.filter(|&c| c > 0)?;
+        let ns = rec.counted_cpu_ns.max(rec.sampled_cpu_ns).max(rec.weight);
+        (cycles, ns)
+    } else {
+        let cycles = profile
+            .setting("pmu cycles")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&c| c > 0)?;
+        (cycles, profile.total_weight())
+    };
     (total_ns > 0).then(|| cycles as f64 / total_ns as f64)
 }
 
@@ -108,6 +158,14 @@ pub fn effective_clock_ghz(profile: &Profile) -> Option<f64> {
 )]
 pub fn format_weight(value: i128, unit: &str, signed: bool) -> String {
     weight(value, unit, signed)
+}
+
+#[allow(
+    dead_code,
+    reason = "used by cli/profile.rs for fractional normalized display"
+)]
+pub fn format_weight_f64(value: f64, unit: &str, signed: bool) -> String {
+    weight_f64(value, unit, signed)
 }
 
 pub struct Options<'a> {
@@ -132,6 +190,8 @@ pub struct Options<'a> {
     pub normalize_symbols: bool,
     pub work: Option<u64>,
     pub base_work: Option<u64>,
+    pub current_run: Option<&'a RunRecord>,
+    pub base_run: Option<&'a RunRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,12 +299,23 @@ pub fn write(
         options.min_percent.is_finite() && (0.0..=100.0).contains(&options.min_percent),
         "--min-percent must be between 0 and 100"
     );
-    let scale =
-        MetricScale::resolve_for_event(current, options.source, options.metric, options.event)?;
+    let scale = MetricScale::resolve_for_event_with_run(
+        current,
+        options.source,
+        options.metric,
+        options.event,
+        options.current_run,
+    )?;
     let base_scale = base
         .map(|base| {
-            MetricScale::resolve_for_event(base, options.source, options.metric, options.base_event)
-                .context("resolving --metric for --base profile")
+            MetricScale::resolve_for_event_with_run(
+                base,
+                options.source,
+                options.metric,
+                options.base_event,
+                options.base_run,
+            )
+            .context("resolving --metric for --base profile")
         })
         .transpose()?;
     if let (Some(base), Some(base_scale)) = (base, &base_scale) {
@@ -327,44 +398,47 @@ pub fn write(
             event: options.event,
             base_event: options.base_event,
             metric: options.metric,
-            threads_filtered: options.threads.is_some(),
-            base_threads_filtered: options.base_threads.is_some(),
+            threads_filtered: options.threads.is_some() && options.current_run.is_none(),
+            base_threads_filtered: options.base_threads.is_some() && options.base_run.is_none(),
             base_work: options.base_work,
             current_work: options.work,
+            base_run: options.base_run,
+            current_run: options.current_run,
         });
     write_comparison_header(&analysis, unit, out)?;
     writeln!(out)?;
 
     let basis = analysis.basis();
     let suffix = analysis.normalization.table_suffix();
-    super::diagnostics::NormalizationBasis::normalize_costs(&mut base_costs, basis.base_divisor);
-    super::diagnostics::NormalizationBasis::normalize_costs(&mut costs, basis.current_divisor);
 
     if options.tree {
         let mut tree = keys.aggregate(&query);
         let mut base_tree = base_keys.aggregate(&base_query);
         scale.scale_tree(&mut tree);
         base_scale.scale_tree(&mut base_tree);
-        super::diagnostics::NormalizationBasis::normalize_tree(&mut base_tree, basis.base_divisor);
-        super::diagnostics::NormalizationBasis::normalize_tree(&mut tree, basis.current_divisor);
         compared_tree(
             (&keys, &tree),
             (&base_keys, &base_tree),
             options,
             unit,
+            basis,
             suffix,
             out,
         )?;
     } else {
-        let rows = sorted_diff_rows(
+        let rows = sorted_diff_rows_with_basis(
             (&keys, &costs),
             (&base_keys, &base_costs),
             options.normalize_symbols,
+            basis,
         );
         writeln!(out, "Own cost{suffix} (after - before):")?;
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(&keys, &base_keys, row);
-            (own_comparison(&row.cost, unit).to_vec(), label)
+            (
+                own_comparison_with_basis(&row.cost, unit, basis).to_vec(),
+                label,
+            )
         });
         table(&COMPARISON, "function", rows, out)?;
     }
@@ -387,6 +461,29 @@ fn write_comparison_header(
     unit: &str,
     out: &mut impl Write,
 ) -> Result<()> {
+    if analysis.base_selected_iteration.is_some() || analysis.current_selected_iteration.is_some() {
+        let side_desc =
+            |sel: Option<u32>, file_runs: Option<usize>, eff_runs: usize| match (sel, file_runs) {
+                (Some(idx), Some(total)) => format!("run {idx} of {total} (1 observation)"),
+                (Some(idx), None) => format!("run {idx} (1 observation)"),
+                (None, _) if eff_runs == 1 => "1 run".to_owned(),
+                (None, _) => format!("all {eff_runs} runs"),
+            };
+        writeln!(
+            out,
+            "Selected population: before {}, after {}.",
+            side_desc(
+                analysis.base_selected_iteration,
+                analysis.base_source_file_runs,
+                analysis.base_runs,
+            ),
+            side_desc(
+                analysis.current_selected_iteration,
+                analysis.current_source_file_runs,
+                analysis.current_runs,
+            ),
+        )?;
+    }
     match analysis.normalization {
         super::diagnostics::NormalizationKind::PerRun => {
             writeln!(
@@ -394,9 +491,9 @@ fn write_comparison_header(
                 "Per run (before: {} runs, after: {} runs): {} → {} ({})",
                 analysis.base_runs,
                 analysis.current_runs,
-                weight(analysis.normalized_before.into(), unit, false),
-                weight(analysis.normalized_after.into(), unit, false),
-                relative(analysis.normalized_before, analysis.normalized_after)
+                weight_f64(analysis.normalized_before, unit, false),
+                weight_f64(analysis.normalized_after, unit, false),
+                relative_f64(analysis.normalized_before, analysis.normalized_after)
             )?;
             writeln!(
                 out,
@@ -412,9 +509,9 @@ fn write_comparison_header(
                 "Per unit of work (before: {}, after: {}): {} → {} ({})",
                 analysis.base_work.unwrap_or(1),
                 analysis.current_work.unwrap_or(1),
-                weight(analysis.normalized_before.into(), unit, false),
-                weight(analysis.normalized_after.into(), unit, false),
-                relative(analysis.normalized_before, analysis.normalized_after)
+                weight_f64(analysis.normalized_before, unit, false),
+                weight_f64(analysis.normalized_after, unit, false),
+                relative_f64(analysis.normalized_before, analysis.normalized_after)
             )?;
             writeln!(
                 out,
@@ -461,37 +558,40 @@ fn compared_tree(
     (base_keys, base_tree): (&Keys<'_>, &CallTree),
     options: &Options<'_>,
     unit: &str,
+    basis: super::diagnostics::NormalizationBasis,
     suffix: &str,
     out: &mut impl Write,
 ) -> Result<()> {
     let diff = diff_trees((keys, tree), (base_keys, base_tree));
-    let rows = tree_order(&diff).into_iter().filter_map(|node| {
-        if options
-            .max_depth
-            .is_some_and(|max| diff.depth[node] as usize > max)
-        {
-            return None;
-        }
-        let shown = percent(diff.total[node], tree.weight)
-            .max(percent(diff.base_total[node], base_tree.weight))
-            >= options.min_percent;
-        shown.then(|| {
-            let [before, after, change, relative] =
-                comparison(diff.base_total[node], diff.total[node], unit);
-            let [own_before, own_after, own_change, _] =
-                comparison(diff.base_own[node], diff.own[node], unit);
-            (
-                vec![
-                    before, after, change, relative, own_before, own_after, own_change,
-                ],
-                format!(
-                    "{}{}",
-                    "  ".repeat(diff.depth[node] as usize),
-                    on_side(keys, base_keys, diff.side[node]).exact_name(diff.key[node])
-                ),
-            )
-        })
-    });
+    let rows = tree_order_with_basis(&diff, basis)
+        .into_iter()
+        .filter_map(|node| {
+            if options
+                .max_depth
+                .is_some_and(|max| diff.depth[node] as usize > max)
+            {
+                return None;
+            }
+            let shown = percent(diff.total[node], tree.weight)
+                .max(percent(diff.base_total[node], base_tree.weight))
+                >= options.min_percent;
+            shown.then(|| {
+                let [before, after, change, relative] =
+                    comparison_with_basis(diff.base_total[node], diff.total[node], unit, basis);
+                let [own_before, own_after, own_change, _] =
+                    comparison_with_basis(diff.base_own[node], diff.own[node], unit, basis);
+                (
+                    vec![
+                        before, after, change, relative, own_before, own_after, own_change,
+                    ],
+                    format!(
+                        "{}{}",
+                        "  ".repeat(diff.depth[node] as usize),
+                        on_side(keys, base_keys, diff.side[node]).exact_name(diff.key[node])
+                    ),
+                )
+            })
+        });
     writeln!(
         out,
         "Total cost{suffix} through each path, then own cost (after - before):"
@@ -734,8 +834,37 @@ fn focus(
             b
         });
     let profile_total = focused.profile_total;
-    if let Some(before) = &before {
-        total(before.profile_total, profile_total, unit, out)?;
+    let comparison_analysis = base.zip(before.as_ref()).map(|(base_profile, before_bf)| {
+        super::diagnostics::ComparisonAnalysis::compute(&super::diagnostics::ComparisonInput {
+            base: base_profile,
+            current,
+            unit,
+            aggregate_before: before_bf.profile_total,
+            aggregate_after: profile_total,
+            source: options.source,
+            event: options.event,
+            base_event: options.base_event,
+            metric: options.metric,
+            threads_filtered: options.threads.is_some() && options.current_run.is_none(),
+            base_threads_filtered: options.base_threads.is_some() && options.base_run.is_none(),
+            base_work: options.base_work,
+            current_work: options.work,
+            base_run: options.base_run,
+            current_run: options.current_run,
+        })
+    });
+    let basis = comparison_analysis.as_ref().map_or(
+        super::diagnostics::NormalizationBasis {
+            kind: super::diagnostics::NormalizationKind::Aggregate,
+            base_divisor: 1,
+            current_divisor: 1,
+        },
+        super::diagnostics::ComparisonAnalysis::basis,
+    );
+    let suffix = basis.kind.table_suffix();
+    if let Some(analysis) = &comparison_analysis {
+        write_comparison_header(analysis, unit, out)?;
+        writeln!(out)?;
     }
     writeln!(out, "Focus: {name}")?;
     if let Some(&first_key) = focused_keys.first()
@@ -757,7 +886,12 @@ fn focus(
             (before.total, focused.total, "total"),
             (before.own, focused.own, "own"),
         ]
-        .map(|(before, after, name)| (comparison(before, after, unit).to_vec(), name.to_owned()));
+        .map(|(before, after, name)| {
+            (
+                comparison_with_basis(before, after, unit, basis).to_vec(),
+                format!("{name}{suffix}"),
+            )
+        });
         table(&COMPARISON, "cost", rows, out)?;
     } else if profile_total > 0 {
         writeln!(
@@ -796,7 +930,8 @@ fn focus(
                 (base_keys, &base_tree),
                 options,
                 unit,
-                "",
+                basis,
+                suffix,
                 out,
             );
         }
@@ -810,6 +945,7 @@ fn focus(
             multi_line,
             options,
             unit,
+            basis,
             out,
         )?;
     }
@@ -822,24 +958,28 @@ fn write_butterfly(
     multi_line: bool,
     options: &Options<'_>,
     unit: &str,
+    basis: super::diagnostics::NormalizationBasis,
     out: &mut impl Write,
 ) -> Result<()> {
+    let suffix = basis.kind.table_suffix();
     if multi_line {
-        writeln!(out, "Lines (own):")?;
+        writeln!(out, "Lines (own{suffix}):")?;
         relations(
             (keys, &focused.lines),
             base.map(|(keys, before)| (keys, &before.lines)),
             options,
             unit,
+            basis,
             out,
         )?;
     }
-    writeln!(out, "Callers (outermost occurrence):")?;
+    writeln!(out, "Callers (outermost occurrence{suffix}):")?;
     relations(
         (keys, &focused.callers),
         base.map(|(keys, before)| (keys, &before.callers)),
         options,
         unit,
+        basis,
         out,
     )?;
     if base.is_none() && focused.callers.rows.len() == 1 {
@@ -848,12 +988,13 @@ fn write_butterfly(
             "  (its only caller; add --tree --invert to see the callers above it)"
         )?;
     }
-    writeln!(out, "Callees (outermost occurrence):")?;
+    writeln!(out, "Callees (outermost occurrence{suffix}):")?;
     relations(
         (keys, &focused.callees),
         base.map(|(keys, before)| (keys, &before.callees)),
         options,
         unit,
+        basis,
         out,
     )
 }
@@ -1051,6 +1192,7 @@ fn relations(
     base: Option<(&Keys<'_>, &Costs)>,
     options: &Options<'_>,
     unit: &str,
+    basis: super::diagnostics::NormalizationBasis,
     out: &mut impl Write,
 ) -> Result<()> {
     if costs.rows.is_empty() && base.is_none_or(|(_, costs)| costs.rows.is_empty()) {
@@ -1062,10 +1204,31 @@ fn relations(
             base_keys,
             options.normalize_symbols,
         );
-        rows.sort_by_key(|row| std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)));
+        rows.sort_by(|a, b| {
+            let da = (super::diagnostics::NormalizationBasis::divide_f64(
+                a.cost.own,
+                basis.current_divisor,
+            ) - super::diagnostics::NormalizationBasis::divide_f64(
+                a.cost.base_own,
+                basis.base_divisor,
+            ))
+            .abs();
+            let db = (super::diagnostics::NormalizationBasis::divide_f64(
+                b.cost.own,
+                basis.current_divisor,
+            ) - super::diagnostics::NormalizationBasis::divide_f64(
+                b.cost.base_own,
+                basis.base_divisor,
+            ))
+            .abs();
+            db.total_cmp(&da).then_with(|| b.cost.own.cmp(&a.cost.own))
+        });
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(keys, base_keys, row);
-            (own_comparison(&row.cost, unit).to_vec(), label)
+            (
+                own_comparison_with_basis(&row.cost, unit, basis).to_vec(),
+                label,
+            )
         });
         table(&COMPARISON, "function", rows, out)?;
     } else {
@@ -1097,10 +1260,11 @@ pub fn event_unit(profile: &Profile, source: Source, event: Option<u32>) -> Cow<
     }
 }
 
-pub fn sorted_diff_rows(
+pub fn sorted_diff_rows_with_basis(
     current: (&Keys<'_>, &Costs),
     base: (&Keys<'_>, &Costs),
     normalize_symbols: bool,
+    basis: super::diagnostics::NormalizationBasis,
 ) -> Vec<PairedDiffCost> {
     let mut rows = pair_normalized_diffs(
         diff_costs(current, base),
@@ -1109,13 +1273,52 @@ pub fn sorted_diff_rows(
         normalize_symbols,
     );
     rows.retain(|row| row.cost.own > 0 || row.cost.base_own > 0);
-    rows.sort_by_key(|row| {
-        (
-            std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)),
-            std::cmp::Reverse(row.cost.own),
-        )
+    rows.sort_by(|a, b| {
+        let da =
+            (super::diagnostics::NormalizationBasis::divide_f64(a.cost.own, basis.current_divisor)
+                - super::diagnostics::NormalizationBasis::divide_f64(
+                    a.cost.base_own,
+                    basis.base_divisor,
+                ))
+            .abs();
+        let db =
+            (super::diagnostics::NormalizationBasis::divide_f64(b.cost.own, basis.current_divisor)
+                - super::diagnostics::NormalizationBasis::divide_f64(
+                    b.cost.base_own,
+                    basis.base_divisor,
+                ))
+            .abs();
+        db.total_cmp(&da).then_with(|| {
+            let na = super::diagnostics::NormalizationBasis::divide_f64(
+                a.cost.own,
+                basis.current_divisor,
+            );
+            let nb = super::diagnostics::NormalizationBasis::divide_f64(
+                b.cost.own,
+                basis.current_divisor,
+            );
+            nb.total_cmp(&na)
+        })
     });
     rows
+}
+
+#[allow(dead_code, reason = "unnormalized convenience wrapper")]
+pub fn sorted_diff_rows(
+    current: (&Keys<'_>, &Costs),
+    base: (&Keys<'_>, &Costs),
+    normalize_symbols: bool,
+) -> Vec<PairedDiffCost> {
+    sorted_diff_rows_with_basis(
+        current,
+        base,
+        normalize_symbols,
+        super::diagnostics::NormalizationBasis {
+            kind: super::diagnostics::NormalizationKind::Aggregate,
+            base_divisor: 1,
+            current_divisor: 1,
+        },
+    )
 }
 
 fn unit(profile: &Profile, source: Source) -> &str {
@@ -1123,105 +1326,6 @@ fn unit(profile: &Profile, source: Source) -> &str {
         Source::Waits => "nanoseconds",
         Source::Samples => profile.setting("weight").unwrap_or("nanoseconds"),
     }
-}
-
-/// Formats a non-negative integer with ASCII thousands separators (e.g. `155,440,051`).
-#[must_use]
-pub fn grouped(value: u128) -> String {
-    let digits = value.to_string();
-    let len = digits.len();
-    if len <= 3 {
-        return digits;
-    }
-    let mut out = String::with_capacity(len + (len - 1) / 3);
-    for (idx, ch) in digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-fn weight(value: i128, unit: &str, signed: bool) -> String {
-    let sign = if value < 0 {
-        "-"
-    } else if signed && value > 0 {
-        "+"
-    } else {
-        ""
-    };
-    let value = value.unsigned_abs();
-    if unit == "nanoseconds" {
-        let millis = (value + 500_000) / 1_000_000;
-        format!("{sign}{}.{:03} s", millis / 1000, millis % 1000)
-    } else {
-        format!("{sign}{} {unit}", grouped(value))
-    }
-}
-
-const COMPARISON: [&str; 4] = ["before", "after", "change", ""];
-
-fn own_comparison(row: &microscope_data::analysis::DiffCost, unit: &str) -> [String; 4] {
-    let label = match (row.base_own, row.own) {
-        (0, 0) => "=".to_owned(),
-        (0, _) if row.base_total == 0 => "new".to_owned(),
-        (0, _) => "changed".to_owned(),
-        (_, 0) if row.side == Side::Base || row.total == 0 => "gone".to_owned(),
-        (_, 0) => "-100.0%".to_owned(),
-        (before, after) => relative(before, after),
-    };
-    [
-        weight(row.base_own.into(), unit, false),
-        weight(row.own.into(), unit, false),
-        weight(i128::from(row.own) - i128::from(row.base_own), unit, true),
-        label,
-    ]
-}
-
-fn comparison(before: u64, after: u64, unit: &str) -> [String; 4] {
-    [
-        weight(before.into(), unit, false),
-        weight(after.into(), unit, false),
-        weight(i128::from(after) - i128::from(before), unit, true),
-        relative(before, after),
-    ]
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "percentages need no more precision than f64's"
-)]
-pub(super) fn relative(before: u64, after: u64) -> String {
-    match (before, after) {
-        (0, 0) => "=".to_owned(),
-        (0, _) => "new".to_owned(),
-        (_, 0) => "gone".to_owned(),
-        _ => format!(
-            "{:+.1}%",
-            (after as f64 - before as f64) * 100.0 / before as f64
-        ),
-    }
-}
-
-fn table(
-    headings: &[&str],
-    name: &str,
-    rows: impl IntoIterator<Item = (Vec<String>, String)>,
-    out: &mut impl Write,
-) -> Result<()> {
-    let mut columns: Vec<_> = headings
-        .iter()
-        .map(|&h| crate::present::table::Column::right(h))
-        .collect();
-    columns.push(crate::present::table::Column::left(name));
-    let mut rendered = crate::present::table::Table::new(columns);
-    for (mut cells, label) in rows {
-        cells.push(label);
-        rendered.row(cells);
-    }
-    writeln!(out, "{}", rendered.render())?;
-    Ok(())
 }
 
 const fn on_side<'a, 'b>(current: &'a Keys<'b>, base: &'a Keys<'b>, side: Side) -> &'a Keys<'b> {
@@ -1251,22 +1355,13 @@ fn display_diff_row(keys: &Keys<'_>, base_keys: &Keys<'_>, row: &PairedDiffCost)
 }
 
 #[expect(
-    clippy::cast_precision_loss,
-    reason = "percentages are display thresholds"
-)]
-fn percent(value: u64, total: u64) -> f64 {
-    if total == 0 {
-        0.0
-    } else {
-        value as f64 * 100.0 / total as f64
-    }
-}
-
-#[expect(
     clippy::indexing_slicing,
     reason = "a tree has one entry per node in each column, and its links name its own nodes"
 )]
-fn tree_order(tree: &DiffTree) -> Vec<usize> {
+fn tree_order_with_basis(
+    tree: &DiffTree,
+    basis: super::diagnostics::NormalizationBasis,
+) -> Vec<usize> {
     let mut children = vec![Vec::new(); tree.len() + 1];
     for (node, &parent) in tree.parent.iter().enumerate() {
         let parent = if parent == NO_KEY {
@@ -1277,8 +1372,24 @@ fn tree_order(tree: &DiffTree) -> Vec<usize> {
         children[parent].push(node);
     }
     for siblings in &mut children {
-        siblings.sort_by_key(|&node| {
-            std::cmp::Reverse(tree.total[node].abs_diff(tree.base_total[node]))
+        siblings.sort_by(|&a, &b| {
+            let da = (super::diagnostics::NormalizationBasis::divide_f64(
+                tree.total[a],
+                basis.current_divisor,
+            ) - super::diagnostics::NormalizationBasis::divide_f64(
+                tree.base_total[a],
+                basis.base_divisor,
+            ))
+            .abs();
+            let db = (super::diagnostics::NormalizationBasis::divide_f64(
+                tree.total[b],
+                basis.current_divisor,
+            ) - super::diagnostics::NormalizationBasis::divide_f64(
+                tree.base_total[b],
+                basis.base_divisor,
+            ))
+            .abs();
+            db.total_cmp(&da).then_with(|| a.cmp(&b))
         });
     }
     let mut pending: Vec<_> = children[tree.len()].iter().rev().copied().collect();

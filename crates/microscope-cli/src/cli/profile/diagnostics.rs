@@ -2,10 +2,10 @@
 //! compatibility diagnostics for both terminal text and `--json` reports.
 
 use microscope_data::capture::records::NONE;
-use microscope_engine::profiler::{CallTree, Costs, Metric, Profile, Source, pmu_keys};
+use microscope_engine::profiler::{CallTree, Costs, Metric, Profile, RunRecord, Source, pmu_keys};
 use serde::Serialize;
 
-use super::report::{effective_clock_ghz, format_weight};
+use super::report::{effective_clock_ghz_for_run, format_weight, format_weight_f64};
 
 pub const FEWEST_JUDGED_SAMPLES: u64 = 50;
 pub const LEAST_JUDGED_CPU_NS: u64 = 50_000_000;
@@ -86,7 +86,11 @@ pub fn has_unsampled_kernel_row(profile: &Profile) -> bool {
         .any(|&id| id != NONE && capture.string(id) == UNSA_KERNEL_ROW_NAME)
 }
 
-fn unsampled_kernel_weight(profile: &Profile, selected_event: Option<u32>) -> Option<u64> {
+fn unsampled_kernel_weight(
+    profile: &Profile,
+    selected_event: Option<u32>,
+    threads: Option<&[u32]>,
+) -> Option<u64> {
     if !has_unsampled_kernel_row(profile) {
         return None;
     }
@@ -94,6 +98,7 @@ fn unsampled_kernel_weight(profile: &Profile, selected_event: Option<u32>) -> Op
     let query = microscope_engine::profiler::Query {
         source: Source::Samples,
         look: microscope_engine::profiler::Look::Native,
+        threads: threads.map(<[u32]>::to_vec),
         event: selected_event,
         ..microscope_engine::profiler::Query::default()
     };
@@ -113,16 +118,19 @@ impl CoverageAccounting {
         reason = "coverage percentage needs no more precision than f64's"
     )]
     #[must_use]
-    pub fn from_profile(
+    pub fn from_profile_with_run(
         profile: &Profile,
         observed_samples: u64,
         total_weight: u64,
         unit: &str,
         selected_event: Option<u32>,
         estimated_per_function_metric: bool,
+        selected_run: Option<&RunRecord>,
     ) -> Self {
-        let sampled_weight = profile.sampled_cpu();
-        let counted_weight = profile.counted();
+        let (sampled_weight, counted_weight) = selected_run.map_or_else(
+            || (profile.sampled_cpu(), profile.counted()),
+            |rec| (rec.sampled_cpu_ns, rec.counted_cpu_ns),
+        );
         let is_exact_source = unit == "executions"
             || (matches!(unit, "page faults" | "minor faults" | "major faults")
                 && profile
@@ -140,7 +148,11 @@ impl CoverageAccounting {
             "not_applicable"
         };
 
-        let kernel_row_weight = unsampled_kernel_weight(profile, selected_event);
+        let kernel_row_weight = unsampled_kernel_weight(
+            profile,
+            selected_event,
+            selected_run.map(|r| r.thread_rows.as_slice()),
+        );
         let has_kernel_row = kernel_row_weight.is_some();
         let below_full = coverage_applicable && sampled_weight < counted_weight / 1000 * 995;
         let unsampled_handling = if !coverage_applicable || !below_full {
@@ -255,6 +267,10 @@ impl CoverageAccounting {
 #[derive(Debug, Clone, Serialize)]
 pub struct RunSpread {
     pub runs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_iteration: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_file_runs: Option<usize>,
     pub unit: String,
     pub per_run_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,10 +352,6 @@ fn spread_stats(values: &[u64]) -> (f64, Option<f64>, u64, u64, f64) {
 }
 
 impl RunSpread {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "mean calculation needs f64 precision"
-    )]
     #[must_use]
     pub fn for_profile(
         profile: &Profile,
@@ -350,7 +362,54 @@ impl RunSpread {
         metric: Option<Metric>,
         thread_filtered: bool,
     ) -> Self {
-        let runs = run_count(profile);
+        Self::for_profile_with_run(
+            profile,
+            unit,
+            total,
+            source,
+            selected_event,
+            metric,
+            thread_filtered,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::too_many_arguments,
+        reason = "mean calculation needs f64 precision and optional selected repetition context"
+    )]
+    #[must_use]
+    pub fn for_profile_with_run(
+        profile: &Profile,
+        unit: &str,
+        total: u64,
+        source: Source,
+        selected_event: Option<u32>,
+        metric: Option<Metric>,
+        thread_filtered: bool,
+        selected_run: Option<&RunRecord>,
+    ) -> Self {
+        let source_runs = run_count(profile);
+        if let Some(rec) = selected_run {
+            return Self {
+                runs: 1,
+                selected_iteration: Some(rec.index),
+                source_file_runs: Some(source_runs),
+                unit: unit.to_owned(),
+                per_run_available: true,
+                unavailable_reason: None,
+                values: vec![total],
+                total,
+                mean: total as f64,
+                stddev: None,
+                min: Some(total),
+                max: Some(total),
+                median: Some(total as f64),
+            };
+        }
+
+        let runs = source_runs;
         let native_unit = profile.setting("weight").unwrap_or("nanoseconds");
         let is_primary_native = source == Source::Samples
             && selected_event.is_none()
@@ -363,6 +422,8 @@ impl RunSpread {
         if runs <= 1 {
             return Self {
                 runs: 1,
+                selected_iteration: None,
+                source_file_runs: None,
                 unit: unit.to_owned(),
                 per_run_available: true,
                 unavailable_reason: None,
@@ -403,6 +464,8 @@ impl RunSpread {
                 };
                 Self {
                     runs,
+                    selected_iteration: None,
+                    source_file_runs: None,
                     unit: unit.to_owned(),
                     per_run_available: false,
                     unavailable_reason: Some(reason),
@@ -419,6 +482,8 @@ impl RunSpread {
                 let (mean, stddev, min, max, median) = spread_stats(&values);
                 Self {
                     runs,
+                    selected_iteration: None,
+                    source_file_runs: None,
                     unit: unit.to_owned(),
                     per_run_available: true,
                     unavailable_reason: None,
@@ -490,6 +555,16 @@ impl NormalizationBasis {
         }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "normalized per-run and per-work-unit costs preserve fractional precision in f64"
+    )]
+    #[must_use]
+    pub fn divide_f64(value: u64, divisor: u64) -> f64 {
+        value as f64 / divisor.max(1) as f64
+    }
+
+    #[allow(dead_code, reason = "kept for legacy integer normalization callers")]
     #[must_use]
     pub fn divide(value: u64, divisor: u64) -> u64 {
         if divisor <= 1 {
@@ -499,6 +574,10 @@ impl NormalizationBasis {
         u64::try_from(rounded).unwrap_or(u64::MAX)
     }
 
+    #[allow(
+        dead_code,
+        reason = "superseded by fractional normalization in display/JSON"
+    )]
     pub fn normalize_costs(costs: &mut Costs, divisor: u64) {
         if divisor <= 1 {
             return;
@@ -510,6 +589,10 @@ impl NormalizationBasis {
         }
     }
 
+    #[allow(
+        dead_code,
+        reason = "superseded by fractional normalization in display/JSON"
+    )]
     pub fn normalize_tree(tree: &mut CallTree, divisor: u64) {
         if divisor <= 1 {
             return;
@@ -527,6 +610,7 @@ impl NormalizationBasis {
 #[derive(Debug, Clone, Serialize)]
 pub struct NoiseEvaluation {
     pub basis: &'static str,
+    pub evaluated_quantity: String,
     pub evaluated_metric: String,
     pub mean_before: f64,
     pub mean_after: f64,
@@ -553,6 +637,14 @@ pub struct ComparisonAnalysis {
     pub base_runs: usize,
     pub current_runs: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_selected_iteration: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_selected_iteration: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_source_file_runs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_source_file_runs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_work: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_work: Option<u64>,
@@ -561,9 +653,9 @@ pub struct ComparisonAnalysis {
     pub aggregate_delta: i128,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aggregate_pct_change: Option<f64>,
-    pub normalized_before: u64,
-    pub normalized_after: u64,
-    pub normalized_delta: i128,
+    pub normalized_before: f64,
+    pub normalized_after: f64,
+    pub normalized_delta: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normalized_pct_change: Option<f64>,
     pub base_spread: RunSpread,
@@ -603,17 +695,19 @@ pub struct ComparisonInput<'a> {
     pub base_threads_filtered: bool,
     pub base_work: Option<u64>,
     pub current_work: Option<u64>,
+    pub base_run: Option<&'a RunRecord>,
+    pub current_run: Option<&'a RunRecord>,
 }
 
 impl ComparisonAnalysis {
     #[expect(
         clippy::cast_precision_loss,
         clippy::too_many_lines,
-        reason = "computes unified spread, normalization, noise, and compatibility findings"
+        reason = "computes unified spread, fractional normalization, noise, and compatibility findings"
     )]
     #[must_use]
     pub fn compute(input: &ComparisonInput<'_>) -> Self {
-        let base_spread = RunSpread::for_profile(
+        let base_spread = RunSpread::for_profile_with_run(
             input.base,
             input.unit,
             input.aggregate_before,
@@ -621,8 +715,9 @@ impl ComparisonAnalysis {
             input.base_event,
             input.metric,
             input.base_threads_filtered,
+            input.base_run,
         );
-        let current_spread = RunSpread::for_profile(
+        let current_spread = RunSpread::for_profile_with_run(
             input.current,
             input.unit,
             input.aggregate_after,
@@ -630,6 +725,7 @@ impl ComparisonAnalysis {
             input.event,
             input.metric,
             input.threads_filtered,
+            input.current_run,
         );
         let basis = NormalizationBasis::resolve(
             base_spread.runs,
@@ -639,9 +735,9 @@ impl ComparisonAnalysis {
         );
 
         let normalized_before =
-            NormalizationBasis::divide(input.aggregate_before, basis.base_divisor);
+            NormalizationBasis::divide_f64(input.aggregate_before, basis.base_divisor);
         let normalized_after =
-            NormalizationBasis::divide(input.aggregate_after, basis.current_divisor);
+            NormalizationBasis::divide_f64(input.aggregate_after, basis.current_divisor);
 
         let mut diagnostics = Vec::new();
         let mut noise_evaluation = None;
@@ -654,8 +750,17 @@ impl ComparisonAnalysis {
                 let mean_pct = pct_change_f64(base_spread.mean, current_spread.mean);
                 let within_variance =
                     se > 0.0 && (current_spread.mean - base_spread.mean).abs() < 2.0 * se;
+                let evaluated_quantity = if basis.kind == NormalizationKind::PerWorkUnit {
+                    format!(
+                        "unnormalized per-run {} totals (not scaled by --work/--base-work)",
+                        input.unit
+                    )
+                } else {
+                    format!("per-run mean {} total", input.unit)
+                };
                 noise_evaluation = Some(NoiseEvaluation {
                     basis: "per_run_mean",
+                    evaluated_quantity: evaluated_quantity.clone(),
                     evaluated_metric: input.unit.to_owned(),
                     mean_before: base_spread.mean,
                     mean_after: current_spread.mean,
@@ -669,10 +774,11 @@ impl ComparisonAnalysis {
                     diagnostics.push(Diagnostic::warning(
                         "within_run_variance",
                         format!(
-                            "Note: the per-run mean change ({pct_str}) is within run-to-run variance; record more runs (--repeat N) to confirm."
+                            "Note: the per-run mean change ({pct_str}, evaluating {evaluated_quantity}) is within run-to-run variance; record more runs (--repeat N) to confirm."
                         ),
                         Some(serde_json::json!({
                             "basis": "per_run_mean",
+                            "evaluated_quantity": evaluated_quantity,
                             "mean_before": base_spread.mean,
                             "mean_after": current_spread.mean,
                             "mean_pct_change": mean_pct,
@@ -700,27 +806,38 @@ impl ComparisonAnalysis {
         } else if base_spread.runs <= 1 && current_spread.runs <= 1 {
             diagnostics.push(Diagnostic::warning(
                 "single_run_comparison",
-                "Note: comparing single runs with no run-to-run noise estimate; record with --repeat N (e.g. --repeat 5) to measure spread.",
+                format!(
+                    "Note: comparing single runs ({} total) with no run-to-run noise estimate; record with --repeat N (e.g. --repeat 5) to measure spread.",
+                    input.unit
+                ),
                 Some(serde_json::json!({
                     "base_runs": base_spread.runs,
                     "current_runs": current_spread.runs,
+                    "evaluated_quantity": format!("single-run {} total", input.unit),
                 })),
             ));
         } else {
             diagnostics.push(Diagnostic::warning(
                 "one_sided_repetitions",
                 format!(
-                    "Note: only one side has repeated runs (before: {}, after: {}); record both with --repeat N to estimate noise.",
-                    base_spread.runs, current_spread.runs
+                    "Note: only one side has repeated runs (before: {}, after: {}); evaluating {} totals—record both with --repeat N to estimate noise.",
+                    base_spread.runs, current_spread.runs, input.unit
                 ),
                 Some(serde_json::json!({
                     "base_runs": base_spread.runs,
                     "current_runs": current_spread.runs,
+                    "evaluated_quantity": format!("per-run {} total", input.unit),
                 })),
             ));
         }
 
-        let compatibility = collect_compatibility(input.base, input.current, input.metric);
+        let compatibility = collect_compatibility(
+            input.base,
+            input.current,
+            input.metric,
+            input.base_run,
+            input.current_run,
+        );
         for finding in &compatibility {
             diagnostics.push(Diagnostic::warning(
                 finding.code,
@@ -747,6 +864,10 @@ impl ComparisonAnalysis {
             unit: input.unit.to_owned(),
             base_runs: base_spread.runs,
             current_runs: current_spread.runs,
+            base_selected_iteration: base_spread.selected_iteration,
+            current_selected_iteration: current_spread.selected_iteration,
+            base_source_file_runs: base_spread.source_file_runs,
+            current_source_file_runs: current_spread.source_file_runs,
             base_work: input.base_work,
             current_work: input.current_work,
             aggregate_before: input.aggregate_before,
@@ -755,8 +876,8 @@ impl ComparisonAnalysis {
             aggregate_pct_change: pct_change_u64(input.aggregate_before, input.aggregate_after),
             normalized_before,
             normalized_after,
-            normalized_delta: i128::from(normalized_after) - i128::from(normalized_before),
-            normalized_pct_change: pct_change_u64(normalized_before, normalized_after),
+            normalized_delta: normalized_after - normalized_before,
+            normalized_pct_change: pct_change_f64(normalized_before, normalized_after),
             base_spread,
             current_spread,
             noise_evaluation,
@@ -795,7 +916,7 @@ impl ComparisonAnalysis {
         ) else {
             return None;
         };
-        let fmt = |v: f64| format_weight((v.round() as u64).into(), &self.unit, false);
+        let fmt = |v: f64| format_weight_f64(v, &self.unit, false);
         Some(format!(
             "Spread across runs: before {} runs (mean {} ± {}, range {}..{}), after {} runs (mean {} ± {}, range {}..{}).",
             self.base_spread.runs,
@@ -821,6 +942,8 @@ fn collect_compatibility(
     base: &Profile,
     current: &Profile,
     metric: Option<Metric>,
+    base_run: Option<&RunRecord>,
+    current_run: Option<&RunRecord>,
 ) -> Vec<CompatibilityFinding> {
     let mut findings = Vec::new();
 
@@ -888,8 +1011,10 @@ fn collect_compatibility(
     }
 
     // Effective clock shift when comparing in time.
-    if let (Some(ghz0), Some(ghz1)) = (effective_clock_ghz(base), effective_clock_ghz(current))
-        && ghz0 > 0.0
+    if let (Some(ghz0), Some(ghz1)) = (
+        effective_clock_ghz_for_run(base, base_run),
+        effective_clock_ghz_for_run(current, current_run),
+    ) && ghz0 > 0.0
     {
         let shift_pct = (ghz1 - ghz0) * 100.0 / ghz0;
         if shift_pct.abs() > CLOCK_SHIFT_THRESHOLD_PCT
@@ -944,11 +1069,14 @@ fn collect_compatibility(
     }
 
     // Coverage divergence (>10 percentage points).
-    let cov = |p: &Profile| -> Option<f64> {
-        let counted = p.counted();
-        (counted > 0).then(|| (p.sampled_cpu() as f64 * 100.0 / counted as f64).min(100.0))
+    let cov = |p: &Profile, run: Option<&RunRecord>| -> Option<f64> {
+        let (sampled, counted) = run.map_or_else(
+            || (p.sampled_cpu(), p.counted()),
+            |r| (r.sampled_cpu_ns, r.counted_cpu_ns),
+        );
+        (counted > 0).then(|| (sampled as f64 * 100.0 / counted as f64).min(100.0))
     };
-    if let (Some(c0), Some(c1)) = (cov(base), cov(current))
+    if let (Some(c0), Some(c1)) = (cov(base, base_run), cov(current, current_run))
         && (c1 - c0).abs() > COVERAGE_MISMATCH_THRESHOLD_PCT
     {
         findings.push(CompatibilityFinding {
@@ -962,16 +1090,24 @@ fn collect_compatibility(
     }
 
     // PMU cycles available on only one side.
-    if base.setting(pmu_keys::CYCLES).is_some() != current.setting(pmu_keys::CYCLES).is_some() {
+    let has_cycles = |p: &Profile, run: Option<&RunRecord>| -> bool {
+        run.map_or_else(
+            || p.setting(pmu_keys::CYCLES).is_some(),
+            |r| r.cycles.is_some(),
+        )
+    };
+    let b_has_cycles = has_cycles(base, base_run);
+    let c_has_cycles = has_cycles(current, current_run);
+    if b_has_cycles != c_has_cycles {
         findings.push(CompatibilityFinding {
             code: "hw_counters_mismatch",
             field: "hardware counters",
-            before: if base.setting(pmu_keys::CYCLES).is_some() {
+            before: if b_has_cycles {
                 "recorded".to_owned()
             } else {
                 "unavailable".to_owned()
             },
-            after: if current.setting(pmu_keys::CYCLES).is_some() {
+            after: if c_has_cycles {
                 "recorded".to_owned()
             } else {
                 "unavailable".to_owned()

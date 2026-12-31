@@ -33,6 +33,8 @@ const fn options() -> report::Options<'static> {
         normalize_symbols: true,
         work: None,
         base_work: None,
+        current_run: None,
+        base_run: None,
     }
 }
 

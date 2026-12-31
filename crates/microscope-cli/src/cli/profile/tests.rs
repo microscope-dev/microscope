@@ -515,7 +515,7 @@ fn pmu_summary_headers_coverage_and_starved_counters() {
     let mux = to_profile(cap);
     let counter_line = |ev| {
         let mut out = Vec::new();
-        super::summary::summary(&mux, ev, None, 10, &mut out).unwrap();
+        super::summary::summary(&mux, ev, None, None, 10, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -1021,6 +1021,8 @@ fn base_diff_single_run_warning_and_repeated_run_spread() {
                 normalize_symbols: true,
                 work: None,
                 base_work: None,
+                current_run: None,
+                base_run: None,
             },
             &mut out,
         )

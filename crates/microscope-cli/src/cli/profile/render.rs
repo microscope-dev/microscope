@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use microscope_engine::CodeRole;
 use microscope_engine::profiler::{
-    CommandIdentity, Costs, DEV_STACK_COPY, Keys, Profile, Source, StackView,
+    CommandIdentity, Costs, DEV_STACK_COPY, Keys, Profile, RunRecord, Source, StackView,
 };
 
 use super::super::format::plural;
@@ -9,7 +9,7 @@ use super::super::terminal::ColorChoice;
 use super::args::{ProfileArgs, ProfileCommand, ReportArgs};
 use super::record::symbolize_here;
 use super::summary::{
-    cost, display_program, off_cpu, pmu_diff_summary, resolve_report_event, summary,
+    cost, display_program, off_cpu, pmu_diff_summary_with_runs, resolve_report_event, summary,
 };
 use super::{calls, json, report};
 
@@ -74,10 +74,10 @@ fn render_report_file(
         !args.summary || args.syscall_log().is_some(),
         "--summary is a table of system calls: give --syscalls"
     );
-    if args.base.is_some() {
+    if args.base.is_some() || args.base_iteration.is_some() {
         anyhow::ensure!(
             args.work.is_some() == args.base_work.is_some(),
-            "when comparing with --base, pass both --work and --base-work to normalize per unit of work"
+            "when comparing with --base or --base-iteration, pass both --work and --base-work to normalize per unit of work"
         );
     }
     if args.base.is_none() && args.base_iteration.is_some() {
@@ -316,6 +316,12 @@ fn json_report(
     let granularity = args.granularity(profile);
     let view = look(args.look.view());
     let keys = profile.keys(granularity);
+    let current_run = selected_run_record(profile, args.iteration)?;
+    let base_run = base
+        .as_ref()
+        .map(|b| selected_run_record(b, args.base_iteration))
+        .transpose()?
+        .flatten();
     let selection = select_threads(profile, args, false)?;
     let mut query = microscope_engine::profiler::Query {
         source,
@@ -377,6 +383,8 @@ fn json_report(
             work: args.work,
             base_work: args.base_work,
             threads: selection.as_ref(),
+            current_run: current_run.as_ref(),
+            base_run: base_run.as_ref(),
             current: json::JsonSideMeta {
                 truncated,
                 symbolized,
@@ -445,9 +453,17 @@ pub(super) fn ordinary_report(
     let view = args.look.view();
     let recorded_events = profile.recorded_events();
     let selected_event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let selected_run = selected_run_record(profile, args.iteration)?;
     let selection = select_threads(profile, args, false)?;
 
-    summary(profile, selected_event, selection.as_ref(), args.limit, out)?;
+    summary(
+        profile,
+        selected_event,
+        selection.as_ref(),
+        selected_run.as_ref(),
+        args.limit,
+        out,
+    )?;
 
     let (source, total) = if args.waits {
         let waited = profile.task_waits().iter().map(|wait| wait.weight).sum();
@@ -457,11 +473,12 @@ pub(super) fn ordinary_report(
     } else {
         (Source::Samples, profile.total_weight())
     };
-    let scale = report::MetricScale::resolve_for_event(
+    let scale = report::MetricScale::resolve_for_event_with_run(
         profile,
         source,
         args.metric.map(Into::into),
         selected_event,
+        selected_run.as_ref(),
     )?;
 
     let visible_events: Vec<&microscope_engine::profiler::RecordedEventInfo> =
@@ -871,6 +888,28 @@ impl ThreadSelection {
     }
 }
 
+fn selected_run_record(profile: &Profile, iteration: Option<u32>) -> Result<Option<RunRecord>> {
+    let Some(index) = iteration else {
+        return Ok(None);
+    };
+    let records = profile.run_records().ok_or_else(|| {
+        anyhow::anyhow!(
+            "individual repetitions cannot be recovered from this older or single-run recording; \
+             re-record with --repeat N using a current build of microscope"
+        )
+    })?;
+    let record = records
+        .into_iter()
+        .find(|r| r.index == index)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "repetition {index} does not exist (recording has {} repetitions)",
+                profile.run_records().map_or(0, |r| r.len())
+            )
+        })?;
+    Ok(Some(record))
+}
+
 fn select_threads(
     profile: &Profile,
     args: &ReportArgs,
@@ -881,23 +920,8 @@ fn select_threads(
     } else {
         args.iteration
     };
-    let iteration_threads = if let Some(index) = iteration {
-        let records = profile.run_records().ok_or_else(|| {
-            anyhow::anyhow!(
-                "individual repetitions cannot be recovered from this older or single-run recording; \
-                 re-record with --repeat N using a current build of microscope"
-            )
-        })?;
-        let record = records.iter().find(|r| r.index == index).ok_or_else(|| {
-            anyhow::anyhow!(
-                "repetition {index} does not exist (recording has {} repetitions)",
-                records.len()
-            )
-        })?;
-        Some(record.thread_rows.clone())
-    } else {
-        None
-    };
+    let iteration_threads =
+        selected_run_record(profile, iteration)?.map(|record| record.thread_rows);
 
     let by_id = !base && (!args.pid.is_empty() || !args.tid.is_empty());
     if !by_id && args.command.is_none() && iteration_threads.is_none() {
@@ -1185,12 +1209,30 @@ fn disassemble_report(
         .map(|base| resolve_report_event(base, args.event.as_deref(), true))
         .transpose()?
         .flatten();
-    let scale = report::MetricScale::resolve_for_event(profile, source, metric, event)?;
+    let current_run = selected_run_record(profile, args.iteration)?;
+    let base_run = base
+        .as_ref()
+        .map(|b| selected_run_record(b, args.base_iteration))
+        .transpose()?
+        .flatten();
+    let scale = report::MetricScale::resolve_for_event_with_run(
+        profile,
+        source,
+        metric,
+        event,
+        current_run.as_ref(),
+    )?;
     let base_scale = base
         .as_ref()
         .map(|base| {
-            report::MetricScale::resolve_for_event(base, source, metric, base_event)
-                .context("resolving --metric for --base profile")
+            report::MetricScale::resolve_for_event_with_run(
+                base,
+                source,
+                metric,
+                base_event,
+                base_run.as_ref(),
+            )
+            .context("resolving --metric for --base profile")
         })
         .transpose()?;
     if let (Some(base), Some(base_scale)) = (&base, &base_scale) {
@@ -1230,9 +1272,11 @@ fn disassemble_report(
         base_scale.scale_disassembly(base_code);
     }
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(
+        pmu_diff_summary_with_runs(
             base,
             profile,
+            base_run.as_ref(),
+            current_run.as_ref(),
             args.metric,
             args.has_process_filter(),
             true,
@@ -1276,13 +1320,21 @@ fn selected_report(
         .map(|base| resolve_report_event(base, args.event.as_deref(), true))
         .transpose()?
         .flatten();
+    let current_run = selected_run_record(profile, args.iteration)?;
+    let base_run = base
+        .as_ref()
+        .map(|b| selected_run_record(b, args.base_iteration))
+        .transpose()?
+        .flatten();
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(
+        pmu_diff_summary_with_runs(
             base,
             profile,
+            base_run.as_ref(),
+            current_run.as_ref(),
             args.metric,
             args.has_process_filter(),
-            args.focus.is_some(),
+            false,
             out,
         )?;
         if !args.waits {
@@ -1319,6 +1371,8 @@ fn selected_report(
             normalize_symbols: !args.exact_symbols,
             work: args.work,
             base_work: args.base_work,
+            current_run: current_run.as_ref(),
+            base_run: base_run.as_ref(),
         },
         out,
     )

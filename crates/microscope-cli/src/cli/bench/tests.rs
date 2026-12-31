@@ -313,26 +313,26 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
         }
     }
 
-    // End-to-end with calibrated batch (work_count >= 3): calibration passes cleanly,
-    // then a single non-final invocation during measured pairs prints WRONG.
+    // End-to-end with calibrated batch (work_count >= 2): calibration passes cleanly
+    // in at most 2 rounds (<= 5 calls), then a later invocation during measured pairs prints WRONG.
     let counter_e2e = dir.join("e2e-cnt");
     let base_e2e = make_script(
         &dir,
         "base-e2e.sh",
-        // sleep-ok: workload (controlled duration so calibration chooses work_count >= 3)
-        "sleep 0.015; printf 'ok-payload\\n'",
+        // sleep-ok: workload (controlled 25ms duration so calibration finishes in <= 2 rounds)
+        "sleep 0.025; printf 'ok-payload\\n'",
     );
     let cand_e2e = make_script(
         &dir,
         "cand-e2e.sh",
         &format!(
-            // sleep-ok: workload (matches baseline duration so calibration chooses batch >= 3)
-            "sleep 0.015; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 8 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
+            // sleep-ok: workload (matches baseline duration so calibration chooses batch >= 2)
+            "sleep 0.025; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 9 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
             counter_e2e.display()
         ),
     );
-    for order in ["AB,BA", "BA,AB"] {
+    for order in ["AB,BA,AB,BA", "BA,AB,BA,AB"] {
         let _ = std::fs::remove_file(&counter_e2e);
         let rep = execute_bench(&parse_bench(&[
             "microscope",
@@ -345,7 +345,7 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             "--order",
             order,
             "--min-duration",
-            "55ms",
+            "60ms",
             "--check-output",
             "--json",
         ]))
@@ -356,8 +356,8 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             rep.phase_failures
         );
         assert!(
-            rep.environment.work_count_per_pair_side >= 3,
-            "expected calibrated batch >= 3, got {}",
+            rep.environment.work_count_per_pair_side >= 2,
+            "expected calibrated batch >= 2, got {}",
             rep.environment.work_count_per_pair_side
         );
         assert_eq!(rep.overall_verdict, Verdict::Invalid);
@@ -1113,6 +1113,8 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
         work: None,
         base_work: None,
         threads: None,
+        current_run: None,
+        base_run: None,
         current: crate::cli::profile::json::JsonSideMeta::default(),
         base: crate::cli::profile::json::JsonSideMeta::default(),
     };
@@ -1143,6 +1145,8 @@ fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
         work: None,
         base_work: None,
         threads: None,
+        current_run: None,
+        base_run: None,
         current: crate::cli::profile::json::JsonSideMeta::default(),
         base: crate::cli::profile::json::JsonSideMeta::default(),
     };

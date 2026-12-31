@@ -1,6 +1,7 @@
 mod args;
 mod calls;
 pub(super) mod diagnostics;
+mod hw_counters;
 pub(super) mod json;
 mod notes;
 mod record;
@@ -31,5 +32,7 @@ use summary::{
     display_program, lost_records_note, pmu_diff_summary, pmu_summary, syscall_overhead_note,
 };
 
+#[cfg(test)]
+mod round2_tests;
 #[cfg(test)]
 mod tests;
