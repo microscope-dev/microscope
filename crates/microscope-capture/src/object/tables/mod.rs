@@ -361,6 +361,32 @@ pub fn shift_capture_times(capture: &mut Capture, delta_ns: i64) {
     }
 }
 
+pub(super) fn round_interval_preserving_duration(
+    start: i64,
+    end: i64,
+    unit: TimeUnit,
+) -> (i64, i64) {
+    if unit == TimeUnit::Ns {
+        return (start, end);
+    }
+    match (start == UNSEEN, end == UNSEEN) {
+        (true, true) => (UNSEEN, UNSEEN),
+        (true, false) => (UNSEEN, unit.round_down(end)),
+        (false, true) => (unit.round_down(start), UNSEEN),
+        (false, false) => {
+            let dur = end.saturating_sub(start).max(0);
+            let new_s = unit.round_down(start);
+            (new_s, new_s.saturating_add(dur))
+        }
+    }
+}
+
+fn round_intervals_preserving_duration(starts: &mut [i64], ends: &mut [i64], unit: TimeUnit) {
+    for (s, e) in starts.iter_mut().zip(ends.iter_mut()) {
+        (*s, *e) = round_interval_preserving_duration(*s, *e, unit);
+    }
+}
+
 pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
     if unit == TimeUnit::Ns {
         return;
@@ -373,43 +399,27 @@ pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
         round,
     );
     transform_intervals(&mut capture.threads.start, &mut capture.threads.end, round);
-    transform_intervals(&mut capture.zones.start, &mut capture.zones.end, round);
+    // Quantize interval start wall-clock timestamps to `unit` while preserving nanosecond
+    // durations so sub-microsecond zones, syscalls, and off-CPU spans never collapse to 0 ns.
+    round_intervals_preserving_duration(&mut capture.zones.start, &mut capture.zones.end, unit);
+    round_intervals_preserving_duration(
+        &mut capture.syscalls.entered,
+        &mut capture.syscalls.exited,
+        unit,
+    );
     transform_intervals(
         &mut capture.tasks.first_seen,
         &mut capture.tasks.last_seen,
         round,
     );
     transform_intervals(&mut capture.gaps.start, &mut capture.gaps.end, round);
-    for (time, duration) in capture
-        .off_cpu
-        .time
-        .iter_mut()
-        .zip(capture.off_cpu.duration.iter_mut())
-    {
-        let raw_t = *time;
-        let s = if raw_t == UNSEEN {
-            UNSEEN
-        } else {
-            round(raw_t)
-        };
-        let end_raw = raw_t.saturating_add_unsigned(*duration);
-        let e = (if end_raw == UNSEEN {
-            UNSEEN
-        } else {
-            round(end_raw)
-        })
-        .max(s);
-        *time = s;
-        *duration = e.abs_diff(s);
-    }
+    transform_times(&mut capture.off_cpu.time, round);
     for col in [
         &mut capture.mappings.time,
         &mut capture.samples.time,
         &mut capture.plots.time,
         &mut capture.markers.time,
         &mut capture.task_waits.time,
-        &mut capture.syscalls.entered,
-        &mut capture.syscalls.exited,
         &mut capture.syscall_notes.time,
     ] {
         transform_times(col, round);

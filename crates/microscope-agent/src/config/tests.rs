@@ -364,6 +364,18 @@ spool_mib = 64
     assert_eq!(rec.chunk_ms, 1500);
     assert_eq!(rec.post_ms, 750);
     assert_eq!(rec.spool_mib, 128);
+
+    // Omitting time_unit defaults to 1us so sub-ms syscalls/zones keep µs wall-clock precision.
+    let minimal = load(
+        None,
+        &env(&[
+            ("MICROSCOPE_ENROLL", ENROLL),
+            ("MICROSCOPE_RECORD_PROCESS", "hot-calls"),
+        ]),
+    )
+    .unwrap();
+    let rec = minimal.record.expect("default record config");
+    assert_eq!(rec.time_unit, microscope_data::object::TimeUnit::Us);
 }
 
 #[test]

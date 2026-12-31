@@ -232,6 +232,24 @@ fn concurrent_bursts_select_per_project_policy() {
         ),
         (Preset::Maximum, TimeUnit::Ns)
     );
+
+    // Host `limits.min_time_unit = Some(TimeUnit::Ms)` still clamps the `1us` prod default.
+    let clamped_limits = Limits {
+        min_time_unit: Some(TimeUnit::Ms),
+        ..limits
+    };
+    assert_eq!(
+        effective_policy_for_process(
+            &sel_alpha,
+            Preset::Production,
+            TimeUnit::Us,
+            None,
+            &[],
+            &clamped_limits,
+            1_000,
+        ),
+        (Preset::Production, TimeUnit::Ms)
+    );
 }
 
 #[test]

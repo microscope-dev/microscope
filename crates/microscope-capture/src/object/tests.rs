@@ -1617,7 +1617,110 @@ proptest! {
                 prop_assert_eq!(s.time % step, 0);
             }
             prop_assert_eq!(decoded.capture.samples.weight, capture.samples.weight);
-            prop_assert_eq!(decoded.capture.syscalls.number, capture.syscalls.number);
+            prop_assert_eq!(
+                &decoded.capture.syscalls.number,
+                &capture.syscalls.number
+            );
+            // Interval durations stay exact in nanoseconds even under Us/Ms timestamp rounding.
+            for (dec_sc, orig_sc) in decoded.capture.syscalls.iter().zip(&capture.syscalls) {
+                prop_assert_eq!(dec_sc.exited - dec_sc.entered, orig_sc.exited - orig_sc.entered);
+            }
+            for (dec_z, orig_z) in decoded.capture.zones.iter().zip(&capture.zones) {
+                prop_assert_eq!(dec_z.end - dec_z.start, orig_z.end - orig_z.start);
+            }
+            prop_assert_eq!(decoded.capture.off_cpu.duration, capture.off_cpu.duration);
         }
+    }
+
+    #[test]
+    fn prop_sub_microsecond_durations_survive_time_unit_us_rounding_and_uscopeob_round_trip(
+        sample_ts in prop::collection::vec(1_000_000_i64..50_000_000, 1..8),
+        sub_us_syscalls in prop::collection::vec((1_000_000_i64..50_000_000, 1_i64..999), 1..8),
+        sub_us_zones in prop::collection::vec((1_000_000_i64..50_000_000, 1_i64..999), 1..8),
+        sub_us_off_cpu in prop::collection::vec((1_000_000_i64..50_000_000, 1_u64..999), 1..8),
+    ) {
+        use crate::capture::records::Zone;
+
+        let mut f = CaptureFixture::empty();
+        f.process(10, Some("app"), 1_000_000);
+        let tid = f.thread(10, 10, Some("main"), 1_000_000);
+        let module = f.module("/bin/app", None, [2; 16], 4096);
+        let frame = f.frame_in(module, "work", Some("app.rs"), 1, None);
+        let stack = f.stack(&[frame]);
+        for ts in &sample_ts {
+            f.sample(tid, *ts, 1_000_000, stack);
+        }
+        let b = f.builder_mut();
+        let site = b.site("fast_op", "app.rs", 10, module, 1);
+        for &(start, dur) in &sub_us_zones {
+            b.zone(tid, Zone { start, end: start + dur, site, flags: 0, value: NONE });
+        }
+        for &(ts, dur) in &sub_us_off_cpu {
+            b.off_cpu(tid, ts, dur, false, 0);
+        }
+        for &(entered, dur) in &sub_us_syscalls {
+            b.syscall(
+                Syscall {
+                    entered,
+                    exited: entered + dur,
+                    ret: 0,
+                    args: [0; 6],
+                    thread: tid,
+                    number: 1,
+                    stack,
+                    captures: NONE,
+                    captures_len: 0,
+                    abi: 0,
+                    outcome: CallOutcome::Returned as u8,
+                    flags: 0,
+                },
+                &[],
+            );
+        }
+        let mut capture = f.finish();
+        let orig_sc_durs: Vec<i64> = capture.syscalls.iter().map(|s| s.exited - s.entered).collect();
+        let orig_zone_durs: Vec<i64> = capture.zones.iter().map(|z| z.end - z.start).collect();
+        let orig_off_durs: Vec<u64> = capture.off_cpu.duration.clone();
+
+        round_capture_times(&mut capture, TimeUnit::Us);
+        for s in &capture.samples {
+            prop_assert_eq!(s.time % 1_000, 0);
+        }
+        let data = ChunkData {
+            capture,
+            chunks: vec![ChunkRow {
+                agent: 1,
+                number: 1,
+                start: 1_000_000,
+                end: 60_000_000,
+                sampled_ns: 1_000_000,
+                preset: 0,
+                time_unit: TimeUnit::Us,
+                policy: 1,
+                rules: String::new(),
+            }],
+            dimensions: Vec::new(),
+            sanitizer_counts: Vec::new(),
+        };
+        let enc = encode_tables(&data, TimeUnit::Us, DEFAULT_ZSTD_LEVEL, 0).expect("encode");
+        let raw: Vec<super::RawSection<'_>> = enc
+            .iter()
+            .map(|s| super::RawSection {
+                kind: s.kind,
+                rows: s.rows,
+                key: s.key,
+                checksum: 0,
+                bytes: &s.bytes,
+            })
+            .collect();
+        let dec = decode_tables(&raw).expect("decode");
+        for s in &dec.capture.samples {
+            prop_assert_eq!(s.time % 1_000, 0);
+        }
+        let dec_sc_durs: Vec<i64> = dec.capture.syscalls.iter().map(|s| s.exited - s.entered).collect();
+        let dec_zone_durs: Vec<i64> = dec.capture.zones.iter().map(|z| z.end - z.start).collect();
+        prop_assert_eq!(dec_sc_durs, orig_sc_durs);
+        prop_assert_eq!(dec_zone_durs, orig_zone_durs);
+        prop_assert_eq!(dec.capture.off_cpu.duration, orig_off_durs);
     }
 }

@@ -442,7 +442,7 @@ fn encode_event_tables(
     if include_sites {
         super::sites_codec::encode(capture, ctx, sections)?;
     }
-    super::zones_codec::encode(capture, ctx, sections)?;
+    encode_zones(capture, ctx, sections)?;
     super::zone_ranges_codec::encode(capture, ctx, sections)?;
     super::plots_codec::encode(capture, ctx, sections)?;
     super::markers_codec::encode(capture, ctx, sections)?;
@@ -752,6 +752,42 @@ fn encode_samples(
     w.finish_paged(key)
 }
 
+fn encode_zones(
+    capture: &Capture,
+    ctx: &EncodeCtx<'_>,
+    sections: &mut Vec<EncodedSection>,
+) -> Result<(), ObjectError> {
+    if ctx.time_unit == TimeUnit::Ns {
+        return super::zones_codec::encode(capture, ctx, sections);
+    }
+    let table = &capture.zones;
+    if table.is_empty() {
+        return Ok(());
+    }
+    let mut starts = Vec::with_capacity(table.len());
+    let mut ends = Vec::with_capacity(table.len());
+    for (&s, &e) in table.start.iter().zip(&table.end) {
+        let (rs, re) = super::round_interval_preserving_duration(s, e, ctx.time_unit);
+        starts.push(rs);
+        ends.push(re);
+    }
+    let base = starts.first().copied().unwrap_or(0);
+    let mut w = TableWriter::new(
+        SectionKind::Zones,
+        table.len(),
+        TimeUnit::Ns,
+        base,
+        ctx.zstd_level,
+    )?;
+    let anchor = w.time_delta(0, &starts)?;
+    w.time_rel(1, 0, &ends, &anchor)?;
+    w.u32_dict(2, &table.site)?;
+    w.u32_plain(3, &table.flags)?;
+    w.str_delta(4, &table.value, ctx.str_map)?;
+    sections.push(w.finish(ctx.key)?);
+    Ok(())
+}
+
 fn encode_off_cpu(
     capture: &Capture,
     time_unit: TimeUnit,
@@ -759,18 +795,23 @@ fn encode_off_cpu(
     key: u64,
 ) -> Result<EncodedSection, ObjectError> {
     let total = capture.off_cpu.len();
-    let base = capture
-        .off_cpu
-        .time
-        .first()
-        .map_or(0, |&t| time_unit.to_units(t));
+    let quantize = |t: i64| {
+        if t == crate::capture::records::UNSEEN || time_unit == TimeUnit::Ns {
+            t
+        } else {
+            time_unit.round_down(t)
+        }
+    };
+    let base = capture.off_cpu.time.first().map_or(0, |&t| quantize(t));
     let mut resets = EncodeResetCursor::new(&capture.off_cpu_ranges, total);
     let use_thread_reset = resets.is_some();
 
+    // Always encode off-CPU section timestamps in nanoseconds so start timestamps can be
+    // quantized to `time_unit` while preserving exact nanosecond durations.
     let mut w = SectionWriter::new(
         SectionKind::OffCpu,
         TABLE_VERSION,
-        time_unit,
+        TimeUnit::Ns,
         count_u32(total)?,
         base,
         zstd_level,
@@ -790,12 +831,11 @@ fn encode_off_cpu(
         let mut prev_end = base;
         for (local_idx, row) in slice.iter().enumerate() {
             let global_idx = start + local_idx;
-            let end_ns = row.time.saturating_add_unsigned(row.duration);
-            let s = time_unit.to_units(row.time);
-            let e = time_unit.to_units(end_ns).max(s);
-            min_t = min_t.min(time_unit.to_nanos(s));
-            max_t = max_t.max(time_unit.to_nanos(e));
-            let dur = e.abs_diff(s);
+            let s = quantize(row.time);
+            let dur = row.duration;
+            let e = s.saturating_add_unsigned(dur);
+            min_t = min_t.min(s);
+            max_t = max_t.max(e);
             let range_reset = resets
                 .as_mut()
                 .is_some_and(|cursor| cursor.is_reset(global_idx));
@@ -810,20 +850,8 @@ fn encode_off_cpu(
             prev_end = e;
         }
 
-        if time_unit == TimeUnit::Ns {
-            w.add_binned_2b(WHOLE_SECTION_GROUP, 0, &gaps)?;
-            w.add_binned_2b(WHOLE_SECTION_GROUP, 1, &durations)?;
-        } else {
-            add_u64_col(
-                &mut w,
-                WHOLE_SECTION_GROUP,
-                0,
-                Coding::VarintPlain,
-                NO_KEY_COLUMN,
-                &gaps,
-            )?;
-            add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &durations)?;
-        }
+        w.add_binned_2b(WHOLE_SECTION_GROUP, 0, &gaps)?;
+        w.add_binned_2b(WHOLE_SECTION_GROUP, 1, &durations)?;
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 2, &packed)?;
         if use_thread_reset {
             w.add_constant(WHOLE_SECTION_GROUP, 3, 1)?;
