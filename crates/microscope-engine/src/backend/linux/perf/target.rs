@@ -566,9 +566,9 @@ pub(super) fn open_each_bpf(
         .collect()
 }
 
-pub(super) use crate::target::perf_types::{CpuList, format_cpu_slice};
+pub(crate) use crate::target::perf_types::{CpuList, format_cpu_slice};
 
-pub(super) fn validate_cpus(requested: &CpuList) -> Result<(), OpenError> {
+pub(crate) fn validate_cpus(requested: &CpuList) -> Result<(), OpenError> {
     let online = online_cpus().map_err(OpenError::Cpus)?;
     for &cpu in requested.as_slice() {
         if !online.contains(&cpu) {
@@ -581,7 +581,7 @@ pub(super) fn validate_cpus(requested: &CpuList) -> Result<(), OpenError> {
     Ok(())
 }
 
-pub(super) fn pin_pid_to_cpus(pid: u32, cpus: &CpuList) -> Result<(), OpenError> {
+pub(crate) fn pin_pid_to_cpus(pid: u32, cpus: &CpuList) -> Result<(), OpenError> {
     let mut set = nix::sched::CpuSet::new();
     for &cpu in cpus.as_slice() {
         let index = usize::try_from(cpu)

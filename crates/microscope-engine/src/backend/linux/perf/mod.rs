@@ -40,6 +40,7 @@ use target::{
     open_rings_with_precision, open_rings_with_precision_bpf, raise_descriptor_limit, reader_wait,
     sideband_attr, source_attr, threads,
 };
+pub(crate) use target::{format_cpu_slice, pin_pid_to_cpus, validate_cpus};
 
 #[derive(Debug)]
 pub struct Events {

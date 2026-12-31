@@ -55,10 +55,11 @@ pub use debug_modules::in_system_cache;
 pub use host::bind_unlistening_tcp_socket;
 pub(crate) use host::process_exe_link;
 pub use host::{
-    ProcessAccessTable, ProcessHandle, current_thread_id, descendant_pids,
-    hardware_cycles_error_detail, host_cpu_model, jit_identify, list_attachable_processes,
-    listening_tcp_ports, load_system_cached_module, loopback_listeners, mapped_executable_paths,
-    monotonic_ns, open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
+    BenchAffinityGuard, BenchPmuGuard, ProcessAccessTable, ProcessHandle, apply_bench_cpu_affinity,
+    children_cpu_time_ns, current_thread_id, descendant_pids, hardware_cycles_error_detail,
+    host_cpu_model, jit_identify, list_attachable_processes, listening_tcp_ports,
+    load_system_cached_module, loopback_listeners, mapped_executable_paths, monotonic_ns,
+    open_bench_pmu, open_in_sysroot, open_regular_path, open_sysroot, own_vdso, pid_namespace_id,
     process_began_by, process_cmdline, process_environ, process_executable_path, set_tcp_quickack,
 };
 pub use sys::{

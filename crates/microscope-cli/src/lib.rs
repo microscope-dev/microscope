@@ -324,6 +324,7 @@ async fn async_main() -> ExitCode {
     match &args.tool {
         Tool::Run(run_args) => telemetry_cli::run_local::run_local(run_args).await,
         Tool::Record(record) => run_record_with_web(record, color).await,
+        Tool::Bench(bench) => cli::bench::run_bench(bench),
         Tool::Debug(debug) => {
             if let Some(DebugCommand::Views(views)) = &debug.subcommand {
                 return outcome(run_views(views, color).await);

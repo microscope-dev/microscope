@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod bench;
 pub mod cloud;
 pub mod commands;
 mod complete;

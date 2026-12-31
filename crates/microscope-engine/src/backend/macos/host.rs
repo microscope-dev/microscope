@@ -519,6 +519,55 @@ pub fn host_cpu_model() -> String {
     sys::cpu_brand_string().unwrap_or_default()
 }
 
+pub struct BenchAffinityGuard;
+
+pub fn apply_bench_cpu_affinity(
+    requested: Option<&crate::target::perf_types::CpuList>,
+) -> std::result::Result<(Option<String>, BenchAffinityGuard), String> {
+    if let Some(cpus) = requested {
+        return Err(format!(
+            "CPU pinning (--cpu {cpus}) is not supported on macOS; omit --cpu"
+        ));
+    }
+    Ok((None, BenchAffinityGuard))
+}
+
+pub struct BenchPmuGuard;
+
+impl BenchPmuGuard {
+    #[must_use]
+    pub fn read(&self) -> (Option<u64>, Option<u64>, Option<String>) {
+        (
+            None,
+            None,
+            Some(
+                "hardware PMU counters for unprofiled children are unavailable on macOS".to_owned(),
+            ),
+        )
+    }
+}
+
+#[must_use]
+pub fn open_bench_pmu(_pid: u32) -> (Option<BenchPmuGuard>, Option<String>) {
+    (
+        None,
+        Some("hardware PMU counters for unprofiled children are unavailable on macOS".to_owned()),
+    )
+}
+
+#[must_use]
+pub fn children_cpu_time_ns() -> Option<u64> {
+    let usage =
+        nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN).ok()?;
+    let tv_ns = |tv: nix::sys::time::TimeVal| -> u64 {
+        let secs = u64::try_from(tv.tv_sec()).unwrap_or(0);
+        let usecs = u64::try_from(tv.tv_usec()).unwrap_or(0);
+        secs.saturating_mul(1_000_000_000)
+            .saturating_add(usecs.saturating_mul(1_000))
+    };
+    Some(tv_ns(usage.user_time()).saturating_add(tv_ns(usage.system_time())))
+}
+
 /// Lists this user's attachable processes other than `microscope` itself, busiest first.
 #[expect(
     clippy::cast_precision_loss,

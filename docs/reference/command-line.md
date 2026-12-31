@@ -12,6 +12,7 @@
 
 - [`run`](#microscope-run): Run a program and capture its logs, metrics, traces, and profile.
 - [`record`](#microscope-record): Record where a program spends its time, from outside it.
+- [`bench`](#microscope-bench): Compare two or more builds with paired unprofiled timings and optional profile diffs.
 - [`debug`](#microscope-debug): Debug a program, a running process, or a core dump.
 - [`web`](#microscope-web): Open the web UI for a local run or recorded `.usprof` captures.
 - [`dap`](#microscope-dap): Serve the Debug Adapter Protocol to an editor.
@@ -214,6 +215,94 @@ microscope record --symbolize later -o base.usprof -- ./program
 `microscope profile microscope.usprof` reads what this writes, and `microscope profile --base base.usprof new.usprof` compares two recordings.
 
 The rarer knobs are [record] settings, set in the settings file or as --set record.NAME=VALUE: stack-bytes, budget, syscall-cap, probe-timeout, segment, and keep.
+
+## microscope bench
+
+Compare two or more builds with paired unprofiled timings and optional profile diffs.
+
+```text
+microscope bench [OPTIONS] --baseline <PROGRAM> --candidate <PROGRAM> [-- <ARG>...]
+```
+
+**Arguments**
+
+- `ARG`: Shared arguments passed to both baseline and candidate after `--`.
+
+**Targets**
+
+- `--baseline <PROGRAM>`: Baseline executable (or command string) to compare against.
+- `--candidate <PROGRAM>`: Candidate executable (or command string) to evaluate against baseline. Repeat `--candidate` to compare multiple candidates against the same baseline.
+
+**Measurement**
+
+- `--warmup <N>`: Warmup executions per build before measured pairs begin. Default: `3`.
+- `--repeat <N>`: Number of paired executions to measure (balanced AB/BA order). Default: `30`.
+- `--cpu <CPUS>`: Pin benchmarked processes to these CPUs (e.g. `2` or `0,2`). Fails before measuring if the requested CPUs are unavailable or rejected by cpuset.
+- `--min-duration <DURATION>`: Minimum sample duration per side of a pair (e.g. `100ms`). Calibrates a shared repeat count outside the timed comparison when a single process invocation finishes faster than DURATION.
+- `--order <ORDER>`: Explicit comma-separated pair order (`AB,BA,...`) to replay a recorded sequence.
+- `--replay-order <FILE>`: Path to a prior `microscope bench --json` file whose pair order should be replayed.
+- `--seed <SEED>`: Seed for balanced random AB/BA pair order shuffling.
+
+**Statistics**
+
+- `--threshold <PERCENT>`: Practical equivalence threshold percentage (default: 2.0%). A 95% interval entirely below -THRESHOLD is Faster, entirely above +THRESHOLD is Slower, and entirely within [-THRESHOLD, +THRESHOLD] is Practically equivalent. Default: `2`.
+
+**Validation**
+
+- `--timeout <DURATION>`: Per-execution timeout (e.g. `30s`). Timed-out executions mark the pair invalid and prevent a speedup verdict.
+- `--check-output`: Compare SHA-256 checksums of baseline and candidate stdout in every pair. Mismatches mark the pair invalid and prevent a speedup verdict.
+- `--validator <CMD>`: Shell command run after each execution to validate output. Receives `MICROSCOPE_BENCH_OUTPUT_FILE`, `MICROSCOPE_BENCH_ROLE`, and `MICROSCOPE_BENCH_EXIT_CODE`. Non-zero exit marks the pair invalid.
+
+**Metadata**
+
+- `--workload-label <LABEL>`: Optional human-readable workload label recorded in output metadata.
+- `--work <N>`: Optional declared work units completed per invocation (marks workload size in metadata and scales profile explanations per unit of work).
+
+**Environment**
+
+- `--cwd <DIR>`: Working directory for both baseline and candidate.
+- `--env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied to both baseline and candidate (repeatable).
+- `--baseline-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to baseline (repeatable).
+- `--candidate-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to candidates (repeatable).
+
+**Diagnosis**
+
+- `--profile`: After timing completes, record separate follow-up CPU profiles of baseline and each candidate to explain where time changed. Profiled runs never enter the timing samples.
+- `--profile-dir <DIR>`: Directory to save follow-up `.usprof` recordings when `--profile` is set.
+
+**Output**
+
+- `--json`: Print full machine-readable results (including raw pair observations) as JSON.
+
+**Settings**
+
+- `--config <FILE>`: Read FILE instead of the user's settings file.
+- `--no-config`: Read no settings files, neither the user's nor the project's.
+- `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope bench --baseline ./before --candidate ./after -- --input fixture.bin
+microscope bench --baseline ./before --candidate ./after --warmup 3 --repeat 30 --cpu 2 -- --input fixture.bin
+microscope bench --baseline ./before --candidate ./after --check-output --profile -- --input fixture.bin
+microscope bench --baseline ./before --candidate ./opt1 --candidate ./opt2 --json -- --input fixture.bin
+```
+
+Exit codes:
+
+```text
+0  completed with Faster or Practically equivalent verdict
+1  tool or setup failure (missing executable, unavailable CPU pin)
+2  invalid command line
+4  invalid measurement (crash, timeout, unexpected exit status, failed output check)
+5  inconclusive evidence (interval crosses threshold or too few usable pairs)
+6  measured regression (Slower verdict)
+```
 
 ## microscope debug
 

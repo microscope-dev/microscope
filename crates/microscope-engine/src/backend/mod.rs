@@ -108,12 +108,13 @@ pub use jit::{
 pub use os::bind_unlistening_tcp_socket;
 pub(crate) use os::process_exe_link;
 pub use os::{
-    Asleep, ControllerJoin, GroupBackend, ProcessAccessTable, ProcessHandle, RunningTls,
-    ThreadFiles, attached_process_threads, capture_thread_id, clear_ambient_caps_on_exec,
-    current_thread_id, debugger_entitlement_remediation, descendant_pids,
-    hardware_cycles_error_detail, host_cpu_model, in_system_cache, list_attachable_processes,
-    listening_tcp_ports, live_memory_pid, live_process_threads, load_system_cached_module,
-    loopback_listeners, mapped_executable_paths, mapped_kernel_thread_id, monotonic_ns,
+    Asleep, BenchAffinityGuard, BenchPmuGuard, ControllerJoin, GroupBackend, ProcessAccessTable,
+    ProcessHandle, RunningTls, ThreadFiles, apply_bench_cpu_affinity, attached_process_threads,
+    capture_thread_id, children_cpu_time_ns, clear_ambient_caps_on_exec, current_thread_id,
+    debugger_entitlement_remediation, descendant_pids, hardware_cycles_error_detail,
+    host_cpu_model, in_system_cache, list_attachable_processes, listening_tcp_ports,
+    live_memory_pid, live_process_threads, load_system_cached_module, loopback_listeners,
+    mapped_executable_paths, mapped_kernel_thread_id, monotonic_ns, open_bench_pmu,
     open_in_sysroot, open_regular_path, open_sysroot, os_product_version, own_vdso, perf,
     pid_namespace_id, process_began_by, process_cmdline, process_cpu, process_cwd, process_environ,
     process_executable_path, process_exited, process_path, process_start_time, processes_named,
@@ -125,6 +126,38 @@ pub use os::{
 pub mod unsafe_parts {
     #[cfg(target_os = "linux")]
     pub use super::linux::perf::sys::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
+}
+
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
+    let mut out = String::with_capacity(digest.as_ref().len() * 2);
+    for &b in digest.as_ref() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    use std::fmt::Write as _;
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        ctx.update(buf.get(..read).unwrap_or_default());
+    }
+    let digest = ctx.finish();
+    let mut out = String::with_capacity(digest.as_ref().len() * 2);
+    for &b in digest.as_ref() {
+        let _ = write!(out, "{b:02x}");
+    }
+    Ok(out)
 }
 
 pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> std::io::Result<usize> {

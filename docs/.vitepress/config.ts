@@ -44,6 +44,7 @@ export default defineConfig({
         text: "Reference",
         items: [
           { text: "Command line", link: "/reference/command-line" },
+          { text: "JSON output", link: "/reference/json-schemas" },
           { text: "Local dashboards", link: "/reference/local-dashboards" },
           { text: "Configuration", link: "/reference/configuration" },
           { text: "Troubleshooting", link: "/reference/troubleshooting" },

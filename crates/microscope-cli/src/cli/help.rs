@@ -350,6 +350,7 @@ mod tests {
         assert!(compact.get("options").is_none());
         let commands = compact["commands"].as_array().expect("commands array");
         assert!(commands.iter().any(|c| c["name"] == "record"));
+        assert!(commands.iter().any(|c| c["name"] == "bench"));
         assert!(commands.iter().any(|c| c["name"] == "profile"));
         for cmd in commands {
             assert!(

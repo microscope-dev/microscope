@@ -20,7 +20,10 @@ every command and option as JSON.";
 
 /// The tools by the job they do, in the order `microscope --help` lists them.
 pub const GROUPS: &[(&str, &[&str])] = &[
-    ("Observe & Debug", &["run", "record", "debug", "web", "dap"]),
+    (
+        "Observe & Debug",
+        &["run", "record", "bench", "debug", "web", "dap"],
+    ),
     ("Query", &["logs", "traces", "metrics", "profile", "sql"]),
     ("Cloud", &["auth", "upload", "agent"]),
     ("Setup", &["visualizer", "config", "help"]),
@@ -57,6 +60,9 @@ pub enum Tool {
 
     /// Record where a program spends its time, from outside it.
     Record(Box<cli::profile::RecordArgs>),
+
+    /// Compare two or more builds with paired unprofiled timings and optional profile diffs.
+    Bench(Box<cli::bench::BenchArgs>),
 
     /// Debug a program, a running process, or a core dump.
     Debug(Box<DebugArgs>),
@@ -110,6 +116,7 @@ impl Tool {
             Self::Dap(dap) => dap.cache.no_cache,
             Self::Web(web) => web.cache.no_cache,
             Self::Record(record) => record.cache.no_cache,
+            Self::Bench(bench) => bench.cache.no_cache,
             Self::Profile(profile) => match &profile.command {
                 Some(cli::profile::ProfileCommand::Symbolize(sym)) => sym.cache.no_cache,
                 _ => profile.report.cache.no_cache,

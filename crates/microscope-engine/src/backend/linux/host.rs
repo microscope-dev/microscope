@@ -506,6 +506,144 @@ pub fn host_cpu_model() -> String {
         .unwrap_or_default()
 }
 
+/// Restores the calling process's original CPU affinity when dropped.
+pub struct BenchAffinityGuard {
+    previous: Option<nix::sched::CpuSet>,
+}
+
+impl Drop for BenchAffinityGuard {
+    fn drop(&mut self) {
+        if let Some(prev) = self.previous {
+            let _ = nix::sched::sched_setaffinity(nix::unistd::Pid::from_raw(0), &prev);
+        }
+    }
+}
+
+fn format_cpuset(set: &nix::sched::CpuSet) -> Option<String> {
+    let cpus: Vec<u32> = (0..nix::sched::CpuSet::count())
+        .filter(|&i| set.is_set(i).unwrap_or(false))
+        .filter_map(|i| u32::try_from(i).ok())
+        .collect();
+    (!cpus.is_empty()).then(|| super::perf::format_cpu_slice(&cpus))
+}
+
+/// Validates and applies optional CPU affinity pinning for benchmarked child
+/// processes, verifying the effective mask via `sched_getaffinity`.
+pub fn apply_bench_cpu_affinity(
+    requested: Option<&crate::target::perf_types::CpuList>,
+) -> std::result::Result<(Option<String>, BenchAffinityGuard), String> {
+    let previous = nix::sched::sched_getaffinity(nix::unistd::Pid::from_raw(0)).ok();
+    if let Some(cpus) = requested {
+        super::perf::validate_cpus(cpus).map_err(|err| err.to_string())?;
+        super::perf::pin_pid_to_cpus(0, cpus).map_err(|err| err.to_string())?;
+    }
+    let effective = nix::sched::sched_getaffinity(nix::unistd::Pid::from_raw(0))
+        .ok()
+        .and_then(|set| format_cpuset(&set));
+    Ok((
+        effective,
+        BenchAffinityGuard {
+            previous: requested.and(previous),
+        },
+    ))
+}
+
+/// Hardware PMU counters attached to a benchmarked child process.
+pub struct BenchPmuGuard {
+    cycles: Option<std::os::fd::OwnedFd>,
+    instructions: Option<std::os::fd::OwnedFd>,
+    reason: Option<String>,
+}
+
+impl BenchPmuGuard {
+    #[must_use]
+    pub fn read(&self) -> (Option<u64>, Option<u64>, Option<String>) {
+        let cycles = self
+            .cycles
+            .as_ref()
+            .and_then(|fd| super::perf::sys::read_counter(fd).ok());
+        let instructions = self
+            .instructions
+            .as_ref()
+            .and_then(|fd| super::perf::sys::read_counter(fd).ok());
+        (cycles, instructions, self.reason.clone())
+    }
+}
+
+/// Opportunistically opens Linux hardware `cycles` and `instructions` counters
+/// for `pid` (including descendants via `INHERIT`). Never fabricates zeros when
+/// counters are unavailable; returns a concrete unavailability reason instead.
+#[must_use]
+pub fn open_bench_pmu(pid: u32) -> (Option<BenchPmuGuard>, Option<String>) {
+    use super::perf::sys;
+    let try_open = |config: u64| -> std::io::Result<std::os::fd::OwnedFd> {
+        sys::open_counter(pid, sys::TYPE_HARDWARE, config, false, false)
+            .or_else(|_| sys::open_counter(pid, sys::TYPE_HARDWARE, config, false, true))
+    };
+    let cycles = try_open(sys::COUNT_HW_CPU_CYCLES);
+    let instructions = try_open(sys::COUNT_HW_INSTRUCTIONS);
+    match (cycles, instructions) {
+        (Ok(c), Ok(i)) => (
+            Some(BenchPmuGuard {
+                cycles: Some(c),
+                instructions: Some(i),
+                reason: None,
+            }),
+            None,
+        ),
+        (Ok(c), Err(err)) => {
+            let reason = format!(
+                "instructions counter unavailable: {}",
+                hardware_cycles_error_detail(&err)
+            );
+            (
+                Some(BenchPmuGuard {
+                    cycles: Some(c),
+                    instructions: None,
+                    reason: Some(reason.clone()),
+                }),
+                Some(reason),
+            )
+        }
+        (Err(err), Ok(i)) => {
+            let reason = format!(
+                "cycles counter unavailable: {}",
+                hardware_cycles_error_detail(&err)
+            );
+            (
+                Some(BenchPmuGuard {
+                    cycles: None,
+                    instructions: Some(i),
+                    reason: Some(reason.clone()),
+                }),
+                Some(reason),
+            )
+        }
+        (Err(err), Err(_)) => (
+            None,
+            Some(format!(
+                "hardware PMU counters unavailable: {}",
+                hardware_cycles_error_detail(&err)
+            )),
+        ),
+    }
+}
+
+/// Cumulative CPU time (user + system, in nanoseconds) consumed by all waited
+/// child processes of the current process.
+#[must_use]
+pub fn children_cpu_time_ns() -> Option<u64> {
+    let usage =
+        nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_CHILDREN).ok()?;
+    let tv_ns = |tv: nix::sys::time::TimeVal| -> u64 {
+        let secs = u64::try_from(tv.tv_sec()).unwrap_or(0);
+        let usecs = u64::try_from(tv.tv_usec()).unwrap_or(0);
+        secs.saturating_mul(1_000_000_000)
+            .saturating_add(usecs.saturating_mul(1_000))
+    };
+    Some(tv_ns(usage.user_time()).saturating_add(tv_ns(usage.system_time())))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct ProcStat {
     cpu_ticks: u64,
