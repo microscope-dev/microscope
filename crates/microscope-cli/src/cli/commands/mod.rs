@@ -145,7 +145,13 @@ impl CommandSession {
                     inspect::print_locals(self, layout).await?
                 }
             }
-            Command::Call => inspect::call(self, rest).await?,
+            Command::Call => {
+                let output = inspect::call(self, rest).await?;
+                if let Some(ui) = ui {
+                    ui.invalidate_visual_cache();
+                }
+                output
+            }
             Command::Whatis => inspect::whatis(self, rest).await?,
             Command::Ptype => inspect::ptype(self, format, rest).await?,
             Command::Globals => inspect::globals(self, first).await?,
@@ -154,14 +160,17 @@ impl CommandSession {
                 if matches!(first, Some("load" | "clear"))
                     && let Some(ui) = ui
                 {
-                    ui.visual
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .invalidate_views();
+                    ui.invalidate_visual_cache();
                 }
                 output
             }
-            Command::Set => inspect::set(self, rest, spec).await?,
+            Command::Set => {
+                let output = inspect::set(self, rest, spec).await?;
+                if let Some(ui) = ui {
+                    ui.invalidate_visual_cache();
+                }
+                output
+            }
             Command::Jump => self.jump(required(0)?, spec, ui).await?,
             Command::Examine => {
                 let address = parse_address(required(0)?)?;
@@ -193,7 +202,13 @@ impl CommandSession {
             Command::Threads => format::threads(&debugger.snapshot().await?, renderer),
             Command::Thread => code::select_thread(self, required(0)?).await?,
             Command::Processes => self.processes()?,
-            Command::Process => self.process(required(0)?).await?,
+            Command::Process => {
+                let output = self.process(required(0)?).await?;
+                if let Some(ui) = ui {
+                    ui.reset_visual_session();
+                }
+                output
+            }
             Command::Detach => self.detach_member(arguments, spec).await?,
             Command::Tasks => code::tasks(self, line, arguments, spec).await?,
             Command::Task => code::task(self, line, arguments, ui).await?,
@@ -594,7 +609,10 @@ impl Cli {
         };
 
         let output = match spec.command {
-            Command::Run => self.run_program(Start::Launch).await?,
+            Command::Run => {
+                self.ui.reset_visual_session();
+                self.run_program(Start::Launch).await?
+            }
             Command::Continue => self.run_program(Start::Continue).await?,
             Command::Display if first.is_none() && format.is_empty() => self.list_displays(),
             Command::Display => self.add_display(format, rest).await?,

@@ -87,24 +87,27 @@ impl PreparedInputs {
     /// Formats the target debugger expression corresponding to a guest `select` path
     /// (e.g. root `"life"` + select `"cells[1311]"` -> `"life.cells[1311]"`).
     ///
-    /// If the matching input has a `path_offset` and `select_path` does not already
-    /// include it (i.e. raw index `< path_offset`), applies `apply_path_offset`.
+    /// Adjusts only the trailing `tail` after the matched input `base` so nested
+    /// base expressions like `matrix[0]` with `path_offset = 10` keep `matrix[0]`
+    /// intact instead of shifting the base's own `[0]`.
     #[must_use]
     pub fn resolve_expression_path(&self, root_expression: &str, select_path: &str) -> String {
         let adjusted = self
             .matching_input(select_path)
-            .and_then(|(meta, _, _)| {
+            .and_then(|(meta, _, base, tail)| {
                 let offset = usize::try_from(meta.path_offset.unwrap_or(0)).ok()?;
-                if offset == 0 {
+                if offset == 0 || tail.is_empty() {
                     return Some(select_path.to_owned());
                 }
-                // If `strip_path_offset` succeeds, the guest already applied `path_offset`
-                // (via SDK `Input::origin`). Otherwise shift raw 0-based index by `offset`.
-                if strip_path_offset(select_path, offset).is_some() {
-                    Some(select_path.to_owned())
+                // If `strip_path_offset` succeeds on `tail`, the guest already applied
+                // `path_offset` (via SDK `Input::origin`). Otherwise shift raw 0-based
+                // index in `tail` by `offset` and recombine with `base`.
+                let adjusted_tail = if strip_path_offset(tail, offset).is_some() {
+                    tail.to_owned()
                 } else {
-                    apply_path_offset(select_path, offset)
-                }
+                    apply_path_offset(tail, offset)?
+                };
+                Some(format!("{base}{adjusted_tail}"))
             })
             .unwrap_or_else(|| select_path.to_owned());
 
@@ -120,7 +123,7 @@ impl PreparedInputs {
     /// without reading target memory.
     #[must_use]
     pub fn resolve_selected_value(&self, select_path: &str) -> Option<String> {
-        let (meta, value, tail) = self.matching_input(select_path)?;
+        let (meta, value, _, tail) = self.matching_input(select_path)?;
         let offset = usize::try_from(meta.path_offset.unwrap_or(0)).unwrap_or(0);
         let resolved = walk_selected_path(value, tail, offset)?;
         Some(format_host_value(&resolved))
@@ -129,7 +132,7 @@ impl PreparedInputs {
     fn matching_input<'a>(
         &'a self,
         select_path: &'a str,
-    ) -> Option<(&'a DrawInputMeta, &'a HostValue, &'a str)> {
+    ) -> Option<(&'a DrawInputMeta, &'a HostValue, &'a str, &'a str)> {
         // First try inputs with a non-empty base path (or input name when path is None).
         for (meta, (_, value)) in self.meta.iter().zip(self.record.iter()) {
             let base = meta.path.as_deref().unwrap_or(meta.name.as_str());
@@ -139,7 +142,7 @@ impl PreparedInputs {
             if let Some(rest) = select_path.strip_prefix(base)
                 && (rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
             {
-                return Some((meta, value, rest));
+                return Some((meta, value, base, rest));
             }
         }
         // Fallback: explicit-renderer inputs carry `path = Some("")` and `name = "values"`.
@@ -148,13 +151,17 @@ impl PreparedInputs {
                 if let Some(rest) = select_path.strip_prefix(meta.name.as_str())
                     && (rest.is_empty() || rest.starts_with('.') || rest.starts_with('['))
                 {
-                    return Some((meta, value, rest));
+                    return Some((meta, value, meta.name.as_str(), rest));
                 }
                 if select_path.is_empty()
                     || select_path.starts_with('[')
                     || select_path.starts_with('.')
+                    || select_path
+                        .as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b'$')
                 {
-                    return Some((meta, value, select_path));
+                    return Some((meta, value, "", select_path));
                 }
             }
         }
@@ -793,6 +800,12 @@ impl DrawHistory {
             list.drain(0..excess);
         }
     }
+
+    /// Clears all cross-stop diff history (used when launching a new inferior,
+    /// switching processes, or after target exit).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Checks whether `expression` is a plain identifier/field/index chain that does
@@ -857,7 +870,7 @@ pub fn walk_selected_path(
                 let start = pos;
                 while bytes
                     .get(pos)
-                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
                 {
                     pos += 1;
                 }
@@ -882,6 +895,18 @@ pub fn walk_selected_path(
                 let idx = raw_idx.checked_sub(first_offset)?;
                 first_offset = 0;
                 current = lookup_index(&current, idx)?;
+            }
+            b if pos == 0 && (b.is_ascii_alphabetic() || b == b'_' || b == b'$') => {
+                let start = pos;
+                while bytes
+                    .get(pos)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+                {
+                    pos += 1;
+                }
+                let member = tail.get(start..pos)?;
+                first_offset = 0;
+                current = lookup_member(&current, member)?;
             }
             _ => return None,
         }

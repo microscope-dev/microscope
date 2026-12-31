@@ -1,7 +1,119 @@
-use super::*;
-use microscope_engine::ThreadId;
+use std::sync::OnceLock;
+
+use microscope_engine::{
+    ArrayDimension, Debugger, DebuggerHandle, DereferenceState, InspectedValue,
+    InspectionCompletion, InspectionUsage, Presentation, PresentedShape, ScalarValue, ThreadId,
+    ValueChildren, VariableState, VariableValue, VariableValueSource, ViewName, VisualizerInput,
+    VisualizerInputs, VisualizerValue,
+};
 use microscope_visual::{DEFAULT_FUEL, VisualEngine};
 use proptest::prelude::*;
+
+use super::super::host_value::{MOST_DEPTH, MOST_VALUES, Walk};
+use super::*;
+
+struct WalkTestEnv {
+    rt: tokio::runtime::Runtime,
+    _debugger: Debugger,
+    handle: DebuggerHandle,
+}
+
+fn walk_env() -> &'static WalkTestEnv {
+    static ENV: OnceLock<WalkTestEnv> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("create tokio test runtime");
+        let exe = std::env::current_exe().expect("current test executable");
+        let debugger = Debugger::new(&exe).expect("create debugger for Walk tests");
+        let handle = debugger.handle();
+        WalkTestEnv {
+            rt,
+            _debugger: debugger,
+            handle,
+        }
+    })
+}
+
+fn scalar_inspected(value: i128) -> InspectedValue {
+    InspectedValue {
+        type_info: None,
+        state: VariableState::Available {
+            source: VariableValueSource::Computed,
+            raw: None,
+            value: VariableValue::Scalar(ScalarValue::Signed(value)),
+            dereference: DereferenceState::NotApplicable,
+            children: ValueChildren::NotApplicable,
+            text: None,
+            presentation: None,
+        },
+        completion: InspectionCompletion::Complete,
+        usage: InspectionUsage::default(),
+    }
+}
+
+fn nested_inspected(depth: usize) -> InspectedValue {
+    let mut current = scalar_inspected(42);
+    let view = Arc::new(ViewName {
+        source: Arc::from("test.views"),
+        line: 1,
+        header: Arc::from("view wrap"),
+        extend: false,
+    });
+    for _ in 0..depth {
+        let presentation = Arc::new(Presentation {
+            view: Arc::clone(&view),
+            shape: PresentedShape::Value,
+            count: None,
+            summary: Arc::from("wrapped"),
+            detail: None,
+            children: ValueChildren::NotApplicable,
+            problem: None,
+            number: None,
+            presented: Some(Arc::new(current)),
+            visualizers: Arc::from([]),
+        });
+        current = InspectedValue {
+            type_info: None,
+            state: VariableState::Available {
+                source: VariableValueSource::Computed,
+                raw: None,
+                value: VariableValue::Record,
+                dereference: DereferenceState::NotApplicable,
+                children: ValueChildren::NotApplicable,
+                text: None,
+                presentation: Some(presentation),
+            },
+            completion: InspectionCompletion::Complete,
+            usage: InspectionUsage::default(),
+        };
+    }
+    current
+}
+
+fn empty_inner_array_state(outer_rows: u64) -> VariableState {
+    VariableState::Available {
+        source: VariableValueSource::Computed,
+        raw: None,
+        value: VariableValue::Array {
+            dimensions: Arc::from([
+                ArrayDimension {
+                    lower_bound: 0,
+                    count: outer_rows,
+                },
+                ArrayDimension {
+                    lower_bound: 0,
+                    count: 0,
+                },
+            ]),
+        },
+        dereference: DereferenceState::NotApplicable,
+        children: ValueChildren::NotApplicable,
+        text: None,
+        presentation: None,
+    }
+}
 
 fn stop_key(stop: u64, thread: u64, frame: u32, digest: &str) -> DrawStopKey {
     DrawStopKey {
@@ -18,74 +130,6 @@ fn cache_key(stop: DrawStopKey, expr: &str, renderer: &str) -> DrawCacheKey {
         expression: expr.to_owned(),
         renderer: renderer.to_owned(),
     }
-}
-
-fn check_host_value_bounds(value: &HostValue) -> Result<(usize, u64), String> {
-    fn visit(
-        val: &HostValue,
-        depth: usize,
-        count: &mut u64,
-        max_depth: &mut usize,
-    ) -> Result<(), String> {
-        if depth > super::super::host_value::MOST_DEPTH {
-            return Err(format!(
-                "the inputs nest more than {} deep",
-                super::super::host_value::MOST_DEPTH
-            ));
-        }
-        *max_depth = (*max_depth).max(depth);
-        *count = count.saturating_add(1);
-        if *count > super::super::host_value::MOST_VALUES {
-            return Err(format!(
-                "the inputs hold more than {} values",
-                super::super::host_value::MOST_VALUES
-            ));
-        }
-        match val {
-            HostValue::List(items) => {
-                for item in items {
-                    visit(item, depth + 1, count, max_depth)?;
-                }
-            }
-            HostValue::Record(fields) => {
-                for (_, field) in fields {
-                    visit(field, depth + 1, count, max_depth)?;
-                }
-            }
-            HostValue::Map(entries) => {
-                for (k, v) in entries {
-                    visit(k, depth + 1, count, max_depth)?;
-                    visit(v, depth + 1, count, max_depth)?;
-                }
-            }
-            HostValue::Enum { value, .. } => {
-                visit(value, depth + 1, count, max_depth)?;
-            }
-            HostValue::Array { kind, bytes } => {
-                let len = (bytes.len() / kind.element_size().max(1)) as u64;
-                *count = count.saturating_add(len / 64);
-                if *count > super::super::host_value::MOST_VALUES {
-                    return Err(format!(
-                        "the inputs hold more than {} values",
-                        super::super::host_value::MOST_VALUES
-                    ));
-                }
-            }
-            HostValue::Null
-            | HostValue::Bool(_)
-            | HostValue::Num(_)
-            | HostValue::Int(_)
-            | HostValue::Wide(_)
-            | HostValue::Str(_)
-            | HostValue::Table(_) => {}
-        }
-        Ok(())
-    }
-
-    let mut count = 0_u64;
-    let mut max_depth = 0_usize;
-    visit(value, 0, &mut count, &mut max_depth)?;
-    Ok((max_depth, count))
 }
 
 #[test]
@@ -372,6 +416,85 @@ fn cells_selection_resolves_typed_u8_array_and_path_offset() {
     );
 }
 
+#[test]
+fn indexed_base_path_with_offset_adjusts_only_tail_not_base() {
+    let prepared = PreparedInputs {
+        meta: vec![DrawInputMeta {
+            name: "row".to_owned(),
+            path: Some("matrix[0]".to_owned()),
+            path_offset: Some(10),
+        }],
+        record: vec![(
+            "row".to_owned(),
+            HostValue::List(vec![HostValue::Int(77), HostValue::Int(88)]),
+        )],
+    };
+
+    // Guest already applied path_offset = 10 to tail: must preserve `matrix[0][10]`, never mutate base!
+    assert_eq!(
+        prepared.resolve_expression_path("grid", "matrix[0][10]"),
+        "grid.matrix[0][10]"
+    );
+    assert_eq!(
+        prepared.resolve_selected_value("matrix[0][10]").as_deref(),
+        Some("77")
+    );
+    assert_eq!(
+        prepared.resolve_selected_value("matrix[0][11]").as_deref(),
+        Some("88")
+    );
+
+    // Raw 0-based tail `< path_offset`: shifts ONLY the tail (`[2]` -> `[12]`), preserving `matrix[0]`.
+    assert_eq!(
+        prepared.resolve_expression_path("grid", "matrix[0][2]"),
+        "grid.matrix[0][12]"
+    );
+}
+
+#[test]
+fn empty_base_path_resolves_bare_leading_fields_and_dollar_identifiers() {
+    let prepared = PreparedInputs {
+        meta: vec![DrawInputMeta {
+            name: "values".to_owned(),
+            path: Some(String::new()),
+            path_offset: None,
+        }],
+        record: vec![(
+            "values".to_owned(),
+            HostValue::Record(vec![
+                (
+                    "foo".to_owned(),
+                    HostValue::Record(vec![(
+                        "bar".to_owned(),
+                        HostValue::List(vec![HostValue::Int(10), HostValue::Int(20)]),
+                    )]),
+                ),
+                (
+                    "$inner".to_owned(),
+                    HostValue::Record(vec![("$val".to_owned(), HostValue::Int(99))]),
+                ),
+            ]),
+        )],
+    };
+
+    assert_eq!(
+        prepared.resolve_selected_value("foo.bar[1]").as_deref(),
+        Some("20")
+    );
+    assert_eq!(
+        prepared.resolve_expression_path("obj", "foo.bar[1]"),
+        "obj.foo.bar[1]"
+    );
+    assert_eq!(
+        prepared.resolve_selected_value("$inner.$val").as_deref(),
+        Some("99")
+    );
+    assert_eq!(
+        prepared.resolve_expression_path("obj", "$inner.$val"),
+        "obj.$inner.$val"
+    );
+}
+
 fn uleb(mut v: usize) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -469,37 +592,83 @@ fn wasm_trap_and_fuel_exhaustion_return_clean_errors_for_summary_fallback() {
     );
 }
 
-fn nested_host_value(depth: usize) -> HostValue {
-    let mut cur = HostValue::Int(1);
-    for i in 0..depth {
-        cur = HostValue::Record(vec![(format!("f{i}"), cur)]);
-    }
-    cur
+#[test]
+fn walk_inputs_enforces_most_values_boundary_on_production_walker() {
+    let env = walk_env();
+    let scalar = scalar_inspected(7);
+
+    // Exactly MOST_VALUES inputs succeeds.
+    let at_limit = VisualizerInputs {
+        stop_id: StopId::new(1),
+        inputs: (0..MOST_VALUES)
+            .map(|i| VisualizerInput {
+                name: Arc::from(format!("v{i}")),
+                value: VisualizerValue::Value(Box::new(scalar.clone())),
+                path: None,
+            })
+            .collect(),
+    };
+    let walked_ok = env.rt.block_on(async {
+        let mut walk = Walk::new(&env.handle);
+        walk.inputs(&at_limit).await
+    });
+    assert!(walked_ok.iter().all(|w| w.value.is_ok()));
+
+    // MOST_VALUES + 1 triggers the production value-count guard.
+    let over_limit = VisualizerInputs {
+        stop_id: StopId::new(1),
+        inputs: (0..=MOST_VALUES)
+            .map(|i| VisualizerInput {
+                name: Arc::from(format!("v{i}")),
+                value: VisualizerValue::Value(Box::new(scalar.clone())),
+                path: None,
+            })
+            .collect(),
+    };
+    let walked_err = env.rt.block_on(async {
+        let mut walk = Walk::new(&env.handle);
+        walk.inputs(&over_limit).await
+    });
+    assert!(
+        walked_err
+            .last()
+            .and_then(|w| w.value.as_ref().err())
+            .is_some_and(|msg| msg.contains("more than 65536 values")),
+        "expected Walk::inputs to enforce MOST_VALUES"
+    );
 }
 
 proptest! {
     #[test]
-    fn prop_depth_and_value_bounds_enforced(depth in 0usize..=22, extra_items in 0usize..=128) {
-        let deep = nested_host_value(depth);
-        let res = check_host_value_bounds(&deep);
-        if depth > super::super::host_value::MOST_DEPTH {
-            prop_assert!(res.is_err(), "depth {depth} should exceed MOST_DEPTH");
+    fn prop_depth_and_value_bounds_enforced(depth in 0usize..=22, extra_rows in 0u64..=128) {
+        let env = walk_env();
+
+        // 1. Exercise real production `Walk::value` on nested `InspectedValue` presentation chains.
+        let deep = nested_inspected(depth);
+        let depth_res = env.rt.block_on(async {
+            let mut walk = Walk::new(&env.handle);
+            walk.value(deep.type_info.as_ref(), &deep.state, "root", 0).await
+        });
+        if depth > MOST_DEPTH {
+            let err = depth_res.expect_err("depth > MOST_DEPTH must fail in Walk::value");
+            prop_assert!(err.contains("nest more than 16 deep"), "unexpected err: {err}");
         } else {
-            let (d, count) = res.expect("depth within MOST_DEPTH");
-            prop_assert_eq!(d, depth);
-            prop_assert_eq!(count, (depth as u64) + 1);
+            prop_assert_eq!(depth_res, Ok(HostValue::Num(42.0)));
         }
 
-        let near_cap = usize::try_from(super::super::host_value::MOST_VALUES)
-            .expect("MOST_VALUES fits usize")
-            - 64
-            + extra_items;
-        let list = HostValue::List(vec![HostValue::Null; near_cap]);
-        let list_res = check_host_value_bounds(&list);
-        if 1 + (near_cap as u64) > super::super::host_value::MOST_VALUES {
-            prop_assert!(list_res.is_err());
+        // 2. Exercise real production `Walk::value` on `VariableValue::Array` row-list accounting
+        //    near `MOST_VALUES = 65_536` (1 root array node + `rows` outer row lists).
+        let rows = MOST_VALUES - 64 + extra_rows;
+        let arr_state = empty_inner_array_state(rows);
+        let count_res = env.rt.block_on(async {
+            let mut walk = Walk::new(&env.handle);
+            walk.value(None, &arr_state, "grid", 0).await
+        });
+        if 1 + rows > MOST_VALUES {
+            let err = count_res.expect_err("1 + rows > MOST_VALUES must fail in Walk::value");
+            prop_assert!(err.contains("more than 65536 values"), "unexpected err: {err}");
         } else {
-            prop_assert!(list_res.is_ok());
+            prop_assert_eq!(count_res, Ok(HostValue::List(Vec::new())));
         }
     }
 

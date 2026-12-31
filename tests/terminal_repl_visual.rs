@@ -7,6 +7,7 @@
 mod ghostty_vt;
 mod support;
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -304,10 +305,23 @@ fn wait_for_prompt(term: &mut HeadlessTerm, context: &str) {
     );
 }
 
+fn placement_ids(term: &HeadlessTerm) -> BTreeSet<u32> {
+    term.placements().iter().map(|p| p.image_id).collect()
+}
+
+fn new_placement_since(term: &HeadlessTerm, before: &BTreeSet<u32>) -> Option<KittyPlacement> {
+    term.placements()
+        .into_iter()
+        .find(|p| !before.contains(&p.image_id))
+}
+
 fn quit_repl_cleanly(term: &mut HeadlessTerm, child: &mut std::process::Child) {
     term.write_input(b"quit\n").expect("write quit");
     let _ = term.wait_until(
-        |t| t.screen_text().contains("kill it and quit?") || t.screen_text().is_empty(),
+        |t| {
+            t.screen_text().contains("kill it and quit?")
+                || child.try_wait().ok().flatten().is_some()
+        },
         Duration::from_secs(3),
     );
     if term.screen_text().contains("kill it and quit?") {
@@ -456,12 +470,14 @@ fn repl_renders_all_ten_built_in_visualizers_and_metrics_heatmap() {
     ];
 
     for &(renderer, expected_caption) in metrics_cases {
+        let before_ids = placement_ids(&term);
         let gen_before = term.kitty_generation();
         let cmd = format!("draw -r {renderer} m\n");
         term.write_input(cmd.as_bytes()).expect("write draw cmd");
         assert!(
             term.wait_until(
                 |t| t.kitty_generation() > gen_before
+                    && new_placement_since(t, &before_ids).is_some()
                     && t.screen_text().contains(expected_caption)
                     && at_idle_prompt(t),
                 Duration::from_secs(15)
@@ -469,13 +485,9 @@ fn repl_renders_all_ten_built_in_visualizers_and_metrics_heatmap() {
             "built-in `{renderer}` failed to render `{expected_caption}`; screen:\n{}",
             term.screen_text()
         );
-        let placements = term.placements();
-        assert!(
-            !placements.is_empty(),
-            "built-in `{renderer}` produced zero Kitty placements"
-        );
-        let latest = placements.last().expect("latest placement");
-        assert_valid_rgba8_placement(latest, renderer);
+        let added = new_placement_since(&term, &before_ids)
+            .expect("newly placed image for built-in visualizer");
+        assert_valid_rgba8_placement(&added, renderer);
         assert!(
             term.is_primary_screen(),
             "{renderer}: must stay on primary screen"
@@ -556,12 +568,14 @@ fn repl_renders_all_ten_built_in_visualizers_and_metrics_heatmap() {
         ("flame-graph", "4 frames, 200 in all"),
     ];
     for &(renderer, expected_caption) in extra_cases {
+        let before_ids = placement_ids(&term2);
         let gen_before = term2.kitty_generation();
         let cmd = format!("draw -r {renderer} c\n");
         term2.write_input(cmd.as_bytes()).expect("write extra draw");
         assert!(
             term2.wait_until(
                 |t| t.kitty_generation() > gen_before
+                    && new_placement_since(t, &before_ids).is_some()
                     && t.screen_text().contains(expected_caption)
                     && at_idle_prompt(t),
                 Duration::from_secs(15)
@@ -569,9 +583,8 @@ fn repl_renders_all_ten_built_in_visualizers_and_metrics_heatmap() {
             "built-in `{renderer}` failed to render `{expected_caption}`; screen:\n{}",
             term2.screen_text()
         );
-        let placements = term2.placements();
-        let latest = placements.last().expect("extra placement");
-        assert_valid_rgba8_placement(latest, renderer);
+        let added = new_placement_since(&term2, &before_ids).expect("extra placement");
+        assert_valid_rgba8_placement(&added, renderer);
     }
 
     quit_repl_cleanly(&mut term2, &mut child2);
@@ -682,12 +695,14 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
     );
 
     // 1. Inline custom `life` at generation 1 (captures baseline pixels with no previous stop).
+    let before_life1 = placement_ids(&term);
     let gen0 = term.kitty_generation();
     term.write_input(b"draw -r life life\n")
         .expect("draw life gen 1");
     assert!(
         term.wait_until(
             |t| t.kitty_generation() > gen0
+                && new_placement_since(t, &before_life1).is_some()
                 && t.screen_text().contains("generation 1")
                 && at_idle_prompt(t),
             Duration::from_secs(15)
@@ -695,26 +710,21 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         "failed to render inline life gen 1; screen:\n{}",
         term.screen_text()
     );
-    let gen1_rgba = term
-        .placements()
-        .last()
-        .expect("gen1 placement")
-        .rgba
-        .clone();
-    assert_valid_rgba8_placement(
-        term.placements().last().expect("gen1 placement"),
-        "life gen 1",
-    );
+    let gen1_placement = new_placement_since(&term, &before_life1).expect("gen1 placement");
+    assert_valid_rgba8_placement(&gen1_placement, "life gen 1");
+    let gen1_rgba = gen1_placement.rgba;
 
     // 2. Hostile trapping WASM visualizer falls back cleanly to variable text summary.
     term.write_input(b"draw -r trap-demo life\n")
         .expect("draw trap-demo");
     assert!(
         term.wait_until(
-            |t| t.screen_text().contains("trap-demo unavailable") && at_idle_prompt(t),
+            |t| t.screen_text().contains("life = ")
+                && t.screen_text().contains("trap-demo unavailable")
+                && at_idle_prompt(t),
             Duration::from_secs(10)
         ),
-        "trapping wasm must fall back cleanly to summary; screen:\n{}",
+        "trapping wasm must fall back cleanly to variable text summary; screen:\n{}",
         term.screen_text()
     );
 
@@ -823,17 +833,13 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
             |t| !t.is_primary_screen()
                 && t.kitty_generation() > gen_before_ctrl
                 && t.screen_text().contains("highlight=off")
-                && !t.placements().is_empty(),
+                && t.placements().len() == 1,
             Duration::from_secs(15)
         ),
         "failed to enter interactive controls-demo; screen:\n{}",
         term.screen_text()
     );
-    let ctrl_p_before = term
-        .placements()
-        .last()
-        .expect("initial ctrl placement")
-        .clone();
+    let ctrl_p_before = term.placements()[0].clone();
     let ctrl_id_before = ctrl_p_before.image_id;
     let ctrl_rgba_before = ctrl_p_before.rgba;
 
@@ -920,12 +926,14 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         term.screen_text()
     );
 
+    let before_life2 = placement_ids(&term);
     let gen_before_life2 = term.kitty_generation();
     term.write_input(b"draw -r life life\n")
         .expect("draw life gen 2");
     assert!(
         term.wait_until(
             |t| t.kitty_generation() > gen_before_life2
+                && new_placement_since(t, &before_life2).is_some()
                 && t.screen_text().contains("generation 2")
                 && at_idle_prompt(t),
             Duration::from_secs(15)
@@ -933,7 +941,7 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         "failed to draw life gen 2; screen:\n{}",
         term.screen_text()
     );
-    let gen2_placement = term.placements().last().expect("gen2 placement").clone();
+    let gen2_placement = new_placement_since(&term, &before_life2).expect("gen2 placement");
     assert_valid_rgba8_placement(&gen2_placement, "life gen 2");
     assert_ne!(
         gen1_rgba, gen2_placement.rgba,
@@ -952,7 +960,8 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         "expected `previous`-stop orange diff pixels in generation 2 life drawing, found {orange_diff_pixels}"
     );
 
-    // Re-open `cells` on generation 2: prior stop's selection (`life.cells[1311]`) MUST be cleared!
+    // Re-open `cells` on generation 2: wait for the rendered status strip before asserting
+    // that the prior stop's selection (`life.cells[1311]`) was invalidated and did NOT carry over.
     let gen_before_cells2 = term.kitty_generation();
     term.write_input(b"draw -i -r cells life\n")
         .expect("draw -i cells gen 2");
@@ -960,7 +969,9 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         term.wait_until(
             |t| !t.is_primary_screen()
                 && t.kitty_generation() > gen_before_cells2
-                && !t.placements().is_empty(),
+                && !t.placements().is_empty()
+                && t.screen_text().contains("life (cells")
+                && t.screen_text().contains("Click inspect"),
             Duration::from_secs(15)
         ),
         "failed to re-open interactive cells on gen 2; screen:\n{}",
@@ -1001,7 +1012,7 @@ fn dap_and_non_tty_draw_emit_zero_terminal_escapes() {
     let root = manifest_dir();
     let built = compiled_visualizers();
 
-    // 1. `microscope dap` emits zero Kitty/probe escapes on initialize + clean EOF.
+    // 1. `microscope dap` responds cleanly to `initialize` with zero Kitty/probe escapes.
     let mut dap = Command::new(&bin)
         .arg("dap")
         .stdin(Stdio::piped())
@@ -1012,14 +1023,28 @@ fn dap_and_non_tty_draw_emit_zero_terminal_escapes() {
     if let Some(mut stdin) = dap.stdin.take() {
         let init = r#"{"seq":1,"type":"request","command":"initialize","arguments":{"adapterID":"microscope"}}"#;
         let msg = format!("Content-Length: {}\r\n\r\n{init}", init.len());
-        let _ = stdin.write_all(msg.as_bytes());
-        let _ = stdin.flush();
+        stdin
+            .write_all(msg.as_bytes())
+            .expect("write DAP initialize");
+        stdin.flush().expect("flush DAP stdin");
     }
     let dap_out = dap.wait_with_output().expect("wait dap");
+    assert!(
+        dap_out.status.success(),
+        "microscope dap failed with {}; stderr={}",
+        dap_out.status,
+        String::from_utf8_lossy(&dap_out.stderr)
+    );
     assert_contains_no_kitty_or_probe_escapes(&dap_out.stdout, "microscope dap stdout");
     assert_contains_no_kitty_or_probe_escapes(&dap_out.stderr, "microscope dap stderr");
+    let dap_stdout = String::from_utf8_lossy(&dap_out.stdout);
+    assert!(
+        dap_stdout.contains("\"command\":\"initialize\"")
+            && dap_stdout.contains("\"success\":true"),
+        "expected valid DAP initialize response, got:\n{dap_stdout}"
+    );
 
-    // 2. Non-TTY piped `draw` falls back cleanly to text summary with zero Kitty/probe escapes.
+    // 2. Non-TTY piped `draw` (plain and `--json`) falls back cleanly with zero Kitty/probe escapes.
     let life_bin = scratch.path().join("life");
     compile_c_debug_target(&root.join("tests/fixtures/c/life/life.c"), &life_bin, &[]);
     let views_dir = scratch.path().join(".microscope/views");
@@ -1029,8 +1054,8 @@ fn dap_and_non_tty_draw_emit_zero_terminal_escapes() {
         .expect("copy life.views");
     std::fs::copy(&built.life_wasm, views_dir.join("life.wasm")).expect("copy life.wasm");
 
-    let piped = Command::new(&bin)
-        .args([
+    for extra_flag in [None, Some("--json")] {
+        let mut args = vec![
             "debug",
             life_bin.to_str().expect("utf8 life"),
             "--batch",
@@ -1044,24 +1069,38 @@ fn dap_and_non_tty_draw_emit_zero_terminal_escapes() {
             "draw -r life life",
             "-e",
             "quit",
-        ])
-        .env("TERM", "xterm-ghostty")
-        .env("HOME", scratch.path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .expect("run piped batch draw");
-    assert!(
-        piped.status.success(),
-        "piped batch draw failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&piped.stdout),
-        String::from_utf8_lossy(&piped.stderr)
-    );
-    assert_contains_no_kitty_or_probe_escapes(&piped.stdout, "piped batch draw stdout");
-    assert_contains_no_kitty_or_probe_escapes(&piped.stderr, "piped batch draw stderr");
-    let stdout_s = String::from_utf8_lossy(&piped.stdout);
-    assert!(
-        stdout_s.contains("generation 1"),
-        "piped draw must print caption + summary, got:\n{stdout_s}"
-    );
+        ];
+        if let Some(flag) = extra_flag {
+            args.insert(3, flag);
+        }
+        let piped = Command::new(&bin)
+            .args(&args)
+            .env("TERM", "xterm-ghostty")
+            .env("HOME", scratch.path())
+            .env("XDG_CONFIG_HOME", scratch.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run piped batch draw");
+        assert!(
+            piped.status.success(),
+            "piped batch draw ({extra_flag:?}) failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&piped.stdout),
+            String::from_utf8_lossy(&piped.stderr)
+        );
+        assert_contains_no_kitty_or_probe_escapes(&piped.stdout, "piped batch draw stdout");
+        assert_contains_no_kitty_or_probe_escapes(&piped.stderr, "piped batch draw stderr");
+        let stdout_s = String::from_utf8_lossy(&piped.stdout);
+        assert!(
+            stdout_s.contains("generation 1"),
+            "piped draw ({extra_flag:?}) must print caption + summary, got:\n{stdout_s}"
+        );
+        if extra_flag == Some("--json") {
+            assert!(
+                stdout_s.lines().all(|line| line.trim().is_empty()
+                    || serde_json::from_str::<serde_json::Value>(line).is_ok()),
+                "--json output must be valid JSON lines, got:\n{stdout_s}"
+            );
+        }
+    }
 }

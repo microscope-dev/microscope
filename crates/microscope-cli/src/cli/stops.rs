@@ -232,6 +232,10 @@ impl CommandSession {
             output.push_str(&deleted);
         }
 
+        if let (StopReason::Exited(_), Some(ui)) = (reason, ui) {
+            ui.reset_visual_session();
+        }
+
         if let (StopReason::Exited(_), Some(snapshot)) = (reason, &snapshot)
             && let Some(unbound) = format::unbound_breakpoints(&snapshot.breakpoints, renderer)
         {

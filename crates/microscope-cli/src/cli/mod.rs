@@ -279,6 +279,20 @@ impl ReplUi {
                 .blocked
         })
     }
+
+    pub(super) fn invalidate_visual_cache(&self) {
+        self.visual
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invalidate_views();
+    }
+
+    pub(super) fn reset_visual_session(&self) {
+        self.visual
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset_session();
+    }
 }
 
 pub enum RunExit {

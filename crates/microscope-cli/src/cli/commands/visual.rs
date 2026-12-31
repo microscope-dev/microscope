@@ -175,9 +175,17 @@ pub struct ReplVisualState {
 
 impl ReplVisualState {
     /// Invalidates all cached inputs and selection paths when `.views` files
-    /// are reloaded or cleared.
+    /// are reloaded or cleared, or when `set`/`call` mutates inferior state.
     pub fn invalidate_views(&mut self) {
         self.cache.invalidate_views();
+        self.resolved_lookup.clear();
+    }
+
+    /// Clears cache, selection, and cross-stop `previous` history when starting
+    /// a fresh inferior run, switching processes, or after target exit.
+    pub fn reset_session(&mut self) {
+        self.cache.invalidate_views();
+        self.history.clear();
         self.resolved_lookup.clear();
     }
 
@@ -733,12 +741,14 @@ fn format_text_summary_with_caption(
     caption: Option<&str>,
     text_renderer: TextRenderer<'_>,
 ) -> String {
+    let clean_expr = sanitize_terminal_text(expression);
+    let clean_summary = sanitize_terminal_text(summary);
     let header = format_inline_caption(expression, renderer, caption);
     format!(
         "{}\n{} = {}",
         text_renderer.paint(Role::Metadata, header),
-        text_renderer.paint(Role::Name, expression),
-        text_renderer.paint(Role::Value, summary),
+        text_renderer.paint(Role::Name, clean_expr),
+        text_renderer.paint(Role::Value, clean_summary),
     )
 }
 
@@ -749,10 +759,13 @@ fn format_fallback_text(
     problem: Option<&str>,
     text_renderer: TextRenderer<'_>,
 ) -> String {
+    let clean_expr = sanitize_terminal_text(expression);
+    let clean_renderer = sanitize_terminal_text(renderer);
+    let clean_summary = sanitize_terminal_text(summary);
     let base = format!(
         "{} = {}",
-        text_renderer.paint(Role::Name, expression),
-        text_renderer.paint(Role::Value, summary),
+        text_renderer.paint(Role::Name, clean_expr),
+        text_renderer.paint(Role::Value, clean_summary),
     );
     match problem {
         Some(reason) => format!(
@@ -760,7 +773,7 @@ fn format_fallback_text(
             text_renderer.paint(
                 Role::Warning,
                 format!(
-                    "({renderer} unavailable: {})",
+                    "({clean_renderer} unavailable: {})",
                     sanitize_terminal_text(reason)
                 )
             )
@@ -1004,7 +1017,14 @@ impl InteractiveController for DebuggerVisualController {
         match answer.payload {
             Payload::Drawing(drawing) => {
                 let caption = drawing.caption.clone();
-                let scene = resolve_scene(&drawing, &palette)?;
+                let scene = match resolve_scene(&drawing, &palette) {
+                    Ok(scene) => scene,
+                    Err(err) => {
+                        self.controls = controls;
+                        self.last_error = Some(err.to_string());
+                        return Ok(None);
+                    }
+                };
                 self.last_error = None;
                 self.had_successful_draw = true;
                 self.staged_meta.insert(
@@ -1199,169 +1219,5 @@ impl InteractiveController for DebuggerVisualController {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::present::command_specs::command_named;
-    use crate::present::value::draw::DrawInputMeta;
-    use microscope_visual::{ArrayKind, BUILT_IN_VISUALIZERS_WASM};
-
-    #[test]
-    fn parse_draw_args_handles_flags_set_and_expressions() {
-        let spec = command_named("draw").expect("draw spec");
-
-        let plain = parse_draw_args("m", spec).expect("plain");
-        assert_eq!(
-            plain,
-            DrawArgs {
-                interactive: false,
-                renderer: None,
-                set: Vec::new(),
-                expression: "m".to_owned(),
-            }
-        );
-
-        let full = parse_draw_args(
-            "-i -r heatmap --set log=on --set \"Limit, ms=250\" m.misses",
-            spec,
-        )
-        .expect("full");
-        assert!(full.interactive);
-        assert_eq!(full.renderer.as_deref(), Some("heatmap"));
-        assert_eq!(
-            full.set,
-            vec![
-                ("log".to_owned(), "on".to_owned()),
-                ("Limit, ms".to_owned(), "250".to_owned()),
-            ]
-        );
-        assert_eq!(full.expression, "m.misses");
-
-        let sep = parse_draw_args("--renderer=line-plot -- -x + 1", spec).expect("separator");
-        assert_eq!(sep.renderer.as_deref(), Some("line-plot"));
-        assert_eq!(sep.expression, "-x + 1");
-
-        assert!(parse_draw_args("", spec).is_err());
-        assert!(parse_draw_args("-i", spec).is_err());
-        assert!(parse_draw_args("--unknown m", spec).is_err());
-        assert!(parse_draw_args("--set badflag m", spec).is_err());
-    }
-
-    #[test]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "exercises built-in heatmap scene build, controls, and validation"
-    )]
-    fn controller_renders_built_in_heatmap_and_updates_status_on_click() {
-        let engine = VisualEngine::new();
-        let compiled = Arc::new(
-            engine
-                .compile(BUILT_IN_VISUALIZERS_WASM)
-                .expect("compile built-ins"),
-        );
-        let which = compiled.index_of("heatmap").expect("heatmap index");
-
-        let row0 = HostValue::Array {
-            kind: ArrayKind::F64,
-            bytes: [1.0_f64, -2.0_f64, 3.0_f64]
-                .into_iter()
-                .flat_map(f64::to_le_bytes)
-                .collect(),
-        };
-        let row1 = HostValue::Array {
-            kind: ArrayKind::F64,
-            bytes: [-4.0_f64, 5.0_f64, 6.0_f64]
-                .into_iter()
-                .flat_map(f64::to_le_bytes)
-                .collect(),
-        };
-        let inputs = PreparedInputs {
-            meta: vec![DrawInputMeta {
-                name: "values".to_owned(),
-                path: Some("misses".to_owned()),
-                path_offset: None,
-            }],
-            record: vec![("values".to_owned(), HostValue::List(vec![row0, row1]))],
-        };
-
-        let mut ctrl = DebuggerVisualController::new(
-            "m".to_owned(),
-            "heatmap".to_owned(),
-            "built-in".to_owned(),
-            compiled,
-            which,
-            inputs,
-            "{<2 fields>}".to_owned(),
-            None,
-            BTreeMap::new(),
-            vec![
-                Control::Toggle {
-                    name: "log".to_owned(),
-                    now: false,
-                },
-                Control::Slider {
-                    name: "gain".to_owned(),
-                    least: 0.0,
-                    most: 10.0,
-                    now: 5.0,
-                },
-            ],
-            None,
-        );
-
-        let scene = ctrl
-            .build_scene(1, 600.0, 240.0, ThemeMode::Dark)
-            .expect("build scene")
-            .expect("some scene");
-        ctrl.on_frame_activated(1);
-        let (line1, _) = ctrl.status_lines();
-        assert!(
-            line1.contains("2 × 3 cells"),
-            "expected heatmap caption in status, got: {line1}"
-        );
-
-        // Note: heatmap does not declare guest controls, so on_frame_activated replaces
-        // `ctrl.controls` with guest's Answer::controls (empty). Re-seed controls to verify
-        // key cycling and strict validation.
-        ctrl.controls = vec![
-            Control::Toggle {
-                name: "log".to_owned(),
-                now: false,
-            },
-            Control::Slider {
-                name: "gain".to_owned(),
-                least: 0.0,
-                most: 10.0,
-                now: 5.0,
-            },
-        ];
-        assert_eq!(
-            ctrl.on_key(KeyEvent::Char(' '), Some(&scene)),
-            ControllerAction::RedrawFrame
-        );
-        assert_eq!(
-            ctrl.control_values.get("log"),
-            Some(&ControlValue::Bool(true))
-        );
-        assert_eq!(
-            ctrl.on_key(KeyEvent::Tab, Some(&scene)),
-            ControllerAction::RedrawStatus
-        );
-        assert_eq!(ctrl.active_control, 1);
-        assert_eq!(
-            ctrl.on_key(KeyEvent::Char(']'), Some(&scene)),
-            ControllerAction::RedrawFrame
-        );
-        assert_eq!(
-            ctrl.control_values.get("gain"),
-            Some(&ControlValue::Number(6.0))
-        );
-        assert!(
-            ctrl.apply_control_update("gain", ControlValue::Number(99.0))
-                .is_err()
-        );
-        assert!(
-            ctrl.apply_control_update("missing", ControlValue::Bool(true))
-                .is_err()
-        );
-    }
-}
+#[path = "visual_tests.rs"]
+mod tests;
