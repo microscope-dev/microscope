@@ -13,7 +13,8 @@ const LEAST_JUDGED_CPU: u64 = 50_000_000;
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "seconds and percentages need no more precision than f64's"
+    clippy::too_many_lines,
+    reason = "renders exact coverage accounting and remediation hints for legacy and current captures"
 )]
 pub(super) fn coverage(
     profile: &Profile,
@@ -119,9 +120,8 @@ pub(super) fn coverage(
         } else if !kernel_off && sampled_pct < 95.0 && !paused {
             writeln!(
                 out,
-                "Low sampling coverage ({:.0}%, {} lost samples); record with --preset max, \
-                 a higher --rate, or --repeat N for tighter estimates.",
-                sampled_pct, lost
+                "Low sampling coverage ({sampled_pct:.0}%, {lost} lost samples); record with --preset max, \
+                 a higher --rate, or --repeat N for tighter estimates."
             )?;
         }
     }

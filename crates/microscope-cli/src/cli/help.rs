@@ -80,10 +80,10 @@ pub fn describe(command: &Command) -> serde_json::Value {
 /// CLI version, build ID, command names, short descriptions, and the syntax to
 /// request full details) while omitting nested option trees.
 pub fn describe_with_depth(command: &Command, max_depth: Option<usize>) -> serde_json::Value {
-    let mut described = match max_depth {
-        None => describe_command(command, &[]),
-        Some(depth) => describe_compact(command, depth),
-    };
+    let mut described = max_depth.map_or_else(
+        || describe_command(command, &[]),
+        |depth| describe_compact(command, depth),
+    );
     if let Some(object) = described.as_object_mut() {
         object.insert("schema_version".to_owned(), 1.into());
         object.insert("version".to_owned(), microscope_engine::VERSION.into());
@@ -102,10 +102,7 @@ pub fn describe_with_depth(command: &Command, max_depth: Option<usize>) -> serde
 
 fn detail_command(command: &Command) -> String {
     let full = command.get_bin_name().unwrap_or_else(|| command.get_name());
-    let path = full
-        .strip_prefix("microscope")
-        .map(str::trim)
-        .unwrap_or(full);
+    let path = full.strip_prefix("microscope").map_or(full, str::trim);
     if path.is_empty() {
         "microscope help --json".to_owned()
     } else {

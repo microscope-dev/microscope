@@ -382,6 +382,10 @@ fn syscall_options(
         .map_err(|error| anyhow::anyhow!("--syscalls: {error}"))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "sets up config, signal handling, launch/attach, optional self-contained bundling, and output"
+)]
 fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
     anyhow::ensure!(
         !args.web.web || args.continuous.is_none(),

@@ -1195,6 +1195,10 @@ fn untransformed_weight(keys: &Keys<'_>, query: &Query, raw_weight: u64) -> u64 
 
 impl ProfileReportData {
     /// Builds the complete structured report for a single profile or `--base` diff.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "assembles metadata, coverage, runs, functions, diff, and diagnostics"
+    )]
     pub fn build(
         profile: &Profile,
         program: &str,

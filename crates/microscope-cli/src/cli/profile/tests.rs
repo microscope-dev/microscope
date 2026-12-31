@@ -1121,6 +1121,10 @@ fn build_id_separates_reader_and_recorder_and_reports_unknown_for_legacy() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers 1v3, 2v3, metric parity, work normalization, and JSON parity"
+)]
 fn comparison_normalization_metric_time_parity_and_json_diagnostics() {
     let dir = std::env::temp_dir().join(format!(
         "microscope-compare-norm-test-{}",
@@ -1163,10 +1167,14 @@ fn comparison_normalization_metric_time_parity_and_json_diagnostics() {
     let run_cli = |extra: &[&str]| -> String {
         let mut argv = vec!["microscope"];
         argv.extend_from_slice(extra);
-        let args = parse_report(&argv);
+        let parsed = parse_report(&argv);
         let mut out = Vec::new();
-        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
-            .unwrap();
+        super::render::render_report(
+            &parsed,
+            super::super::terminal::ColorChoice::Never,
+            &mut out,
+        )
+        .unwrap();
         String::from_utf8(out).unwrap()
     };
 
@@ -1397,10 +1405,14 @@ fn coverage_message_matches_legacy_scaled_and_fresh_kernel_row_captures() {
     let run = |path: &std::path::Path, extra: &[&str]| -> String {
         let mut argv = vec!["microscope", path.to_str().unwrap()];
         argv.extend_from_slice(extra);
-        let args = parse_report(&argv);
+        let parsed = parse_report(&argv);
         let mut out = Vec::new();
-        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
-            .unwrap();
+        super::render::render_report(
+            &parsed,
+            super::super::terminal::ColorChoice::Never,
+            &mut out,
+        )
+        .unwrap();
         String::from_utf8(out).unwrap()
     };
 
@@ -1449,6 +1461,10 @@ fn coverage_message_matches_legacy_scaled_and_fresh_kernel_row_captures() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers 1s/1s/10s outlier, selection, same-file diff, failures, and legacy"
+)]
 fn inspect_and_select_individual_repetitions_including_outliers_failures_and_legacy() {
     use microscope_engine::profiler::RunMeta;
 
@@ -1528,10 +1544,14 @@ fn inspect_and_select_individual_repetitions_including_outliers_failures_and_leg
     let run_cli = |extra: &[&str]| -> String {
         let mut argv = vec!["microscope", multi_path.to_str().unwrap()];
         argv.extend_from_slice(extra);
-        let args = parse_report(&argv);
+        let parsed = parse_report(&argv);
         let mut out = Vec::new();
-        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
-            .unwrap();
+        super::render::render_report(
+            &parsed,
+            super::super::terminal::ColorChoice::Never,
+            &mut out,
+        )
+        .unwrap();
         String::from_utf8(out).unwrap()
     };
 
@@ -1613,6 +1633,10 @@ fn inspect_and_select_individual_repetitions_including_outliers_failures_and_leg
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers display, focus on both aliases, diff, and JSON schema"
+)]
 fn shared_code_symbol_aliases_display_focus_diff_and_json_count_once() {
     use microscope_engine::profiler::{
         SYMBOL_ALIASES_SETTING, SymbolAliasGroup, merge_symbol_aliases,
@@ -1667,10 +1691,14 @@ fn shared_code_symbol_aliases_display_focus_diff_and_json_count_once() {
     let run_cli = |extra: &[&str]| -> String {
         let mut argv = vec!["microscope"];
         argv.extend_from_slice(extra);
-        let args = parse_report(&argv);
+        let parsed = parse_report(&argv);
         let mut out = Vec::new();
-        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
-            .unwrap();
+        super::render::render_report(
+            &parsed,
+            super::super::terminal::ColorChoice::Never,
+            &mut out,
+        )
+        .unwrap();
         String::from_utf8(out).unwrap()
     };
 

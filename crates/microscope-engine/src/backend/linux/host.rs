@@ -571,8 +571,10 @@ impl BenchPmuGuard {
 }
 
 /// Opportunistically opens Linux hardware `cycles` and `instructions` counters
-/// for `pid` (including descendants via `INHERIT`). Never fabricates zeros when
-/// counters are unavailable; returns a concrete unavailability reason instead.
+/// for `pid` (including descendants via `INHERIT`).
+///
+/// Never fabricates zeros when counters are unavailable; returns a concrete
+/// unavailability reason instead.
 #[must_use]
 pub fn open_bench_pmu(pid: u32) -> (Option<BenchPmuGuard>, Option<String>) {
     use super::perf::sys;

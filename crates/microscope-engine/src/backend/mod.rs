@@ -144,7 +144,7 @@ pub fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read as _;
     let mut file = std::fs::File::open(path)?;
     let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
-    let mut buf = [0_u8; 64 * 1024];
+    let mut buf = [0_u8; 8 * 1024];
     loop {
         let read = file.read(&mut buf)?;
         if read == 0 {

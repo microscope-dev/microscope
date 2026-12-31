@@ -58,7 +58,6 @@ fn non_negative_threshold(text: &str) -> Result<f64, String> {
 
 #[derive(Debug, clap::Args)]
 #[command(after_help = BENCH_EXAMPLES)]
-#[expect(clippy::struct_excessive_bools, reason = "independent CLI flags")]
 pub struct BenchArgs {
     /// Baseline executable (or command string) to compare against.
     #[arg(long, value_name = "PROGRAM", help_heading = "Targets")]

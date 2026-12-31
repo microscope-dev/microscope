@@ -239,10 +239,8 @@ fn run_single_invocation(
         _ => None,
     };
 
-    let (cycles, instructions, pmu_read_reason) = match pmu_guard {
-        Some(guard) => guard.read(),
-        None => (None, None, pmu_open_reason),
-    };
+    let (cycles, instructions, pmu_read_reason) =
+        pmu_guard.map_or((None, None, pmu_open_reason), |guard| guard.read());
 
     let stdout = stdout_thread.join().unwrap_or_default();
     let stderr = stderr_thread.join().unwrap_or_default();
@@ -789,14 +787,14 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             }
 
             let paired_wall_pct_change = if exclusion_reason.is_none() {
-                match paired_pct_change(base_m.wall_ns, cand_m.wall_ns) {
-                    Some(pct) => Some(pct),
-                    None => {
+                paired_pct_change(base_m.wall_ns, cand_m.wall_ns).map_or_else(
+                    || {
                         exclusion_reason =
                             Some(format!("pair {pair_num}: baseline wall time was 0 ns"));
                         None
-                    }
-                }
+                    },
+                    Some,
+                )
             } else {
                 None
             };
@@ -1027,6 +1025,10 @@ fn fmt_ns(ns: f64) -> String {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "formats summary header, per-candidate tables, verdicts, and optional profile diff"
+)]
 pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
     writeln!(
         out,
@@ -1134,16 +1136,18 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
         writeln!(out)?;
 
         if let Some(pct) = s.paired_wall_pct_median {
-            let ci_text = match &s.paired_wall_pct_ci {
-                Some(ci) => format!(
-                    "95% interval [{:+.2}%, {:+.2}%] ({}; achieved {:.1}%)",
-                    ci.low_pct,
-                    ci.high_pct,
-                    ci.method,
-                    ci.achieved_coverage * 100.0
-                ),
-                None => "95% interval unavailable (< 6 usable pairs)".to_owned(),
-            };
+            let ci_text = s.paired_wall_pct_ci.as_ref().map_or_else(
+                || "95% interval unavailable (< 6 usable pairs)".to_owned(),
+                |ci| {
+                    format!(
+                        "95% interval [{:+.2}%, {:+.2}%] ({}; achieved {:.1}%)",
+                        ci.low_pct,
+                        ci.high_pct,
+                        ci.method,
+                        ci.achieved_coverage * 100.0
+                    )
+                },
+            );
             writeln!(out, "Paired wall-time change  {pct:+.2}%    {ci_text}")?;
         }
         writeln!(
@@ -1176,7 +1180,6 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
                 crate::present::table::Column::left("function (sampled estimate)"),
             ]);
             for row in &exp.top_changes {
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds as ms/s")]
                 let sign = if row.delta_own_ns < 0 { "-" } else { "+" };
                 #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
                 let delta_abs = fmt_ns(row.delta_own_ns.unsigned_abs() as f64);
@@ -1223,6 +1226,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "end-to-end trust test matrix")]
     fn end_to_end_bench_self_slowdown_broken_candidate_and_replay_order() {
         let dir = std::env::temp_dir().join(format!("microscope-bench-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

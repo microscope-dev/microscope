@@ -330,7 +330,7 @@ fn spread_stats(values: &[u64]) -> (f64, Option<f64>, u64, u64, f64) {
     } else {
         let a = sorted.get(mid - 1).copied().unwrap_or(0) as f64;
         let b = sorted.get(mid).copied().unwrap_or(0) as f64;
-        (a + b) / 2.0
+        f64::midpoint(a, b)
     };
     (mean, stddev, min, max, median)
 }
@@ -388,47 +388,50 @@ impl RunSpread {
             None
         };
 
-        if let Some(values) = candidate_values.filter(|v| v.len() == runs) {
-            let (mean, stddev, min, max, median) = spread_stats(&values);
-            Self {
-                runs,
-                unit: unit.to_owned(),
-                per_run_available: true,
-                unavailable_reason: None,
-                values,
-                total,
-                mean,
-                stddev,
-                min: Some(min),
-                max: Some(max),
-                median: Some(median),
-            }
-        } else {
-            let reason = if thread_filtered {
-                "per-run spread is unavailable when filtered by thread or process".to_owned()
-            } else if selected_event.is_some() {
-                format!(
-                    "per-run spread is unavailable for secondary event metric {unit}; aggregate totals are divided by run count without substituting primary-event variance"
-                )
-            } else {
-                format!(
-                    "per-run {unit} were not recorded separately in this capture; time variance is not substituted"
-                )
-            };
-            Self {
-                runs,
-                unit: unit.to_owned(),
-                per_run_available: false,
-                unavailable_reason: Some(reason),
-                values: Vec::new(),
-                total,
-                mean: total as f64 / runs as f64,
-                stddev: None,
-                min: None,
-                max: None,
-                median: None,
-            }
-        }
+        candidate_values.filter(|v| v.len() == runs).map_or_else(
+            || {
+                let reason = if thread_filtered {
+                    "per-run spread is unavailable when filtered by thread or process".to_owned()
+                } else if selected_event.is_some() {
+                    format!(
+                        "per-run spread is unavailable for secondary event metric {unit}; aggregate totals are divided by run count without substituting primary-event variance"
+                    )
+                } else {
+                    format!(
+                        "per-run {unit} were not recorded separately in this capture; time variance is not substituted"
+                    )
+                };
+                Self {
+                    runs,
+                    unit: unit.to_owned(),
+                    per_run_available: false,
+                    unavailable_reason: Some(reason),
+                    values: Vec::new(),
+                    total,
+                    mean: total as f64 / runs as f64,
+                    stddev: None,
+                    min: None,
+                    max: None,
+                    median: None,
+                }
+            },
+            |values| {
+                let (mean, stddev, min, max, median) = spread_stats(&values);
+                Self {
+                    runs,
+                    unit: unit.to_owned(),
+                    per_run_available: true,
+                    unavailable_reason: None,
+                    values,
+                    total,
+                    mean,
+                    stddev,
+                    min: Some(min),
+                    max: Some(max),
+                    median: Some(median),
+                }
+            },
+        )
     }
 }
 
@@ -811,7 +814,8 @@ impl ComparisonAnalysis {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "coverage percentage comparison needs no more precision than f64's"
+    clippy::too_many_lines,
+    reason = "checks all recorded compatibility dimensions between base and current captures"
 )]
 fn collect_compatibility(
     base: &Profile,

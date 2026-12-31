@@ -1033,6 +1033,10 @@ fn processor(
     clippy::too_many_arguments,
     reason = "collects recording session metadata into Capture settings in one place"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "records all capture metadata settings in one place"
+)]
 fn settings(
     processor: &mut record::Processor,
     options: &RecordOptions,

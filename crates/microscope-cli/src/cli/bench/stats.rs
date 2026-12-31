@@ -238,9 +238,7 @@ pub fn quantile_sorted(sorted: &[f64], p: f64) -> f64 {
     }
     #[expect(
         clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "sample counts fit cleanly in usize/f64"
+        reason = "sample counts fit cleanly in f64"
     )]
     let pos = p.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
     #[expect(
@@ -250,10 +248,14 @@ pub fn quantile_sorted(sorted: &[f64], p: f64) -> f64 {
     )]
     let lo = pos.floor() as usize;
     let hi = (lo + 1).min(sorted.len() - 1);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "sample indices fit cleanly in f64"
+    )]
     let frac = pos - lo as f64;
     let a = sorted.get(lo).copied().unwrap_or(0.0);
     let b = sorted.get(hi).copied().unwrap_or(0.0);
-    a + (b - a) * frac
+    (b - a).mul_add(frac, a)
 }
 
 #[must_use]
@@ -298,32 +300,33 @@ pub fn median_confidence_interval_95(values: &[f64]) -> Option<ConfidenceInterva
     }
     sorted.sort_by(f64::total_cmp);
 
-    // Compute exact binomial lower tail P(Bin(n, 0.5) <= k) using log-space or
-    // stable recurrence so it stays exact for arbitrarily large n.
-    let mut log_n_fact = 0.0_f64;
+    // Compute exact binomial lower tail P(Bin(n, 0.5) <= k) using log-space
+    // recurrence so it stays exact for arbitrarily large n.
+    let mut ln_total_fact = 0.0_f64;
     for i in 2..=n {
         #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
         {
-            log_n_fact += (i as f64).ln();
+            ln_total_fact += (i as f64).ln();
         }
     }
+    #[expect(clippy::cast_precision_loss, reason = "sample count fits in f64")]
     let log_half_n = -(n as f64) * std::f64::consts::LN_2;
 
     let mut cumulative = 0.0_f64;
     let mut chosen_k = 0usize;
     let mut achieved_tail = 0.0_f64;
-    let mut log_k_fact = 0.0_f64;
-    let mut log_nk_fact = log_n_fact;
+    let mut ln_chosen_fact = 0.0_f64;
+    let mut ln_rem_fact = ln_total_fact;
 
     for k in 0..=n / 2 {
         if k > 0 {
             #[expect(clippy::cast_precision_loss, reason = "factorial log fit")]
             {
-                log_k_fact += (k as f64).ln();
-                log_nk_fact -= ((n - k + 1) as f64).ln();
+                ln_chosen_fact += (k as f64).ln();
+                ln_rem_fact -= ((n - k + 1) as f64).ln();
             }
         }
-        let pmf = (log_n_fact - log_k_fact - log_nk_fact + log_half_n).exp();
+        let pmf = (ln_total_fact - ln_chosen_fact - ln_rem_fact + log_half_n).exp();
         let next = cumulative + pmf;
         if next <= 0.025 {
             chosen_k = k + 1;
@@ -344,7 +347,7 @@ pub fn median_confidence_interval_95(values: &[f64]) -> Option<ConfidenceInterva
         low_pct,
         high_pct,
         nominal_level: 0.95,
-        achieved_coverage: (1.0 - 2.0 * achieved_tail).clamp(0.0, 1.0),
+        achieved_coverage: 2.0_f64.mul_add(-achieved_tail, 1.0).clamp(0.0, 1.0),
         method: "exact_binomial_sign_test_95".to_owned(),
     })
 }
@@ -572,15 +575,15 @@ mod tests {
         let identical: Vec<PairObservation> = order
             .iter()
             .enumerate()
-            .map(|(i, &o)| make_pair(i as u32 + 1, o, 100_000_000, 100_000_000))
+            .map(|(i, &o)| make_pair(u32::try_from(i).unwrap() + 1, o, 100_000_000, 100_000_000))
             .collect();
         let stats = evaluate_pairs(&identical, 2.0);
         assert_eq!(stats.ab_pairs, 15);
         assert_eq!(stats.ba_pairs, 15);
-        assert_eq!(stats.paired_wall_pct_median, Some(0.0));
+        assert!(stats.paired_wall_pct_median.unwrap().abs() < 1e-12);
         let ci = stats.paired_wall_pct_ci.as_ref().unwrap();
-        assert_eq!(ci.low_pct, 0.0);
-        assert_eq!(ci.high_pct, 0.0);
+        assert!(ci.low_pct.abs() < 1e-12);
+        assert!(ci.high_pct.abs() < 1e-12);
         assert_eq!(stats.verdict, Verdict::PracticallyEquivalent);
 
         // Noisy alternating ±10% self-comparison is Inconclusive (exposes noise).
@@ -589,7 +592,7 @@ mod tests {
             .enumerate()
             .map(|(i, &o)| {
                 let after = if i % 2 == 0 { 110_000_000 } else { 90_000_000 };
-                make_pair(i as u32 + 1, o, 100_000_000, after)
+                make_pair(u32::try_from(i).unwrap() + 1, o, 100_000_000, after)
             })
             .collect();
         let noisy_stats = evaluate_pairs(&noisy, 2.0);
@@ -603,7 +606,7 @@ mod tests {
         let faster: Vec<PairObservation> = order
             .iter()
             .enumerate()
-            .map(|(i, &o)| make_pair(i as u32 + 1, o, 100_000_000, 80_000_000))
+            .map(|(i, &o)| make_pair(u32::try_from(i).unwrap() + 1, o, 100_000_000, 80_000_000))
             .collect();
         let s_fast = evaluate_pairs(&faster, 2.0);
         assert!((s_fast.paired_wall_pct_median.unwrap() - (-20.0)).abs() < 1e-9);
@@ -614,7 +617,7 @@ mod tests {
         let slower: Vec<PairObservation> = order
             .iter()
             .enumerate()
-            .map(|(i, &o)| make_pair(i as u32 + 1, o, 80_000_000, 100_000_000))
+            .map(|(i, &o)| make_pair(u32::try_from(i).unwrap() + 1, o, 80_000_000, 100_000_000))
             .collect();
         let s_slow = evaluate_pairs(&slower, 2.0);
         assert!((s_slow.paired_wall_pct_median.unwrap() - 25.0).abs() < 1e-9);
@@ -628,7 +631,7 @@ mod tests {
         let mut pairs: Vec<PairObservation> = order
             .iter()
             .enumerate()
-            .map(|(i, &o)| make_pair(i as u32 + 1, o, 100_000_000, 50_000_000))
+            .map(|(i, &o)| make_pair(u32::try_from(i).unwrap() + 1, o, 100_000_000, 50_000_000))
             .collect();
         pairs[4].usable = false;
         pairs[4].candidate.check_ok = false;

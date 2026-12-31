@@ -646,11 +646,11 @@ pub(super) fn bundle_portable_code(
             digest: digest_hex,
             arch: match target.architecture {
                 Architecture::Aarch64 => "aarch64".to_owned(),
-                _ => "x86_64".to_owned(),
+                Architecture::X86_64 => "x86_64".to_owned(),
             },
             os: match target.os {
                 TargetOs::Macos => "macos".to_owned(),
-                _ => "linux".to_owned(),
+                TargetOs::Linux => "linux".to_owned(),
             },
             spans: portable_spans,
         });
