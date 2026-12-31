@@ -89,6 +89,8 @@ pub struct ProfileReportData {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shared_code_aliases: Vec<microscope_engine::profiler::SymbolAliasGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffReport>,
 }
 
@@ -1339,6 +1341,7 @@ impl ProfileReportData {
             warnings,
             diagnostics,
             shared_code_aliases,
+            portable: profile.portable_manifest(),
             diff,
         })
     }

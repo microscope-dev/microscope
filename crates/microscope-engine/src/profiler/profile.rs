@@ -42,6 +42,15 @@ impl Profile {
     pub fn into_capture(self) -> Capture {
         std::sync::Arc::unwrap_or_clone(self.capture)
     }
+
+    #[must_use]
+    pub fn portable_manifest(&self) -> Option<serde_json::Value> {
+        super::portable::portable_manifest(self)
+    }
+
+    pub fn bundle_portable_code(&mut self, include_source: bool) -> super::PortableManifest {
+        super::portable::bundle_portable_code(self, include_source)
+    }
 }
 
 impl Profile {

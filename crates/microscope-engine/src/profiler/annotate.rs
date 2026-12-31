@@ -200,6 +200,21 @@ impl Profile {
         syntax: AssemblySyntax,
         stalls: bool,
     ) -> Result<Disassembly, String> {
+        self.disassemble_with_binaries(query, name, syntax, stalls, &[])
+    }
+
+    /// Like [`Self::disassemble_weighted`], searching `binaries` (files or
+    /// directories) by content digest or build ID when recorded binaries have
+    /// been relocated, and falling back to embedded portable code for
+    /// `--self-contained` captures.
+    pub fn disassemble_with_binaries(
+        &self,
+        query: &Query,
+        name: &str,
+        syntax: AssemblySyntax,
+        stalls: bool,
+        binaries: &[std::path::PathBuf],
+    ) -> Result<Disassembly, String> {
         let keys = self.keys(Granularity::Address);
         let capture = &self.capture;
         let base_query = selection(query);
@@ -225,7 +240,7 @@ impl Profile {
             self.apply_instruction_weights(query, &keys, &shown, module, &mut addresses, stalls);
 
         let (mut code, unlined) =
-            self.decode_module_object(name, module, addresses, syntax, weights)?;
+            self.decode_module_object(name, module, addresses, syntax, weights, binaries)?;
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
         code.unlined = unlined;
@@ -363,11 +378,13 @@ impl Profile {
         addresses: BTreeMap<u64, (u64, u64)>,
         syntax: AssemblySyntax,
         weights: InstructionWeights,
+        binaries: &[std::path::PathBuf],
     ) -> Result<(Disassembly, Option<String>), String> {
         let record = self.capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
         })?;
         let path = self.capture.string(record.path).to_owned();
+        let build_id = (record.build_id != NONE).then(|| self.capture.string(record.build_id));
         if record.digest == [0; 16] {
             if let Some(decoded) = crate::backend::with_system_cached_object(&path, |file| {
                 decode(file, path.clone(), addresses.clone(), syntax, weights)
@@ -384,21 +401,29 @@ impl Profile {
             ));
         }
 
-        let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
-            .map_err(|error| format!("{path} cannot be read: {error}"))?;
-        if digest != record.digest {
-            return Err(format!("{path} has changed since it was recorded"));
+        if binaries.is_empty()
+            && let Some(embedded) = super::portable::decode_portable_module(
+                self,
+                &path,
+                record.digest,
+                addresses.clone(),
+                syntax,
+                weights,
+            )
+        {
+            return embedded;
         }
+
+        let (resolved_path, opened, len, digest) =
+            super::portable::resolve_module_binary(&path, build_id, record.digest, name, binaries)?;
 
         let mut decoded = {
             let cache = crate::debug_info::elf_file::read_cache(&opened, len);
             let file = crate::debug_info::macho::parse_native_read_ref(&cache)
-                .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-            decode(&file, path.clone(), addresses, syntax, weights)?
+                .map_err(|error| format!("{resolved_path} cannot be parsed: {error}"))?;
+            decode(&file, resolved_path.clone(), addresses, syntax, weights)?
         };
-        let unlined = place_lines_file(&path, &opened, len, digest, &mut decoded).err();
+        let unlined = place_lines_file(&resolved_path, &opened, len, digest, &mut decoded).err();
         Ok((decoded, unlined))
     }
 
@@ -545,14 +570,14 @@ fn divide_own_weights(
     true
 }
 
-struct TextSymbolSpan<'a> {
-    start: u64,
-    size: u64,
-    section_index: object::SectionIndex,
-    name: &'a str,
+pub(super) struct TextSymbolSpan<'a> {
+    pub(super) start: u64,
+    pub(super) size: u64,
+    pub(super) section_index: object::SectionIndex,
+    pub(super) name: &'a str,
 }
 
-fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
+pub(super) fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
 ) -> Vec<TextSymbolSpan<'data>> {
     let is_macho = file.format() == object::BinaryFormat::MachO;
@@ -603,7 +628,7 @@ fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
     out
 }
 
-fn read_symbol_code<'data, R: object::ReadRef<'data>>(
+pub(super) fn read_symbol_code<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
     span: &TextSymbolSpan<'_>,
 ) -> Option<Vec<u8>> {
@@ -615,7 +640,7 @@ fn read_symbol_code<'data, R: object::ReadRef<'data>>(
         .map(<[u8]>::to_vec)
 }
 
-fn target_for_object<'data, R: object::ReadRef<'data>>(
+pub(super) fn target_for_object<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
 ) -> TargetDescription {
     let os = match file.format() {
@@ -645,7 +670,7 @@ fn target_for_object<'data, R: object::ReadRef<'data>>(
 ///
 /// The weight stays where another instruction may have led there: after a call or a jump, and
 /// at a jump's target. It also stays on a `rep` instruction, which is interrupted midway.
-fn move_weight_back(
+pub(super) fn move_weight_back(
     instructions: &mut [InstructionCost],
     flows: &[ControlFlow],
     targets: &BTreeSet<u64>,
@@ -717,7 +742,7 @@ impl CodeSource for SliceCodeSource<'_> {
     }
 }
 
-fn decode_symbol_block(
+pub(super) fn decode_symbol_block(
     span: &TextSymbolSpan<'_>,
     code: &[u8],
     decoder: &mut dyn InstructionDecoder,
@@ -795,6 +820,14 @@ fn decode_symbol_block(
     }
 
     Ok((block, block_flows))
+}
+
+pub(super) fn resolve_branch_targets_pub(
+    all_spans: &[TextSymbolSpan<'_>],
+    blocks: &mut [CodeBlock],
+    pending_targets: Vec<(usize, usize, u64)>,
+) {
+    resolve_branch_targets(all_spans, blocks, pending_targets);
 }
 
 fn resolve_branch_targets(
@@ -1021,7 +1054,7 @@ fn sort_inlined_blocks(blocks: &mut [CodeBlock], target_names: &std::collections
     });
 }
 
-fn place_lines_file(
+pub(super) fn place_lines_file(
     path: &str,
     file: &std::fs::File,
     len: u64,

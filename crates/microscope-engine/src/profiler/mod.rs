@@ -9,7 +9,9 @@ mod frame_pointers;
 mod interpreted;
 mod jit;
 pub mod ladder;
+mod portable;
 pub use crate::target::{perf_decode, perf_types};
+pub use portable::{PortableManifest, PortableModuleSummary, PortableOmittedModule};
 pub(crate) mod probes;
 mod record;
 

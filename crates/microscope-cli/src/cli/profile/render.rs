@@ -1210,7 +1210,7 @@ fn disassemble_report(
         ..microscope_engine::profiler::Query::default()
     };
     let mut current = profile
-        .disassemble_weighted(&query, symbol, syntax, stalls)
+        .disassemble_with_binaries(&query, symbol, syntax, stalls, &args.binaries)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     scale.scale_disassembly(&mut current);
     let base_sym = args.base_symbol.as_deref().unwrap_or(symbol);
@@ -1222,7 +1222,7 @@ fn disassemble_report(
                 event: base_event,
                 ..query.clone()
             };
-            base.disassemble_weighted(&base_query, base_sym, syntax, stalls)
+            base.disassemble_with_binaries(&base_query, base_sym, syntax, stalls, &args.binaries)
                 .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
         })
         .transpose()?;

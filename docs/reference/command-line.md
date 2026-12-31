@@ -150,6 +150,8 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
   - `now`: From the debug information on this host, as the recording ends.
   - `later`: Wherever the profile is opened, from the modules' build ids: this host keeps only build ids and addresses.
 - `--report`: Print the summary report to standard output once the recording ends.
+- `--self-contained`: Bundle machine code and line annotations for sampled functions inside the `.usprof` file so annotated disassembly works offline after this machine or temporary build disappears. Source file text is omitted unless `--include-source` is also passed.
+- `--include-source`: Requires `--self-contained`. Also embed referenced source file text alongside bundled disassembly metadata.
 
 **Sampling**
 
@@ -634,6 +636,7 @@ microscope profile [OPTIONS] [FILE]
 **Target**
 
 - `--run <ID|DIR>`: Summarize the profile of a local `microscope run` (defaults to the latest run when no ID or directory is given).
+- `--binary <PATH>`: Relocated executable or directory to match by digest or build ID when disassembling a profile whose recorded binary path is gone (repeatable).
 
 **View**
 

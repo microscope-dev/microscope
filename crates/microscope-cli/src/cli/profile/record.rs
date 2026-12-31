@@ -470,7 +470,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         }),
     };
 
-    let (profile, code, run_count) = if let Some(pid) = attached {
+    let (mut profile, code, run_count) = if let Some(pid) = attached {
         let attachment = microscope_engine::profiler::record_attached(pid, &options, &mut watch)?;
         (attachment.profile, 0, 1)
     } else {
@@ -478,6 +478,23 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
     };
 
     drop(cut_writer);
+    if args.self_contained {
+        let manifest = profile.bundle_portable_code(args.include_source);
+        eprintln!(
+            "microscope: bundled portable disassembly for {} module(s) ({} bytes; {} omitted; source text: {})",
+            manifest.included.len(),
+            manifest.total_code_bytes,
+            manifest.omitted.len(),
+            if manifest.source_text_included {
+                format!(
+                    "{} file(s), {} bytes",
+                    manifest.source_files_included, manifest.total_source_bytes
+                )
+            } else {
+                "omitted (pass --include-source to embed)".to_owned()
+            }
+        );
+    }
     write_record_output(args, &profile, &debug_files, continuous, run_count)?;
     Ok(code)
 }

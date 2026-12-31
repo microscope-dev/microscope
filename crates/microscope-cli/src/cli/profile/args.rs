@@ -407,6 +407,22 @@ pub struct RecordArgs {
     #[arg(long, value_name = "ERRNOS", help_heading = "System calls")]
     pub(super) save_on_errno: Option<String>,
 
+    /// Bundle machine code and line annotations for sampled functions inside
+    /// the `.usprof` file so annotated disassembly works offline after this
+    /// machine or temporary build disappears. Source file text is omitted unless
+    /// `--include-source` is also passed.
+    #[arg(long = "self-contained", help_heading = "Output")]
+    pub(super) self_contained: bool,
+
+    /// Requires `--self-contained`. Also embed referenced source file text
+    /// alongside bundled disassembly metadata.
+    #[arg(
+        long = "include-source",
+        requires = "self_contained",
+        help_heading = "Output"
+    )]
+    pub(super) include_source: bool,
+
     #[command(flatten)]
     pub web: crate::web::WebOptArgs,
 
@@ -486,6 +502,11 @@ pub struct ReportArgs {
     /// Compare absolute costs against this profile.
     #[arg(long, value_name = "FILE", help_heading = "View")]
     pub(super) base: Option<PathBuf>,
+
+    /// Relocated executable or directory to match by digest or build ID when
+    /// disassembling a profile whose recorded binary path is gone (repeatable).
+    #[arg(long = "binary", value_name = "PATH", help_heading = "Target")]
+    pub(super) binaries: Vec<PathBuf>,
 
     /// Work count completed by this recording (for example items or requests);
     /// divides reported costs to compare cost per unit of work.
@@ -879,6 +900,7 @@ impl ReportArgs {
         Self {
             file: Some(file),
             base: None,
+            binaries: Vec::new(),
             work: None,
             base_work: None,
             tree: false,
