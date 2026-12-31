@@ -1,7 +1,7 @@
 //! Bounded follow-up profiling and multi-candidate ranking for `microscope bench`.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -12,9 +12,9 @@ use microscope_engine::profiler::{
     HwCounters, KernelStacks, Preset, Profile, RecordOptions, Watch, record_watched,
 };
 
-use super::args::BenchEnvVar;
+use super::args::{BenchEnvVar, ShellSpec};
 use super::report::{CandidateBenchReport, PhaseFailure};
-use super::runner::{MAX_DIAGNOSTIC_STDERR_BYTES, next_temp_seq, run_validator};
+use super::runner::{MAX_DIAGNOSTIC_STDERR_BYTES, TargetExec, next_temp_seq, run_validator};
 use super::stats::Verdict;
 
 pub enum FollowupOutcome {
@@ -31,7 +31,8 @@ pub enum FollowupOutcome {
     reason = "runs bounded follow-up profiling with optional timeout, exit-status checks, and output validation"
 )]
 pub fn record_followup_profile(
-    program: &Path,
+    target: &TargetExec,
+    shell: &ShellSpec,
     role: &str,
     command_label: &str,
     shared_args: &[String],
@@ -57,8 +58,7 @@ pub fn record_followup_profile(
         std::process::id()
     ));
 
-    let mut cmd = Command::new(program);
-    cmd.args(shared_args);
+    let mut cmd = target.build_base_command(shell, shared_args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -313,10 +313,12 @@ pub fn summarize_overall(
         if beats_all {
             return (
                 Verdict::Faster,
-                Some(cand.candidate.command.clone()),
+                Some(cand.candidate.display().to_owned()),
                 Some(format!(
                     "{} has a non-overlapping 95% interval [{:+.2}%, {:+.2}%] strictly below every other contender.",
-                    cand.candidate.command, best_ci.low_pct, best_ci.high_pct
+                    cand.candidate.display(),
+                    best_ci.low_pct,
+                    best_ci.high_pct
                 )),
             );
         }
@@ -338,15 +340,17 @@ pub fn summarize_overall(
             .filter_map(|other| match other.stats.paired_wall_pct_ci.as_ref() {
                 Some(other_ci) if leader_ci.high_pct >= other_ci.low_pct => Some(format!(
                     "{} [{:+.2}%, {:+.2}%]",
-                    other.candidate.command, other_ci.low_pct, other_ci.high_pct
+                    other.candidate.display(),
+                    other_ci.low_pct,
+                    other_ci.high_pct
                 )),
-                None => Some(format!("{} (no 95% interval)", other.candidate.command)),
+                None => Some(format!("{} (no 95% interval)", other.candidate.display())),
                 Some(_) => None,
             })
             .collect();
         format!(
             "Declining to name a single winner: leading candidate {} [{:+.2}%, {:+.2}%] overlaps with {}.",
-            leader.candidate.command,
+            leader.candidate.display(),
             leader_ci.low_pct,
             leader_ci.high_pct,
             overlaps.join(", ")

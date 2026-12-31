@@ -6,11 +6,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use clap::Parser as _;
 use microscope_engine::profiler::Profile;
 
-use super::args::BenchArgs;
+use super::args::{BenchArgs, ShellSpec};
+use super::export::{render_ci_bar, write_markdown, write_text_styled};
 use super::report::{CandidateBenchReport, ExecutableIdentity, explain_profile_diff, write_text};
 use super::runner::{
-    MAX_CALIBRATION_WORK_COUNT, calibrate_all_builds, compare_batch_outputs, execute_bench,
-    framed_batch_sha256, measure_side, summarize_overall,
+    MAX_CALIBRATION_WORK_COUNT, TargetExec, calibrate_all_builds, compare_batch_outputs,
+    execute_bench, framed_batch_sha256, measure_side, summarize_overall,
 };
 use super::stats::{
     ConfidenceInterval, PairOrder, PairedComparisonStats, SideMeasurement, Verdict,
@@ -65,6 +66,7 @@ fn synthetic_candidate(
     CandidateBenchReport {
         candidate_index: index,
         candidate: ExecutableIdentity {
+            display_name: None,
             command: name.to_owned(),
             resolved_path: None,
             sha256: None,
@@ -263,10 +265,25 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
 
         for order in ["AB", "BA"] {
             let _ = std::fs::remove_file(&counter_file);
-            let base_m =
-                measure_side(&good, "baseline", 4, &[], None, &[], &[], None, true, None).unwrap();
+            let good_exec = TargetExec::Direct(good.clone());
+            let flaky_exec = TargetExec::Direct(flaky.clone());
+            let base_m = measure_side(
+                &good_exec,
+                &ShellSpec::None,
+                "baseline",
+                4,
+                &[],
+                None,
+                &[],
+                &[],
+                None,
+                true,
+                None,
+            )
+            .unwrap();
             let cand_m = measure_side(
-                &flaky,
+                &flaky_exec,
+                &ShellSpec::None,
                 "candidate",
                 4,
                 &[],
@@ -291,7 +308,8 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             // Same check with a custom --validator: later passing invocations cannot hide failure.
             let _ = std::fs::remove_file(&counter_file);
             let val_m = measure_side(
-                &flaky,
+                &flaky_exec,
+                &ShellSpec::None,
                 "candidate",
                 4,
                 &[],
@@ -1268,6 +1286,189 @@ fn bench_multi_candidate_declines_winner_on_overlapping_intervals_and_validator_
         validated.environment.workload_equivalence,
         "verification_failed"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Phase 1 ergonomics end-to-end coverage"
+)]
+fn phase1_positional_names_shell_order_profile_export_and_styled() {
+    let dir = temp_dir("phase1");
+    let fast = make_script(&dir, "fast.sh", "printf 'arg=%s\\n' \"$*\"");
+    // sleep-ok: workload (controlled 40ms slowdown for paired bench verdict test)
+    let slow = make_script(&dir, "slow.sh", "sleep 0.04; printf 'arg=%s\\n' \"$*\"");
+    let mode_script = make_script(
+        &dir,
+        "app.sh",
+        // sleep-ok: workload (controlled 40ms slowdown when --mode=slow is passed via --shell)
+        "if [ \"$1\" = \"--mode=slow\" ]; then sleep 0.04; fi; printf 'tail=%s\\n' \"$2\"",
+    );
+
+    // 1. Positional targets + -n/--name + -w/-r + shared args + -o + --export-markdown.
+    let out_json = dir.join("out.json");
+    let out_md = dir.join("out.md");
+    let args = parse_bench(&[
+        "microscope",
+        fast.to_str().unwrap(),
+        slow.to_str().unwrap(),
+        "-n",
+        "scalar",
+        "-n",
+        "avx2",
+        "-w",
+        "0",
+        "-r",
+        "6",
+        "--check-output",
+        "-o",
+        out_json.to_str().unwrap(),
+        "--export-markdown",
+        out_md.to_str().unwrap(),
+        "--",
+        "--flag",
+        "hello",
+    ]);
+    let report = execute_bench(&args).unwrap();
+    assert_eq!(report.baseline.display(), "scalar");
+    assert_eq!(report.candidates[0].candidate.display(), "avx2");
+    assert_eq!(report.environment.shared_args, vec!["--flag", "hello"]);
+    assert_eq!(report.overall_verdict, Verdict::Slower);
+
+    // Verify styled ANSI rendering + plain rendering + CI bar + Markdown export.
+    let mut ansi = Vec::new();
+    let color_renderer = crate::present::terminal::Renderer::new(true);
+    write_text_styled(&report, &color_renderer, &mut ansi).unwrap();
+    let ansi_text = String::from_utf8(ansi).unwrap();
+    assert!(
+        ansi_text.contains("\x1b["),
+        "expected ANSI escapes: {ansi_text}"
+    );
+    assert!(ansi_text.contains("scalar"));
+    assert!(ansi_text.contains("avx2"));
+    assert!(ansi_text.contains("Distribution"));
+
+    let mut md = Vec::new();
+    write_markdown(&report, &mut md).unwrap();
+    let md_text = String::from_utf8(md).unwrap();
+    assert!(md_text.contains("| Candidate | Paired Wall"));
+    assert!(md_text.contains("`avx2`"));
+    assert!(md_text.contains("Slower"));
+
+    // Run through run_bench to verify -o and --export-markdown files are actually written.
+    let exit_code = super::run_bench(&args, Some(crate::present::terminal::ColorChoice::Never));
+    assert_eq!(
+        exit_code,
+        std::process::ExitCode::from(6),
+        "Slower verdict exits with 6"
+    );
+    assert!(out_json.exists(), "-o should write JSON file");
+    assert!(
+        out_md.exists(),
+        "--export-markdown should write Markdown file"
+    );
+    let json_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+    assert_eq!(json_val["baseline"]["display_name"], "scalar");
+    assert_eq!(
+        json_val["candidates"][0]["candidate"]["display_name"],
+        "avx2"
+    );
+    assert!(
+        std::fs::read_to_string(&out_md)
+            .unwrap()
+            .contains("| Candidate |")
+    );
+
+    // 2. Unified --order <FILE> replays the saved JSON order!
+    let replayed = execute_bench(&parse_bench(&[
+        "microscope",
+        fast.to_str().unwrap(),
+        slow.to_str().unwrap(),
+        "-w",
+        "0",
+        "-r",
+        "6",
+        "--order",
+        out_json.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let orig_orders: Vec<PairOrder> = report.candidates[0].pairs.iter().map(|p| p.order).collect();
+    let replay_orders: Vec<PairOrder> = replayed.candidates[0]
+        .pairs
+        .iter()
+        .map(|p| p.order)
+        .collect();
+    assert_eq!(orig_orders, replay_orders);
+
+    // 3. Invalid inline --order (not a file, bad token) fails CLI parsing with exit code 2.
+    let bad_err = BenchWrap::try_parse_from([
+        "microscope",
+        fast.to_str().unwrap(),
+        slow.to_str().unwrap(),
+        "-w",
+        "0",
+        "-r",
+        "2",
+        "--order",
+        "AB,not-a-valid-order",
+    ])
+    .expect_err("invalid --order must fail CLI parsing");
+    assert_eq!(bad_err.exit_code(), 2);
+
+    // 4. --shell mode compares two invocations of one command with different flags + `--` args!
+    let shell_report = execute_bench(&parse_bench(&[
+        "microscope",
+        "--shell",
+        &format!("{} --mode=slow", mode_script.display()),
+        &format!("{} --mode=fast", mode_script.display()),
+        "-n",
+        "slow-mode",
+        "-n",
+        "fast-mode",
+        "-w",
+        "0",
+        "-r",
+        "6",
+        "--check-output",
+        "--",
+        "payload-42",
+    ]))
+    .unwrap();
+    assert_eq!(shell_report.overall_verdict, Verdict::Faster);
+    assert!(shell_report.environment.shell.is_some());
+    assert_eq!(shell_report.baseline.display(), "slow-mode");
+    assert_eq!(shell_report.candidates[0].candidate.display(), "fast-mode");
+
+    // 5. Missing targets exits with code 2 (usage error).
+    let missing = parse_bench(&["microscope", fast.to_str().unwrap()]);
+    assert!(missing.resolve_targets().is_err());
+    let code = super::run_bench(&missing, Some(crate::present::terminal::ColorChoice::Never));
+    assert_eq!(code, std::process::ExitCode::from(2));
+
+    // 6. Unified --profile=<DIR> parses cleanly without needing --profile-dir.
+    let prof_dir = dir.join("custom-prof");
+    let prof_args = parse_bench(&[
+        "microscope",
+        fast.to_str().unwrap(),
+        slow.to_str().unwrap(),
+        &format!("--profile={}", prof_dir.display()),
+    ]);
+    assert!(prof_args.profile_enabled());
+    assert_eq!(prof_args.explicit_profile_dir(), Some(prof_dir));
+
+    // 7. render_ci_bar produces a non-empty bounded visual bar.
+    let ci = ConfidenceInterval {
+        low_pct: -18.0,
+        high_pct: -7.0,
+        nominal_level: 0.95,
+        achieved_coverage: 0.97,
+        method: "exact_binomial_sign_test_95".to_owned(),
+    };
+    let bar = render_ci_bar(-12.5, &ci, 2.0);
+    assert!(bar.contains('│') && bar.contains('◆') && bar.contains('[') && bar.contains(']'));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

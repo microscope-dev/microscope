@@ -1,8 +1,10 @@
 //! Report types, follow-up profile diff formatting, and text rendering for `microscope bench`.
 
+#[cfg(test)]
 use std::io::Write;
 use std::path::Path;
 
+#[cfg(test)]
 use anyhow::Result;
 use microscope_engine::profiler::{
     Granularity, Look, Profile, Query, Side, Source, diff_costs, symbol_norm,
@@ -15,11 +17,20 @@ pub const BENCH_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExecutableIdentity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+}
+
+impl ExecutableIdentity {
+    #[must_use]
+    pub fn display(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.command)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +74,8 @@ pub struct CalibrationSummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchEnvironmentMeta {
     pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_cpu: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,249 +350,7 @@ pub fn fmt_ns(ns: f64) -> String {
     }
 }
 
-fn format_phase_failure(failure: &PhaseFailure) -> String {
-    let mut parts = vec![format!("phase {}", failure.phase), failure.build.clone()];
-    if let Some(round) = failure.round {
-        parts.push(format!("round {round}"));
-    }
-    if let Some(inv) = failure.invocation {
-        parts.push(format!("invocation {inv}"));
-    }
-    if failure.timed_out {
-        parts.push("timed out".to_owned());
-    } else if let Some(sig) = failure.signal {
-        parts.push(format!("signal {sig}"));
-    } else if let Some(code) = failure.exit_code
-        && code != 0
-    {
-        parts.push(format!("exit {code}"));
-    }
-    format!("{} — {}", parts.join(", "), failure.detail)
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "formats summary header, calibration details, per-candidate tables, verdicts, and follow-up profile status"
-)]
+#[cfg(test)]
 pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
-    writeln!(
-        out,
-        "Microscope bench  {} ({})",
-        report.reader_version, report.reader_build_id
-    )?;
-    writeln!(
-        out,
-        "Primary metric    wall time per completed process (process startup included)"
-    )?;
-    writeln!(out, "Baseline          {}", report.baseline.command)?;
-    if let Some(cpu) = &report.environment.effective_cpu {
-        writeln!(
-            out,
-            "CPU affinity      {} (requested: {})",
-            cpu,
-            report
-                .environment
-                .requested_cpu
-                .as_deref()
-                .unwrap_or("inherited")
-        )?;
-    }
-    writeln!(
-        out,
-        "Workload check    {}",
-        report.environment.workload_equivalence
-    )?;
-    if let Some(cal) = &report.environment.calibration {
-        #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-        let target = fmt_ns(cal.target_ns as f64);
-        writeln!(
-            out,
-            "Calibration       work_count={} (target >= {target} for fastest build{})",
-            cal.chosen_work_count,
-            if cal.capped {
-                format!(", capped at {}", cal.max_work_count)
-            } else if cal.shortfall {
-                ", short of target".to_owned()
-            } else {
-                String::new()
-            }
-        )?;
-        for b in &cal.builds {
-            #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-            let achieved = fmt_ns(b.achieved_wall_ns as f64);
-            if b.met_target {
-                writeln!(out, "  {:<14}  {} (met target)", b.build, achieved)?;
-            } else {
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-                let short = fmt_ns(b.shortfall_ns as f64);
-                writeln!(out, "  {:<14}  {} (shortfall: {short})", b.build, achieved)?;
-            }
-        }
-        if let Some(note) = &cal.note {
-            writeln!(out, "  Note: {note}")?;
-        }
-    } else if report.environment.work_count_per_pair_side > 1 {
-        writeln!(
-            out,
-            "Calibrated batch  {} sequential invocations per pair side ({})",
-            report.environment.work_count_per_pair_side, report.environment.startup_note
-        )?;
-    }
-    if !report.phase_failures.is_empty() {
-        writeln!(out, "Phase failures:")?;
-        for failure in &report.phase_failures {
-            writeln!(out, "  - {}", format_phase_failure(failure))?;
-        }
-    }
-    writeln!(out)?;
-
-    for cand in &report.candidates {
-        let s = &cand.stats;
-        if report.candidates.len() > 1 {
-            writeln!(
-                out,
-                "=== Candidate {}: {} ===",
-                cand.candidate_index, cand.candidate.command
-            )?;
-        } else {
-            writeln!(out, "Candidate         {}", cand.candidate.command)?;
-        }
-        writeln!(
-            out,
-            "Measured pairs    {} of {} usable       Warmups excluded    {} per build",
-            s.usable_pairs, s.total_pairs, report.environment.warmup_per_build
-        )?;
-        writeln!(
-            out,
-            "Order             {} AB, {} BA          Outlier removal     {}",
-            s.ab_pairs, s.ba_pairs, s.outlier_removal
-        )?;
-        writeln!(out)?;
-
-        let mut table = crate::present::table::Table::new(vec![
-            crate::present::table::Column::left("Metric"),
-            crate::present::table::Column::right("Baseline median (IQR)"),
-            crate::present::table::Column::right("Candidate median (IQR)"),
-        ]);
-        if let (Some(bw), Some(cw)) = (&s.baseline_wall, &s.candidate_wall) {
-            table.row(vec![
-                "Wall time".to_owned(),
-                format!("{} ({})", fmt_ns(bw.median), fmt_ns(bw.iqr)),
-                format!("{} ({})", fmt_ns(cw.median), fmt_ns(cw.iqr)),
-            ]);
-        }
-        if let (Some(bc), Some(cc)) = (&s.baseline_cpu, &s.candidate_cpu) {
-            table.row(vec![
-                "CPU time".to_owned(),
-                format!("{} ({})", fmt_ns(bc.median), fmt_ns(bc.iqr)),
-                format!("{} ({})", fmt_ns(cc.median), fmt_ns(cc.iqr)),
-            ]);
-        }
-        if let (Some(bc), Some(cc)) = (&s.baseline_cycles, &s.candidate_cycles) {
-            table.row(vec![
-                "Cycles".to_owned(),
-                format!("{:.0} ({:.0})", bc.median, bc.iqr),
-                format!("{:.0} ({:.0})", cc.median, cc.iqr),
-            ]);
-        }
-        if let (Some(bi), Some(ci)) = (&s.baseline_instructions, &s.candidate_instructions) {
-            table.row(vec![
-                "Instructions".to_owned(),
-                format!("{:.0} ({:.0})", bi.median, bi.iqr),
-                format!("{:.0} ({:.0})", ci.median, ci.iqr),
-            ]);
-        }
-        if let (Some(bi), Some(ci)) = (s.baseline_ipc_median, s.candidate_ipc_median) {
-            table.row(vec![
-                "IPC".to_owned(),
-                format!("{bi:.2}"),
-                format!("{ci:.2}"),
-            ]);
-        }
-        writeln!(out, "{}", table.render())?;
-        if let Some(reason) = &s.pmu_unavailable_reason {
-            writeln!(out, "PMU counters      unavailable ({reason})")?;
-        }
-        writeln!(out)?;
-
-        if let Some(pct) = s.paired_wall_pct_median {
-            let ci_text = s.paired_wall_pct_ci.as_ref().map_or_else(
-                || "95% interval unavailable (< 6 usable pairs)".to_owned(),
-                |ci| {
-                    format!(
-                        "95% interval [{:+.2}%, {:+.2}%] ({}; achieved {:.1}%)",
-                        ci.low_pct,
-                        ci.high_pct,
-                        ci.method,
-                        ci.achieved_coverage * 100.0
-                    )
-                },
-            );
-            writeln!(out, "Paired wall-time change  {pct:+.2}%    {ci_text}")?;
-        }
-        writeln!(
-            out,
-            "Decision                 {}    Practical threshold ±{:.1}%",
-            s.verdict.label(),
-            s.threshold_pct
-        )?;
-        writeln!(out, "Basis                    {}", s.verdict_reason)?;
-        for failure in &cand.phase_failures {
-            writeln!(out, "  Failed phase: {}", format_phase_failure(failure))?;
-        }
-        if s.invalid_pairs > 0 {
-            for pair in cand.pairs.iter().filter(|p| !p.usable).take(5) {
-                if let Some(reason) = &pair.exclusion_reason {
-                    writeln!(out, "  Invalid pair {}: {reason}", pair.pair_index)?;
-                }
-            }
-        }
-        if let Some(exp) = &cand.profile_explanation {
-            writeln!(out)?;
-            if exp.available {
-                writeln!(
-                    out,
-                    "Follow-up profile diff (saved: {} vs {}, unit: {}):",
-                    exp.baseline_profile.as_deref().unwrap_or("none"),
-                    exp.candidate_profile.as_deref().unwrap_or("none"),
-                    exp.unit
-                )?;
-                writeln!(out, "  {}", exp.note)?;
-                let mut ptable = crate::present::table::Table::new(vec![
-                    crate::present::table::Column::right("before"),
-                    crate::present::table::Column::right("after"),
-                    crate::present::table::Column::right("delta"),
-                    crate::present::table::Column::right("share"),
-                    crate::present::table::Column::left("function (sampled estimate)"),
-                ]);
-                for row in &exp.top_changes {
-                    let sign = if row.delta_own_ns < 0.0 { "-" } else { "+" };
-                    let delta_abs = fmt_ns(row.delta_own_ns.abs());
-                    ptable.row(vec![
-                        fmt_ns(row.before_own_ns),
-                        fmt_ns(row.after_own_ns),
-                        format!("{sign}{delta_abs}"),
-                        format!(
-                            "{:.1}% -> {:.1}%",
-                            row.share_before_pct, row.share_after_pct
-                        ),
-                        if row.status == "changed" {
-                            row.function.clone()
-                        } else {
-                            format!("{} [{}]", row.function, row.status)
-                        },
-                    ]);
-                }
-                writeln!(out, "{}", ptable.render())?;
-            } else {
-                writeln!(out, "Follow-up profile diff   unavailable ({})", exp.note)?;
-            }
-        }
-        writeln!(out)?;
-    }
-
-    if let Some(note) = &report.winner_note {
-        writeln!(out, "Multi-candidate summary: {note}")?;
-    }
-    Ok(())
+    super::export::write_text_styled(report, &crate::present::terminal::Renderer::new(false), out)
 }

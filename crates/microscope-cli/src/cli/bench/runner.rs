@@ -12,9 +12,10 @@ use microscope_engine::backend::{
     open_bench_pmu, sha256_file_hex, sha256_hex,
 };
 
-use super::args::{BenchArgs, BenchEnvVar};
+use super::args::{BenchArgs, BenchEnvVar, OrderSpec, ResolvedTargetArg, ShellSpec};
 pub use super::followup::summarize_overall;
 use super::followup::{FollowupOutcome, record_followup_profile};
+use super::progress::Progress;
 use super::report::{
     BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, BuildCalibration, CalibrationSummary,
     CandidateBenchReport, ExecutableIdentity, PhaseFailure, ProfileExplanation,
@@ -22,7 +23,7 @@ use super::report::{
 };
 use super::stats::{
     PairObservation, PairOrder, SideMeasurement, Verdict, balanced_pair_order, evaluate_pairs,
-    paired_pct_change,
+    paired_pct_change, summarize_metric,
 };
 
 pub const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
@@ -34,7 +35,88 @@ pub fn next_temp_seq() -> u64 {
     TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
-fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
+#[derive(Debug, Clone)]
+pub enum TargetExec {
+    Direct(PathBuf),
+    Shell(String),
+}
+
+impl TargetExec {
+    pub fn build_base_command(&self, shell: &ShellSpec, shared_args: &[String]) -> Command {
+        match (self, shell) {
+            (Self::Direct(program), ShellSpec::None) => {
+                let mut cmd = Command::new(program);
+                cmd.args(shared_args);
+                cmd
+            }
+            (Self::Direct(program), ShellSpec::Default) => {
+                let mut cmd = Command::new("sh");
+                cmd.arg("-c")
+                    .arg(program.as_os_str())
+                    .arg("microscope-bench")
+                    .args(shared_args);
+                cmd
+            }
+            (Self::Direct(program), ShellSpec::Custom(parts)) => {
+                let (bin, flags) = parts
+                    .split_first()
+                    .map_or(("sh", &[][..]), |(b, f)| (b.as_str(), f));
+                let mut cmd = Command::new(bin);
+                cmd.args(flags)
+                    .arg("-c")
+                    .arg(program.as_os_str())
+                    .arg("microscope-bench")
+                    .args(shared_args);
+                cmd
+            }
+            (Self::Shell(script), ShellSpec::None | ShellSpec::Default) => {
+                let mut cmd = Command::new("sh");
+                cmd.arg("-c")
+                    .arg(script)
+                    .arg("microscope-bench")
+                    .args(shared_args);
+                cmd
+            }
+            (Self::Shell(script), ShellSpec::Custom(parts)) => {
+                let (bin, flags) = parts
+                    .split_first()
+                    .map_or(("sh", &[][..]), |(b, f)| (b.as_str(), f));
+                let mut cmd = Command::new(bin);
+                cmd.args(flags)
+                    .arg("-c")
+                    .arg(script)
+                    .arg("microscope-bench")
+                    .args(shared_args);
+                cmd
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Direct(path) => path.display().to_string(),
+            Self::Shell(script) => script.clone(),
+        }
+    }
+}
+
+fn resolve_target(
+    spec: &ResolvedTargetArg,
+    shell: &ShellSpec,
+) -> Result<(TargetExec, ExecutableIdentity)> {
+    if shell.is_enabled() {
+        return Ok((
+            TargetExec::Shell(spec.command.clone()),
+            ExecutableIdentity {
+                command: spec.command.clone(),
+                display_name: spec.display_name.clone(),
+                resolved_path: None,
+                sha256: None,
+            },
+        ));
+    }
+    let program = &spec.command;
     let direct = Path::new(program);
     let resolved = if direct.components().count() > 1 {
         if !direct.exists() {
@@ -53,9 +135,10 @@ fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
     let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
     let sha256 = sha256_file_hex(&canonical).ok();
     Ok((
-        canonical.clone(),
+        TargetExec::Direct(canonical.clone()),
         ExecutableIdentity {
-            command: program.to_owned(),
+            command: program.clone(),
+            display_name: spec.display_name.clone(),
             resolved_path: Some(canonical.to_string_lossy().into_owned()),
             sha256,
         },
@@ -63,14 +146,14 @@ fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
 }
 
 fn build_command(
-    program: &Path,
+    target: &TargetExec,
+    shell: &ShellSpec,
     shared_args: &[String],
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
 ) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.args(shared_args);
+    let mut cmd = target.build_base_command(shell, shared_args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -96,8 +179,10 @@ struct InvocationResult {
     stderr: Vec<u8>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "explicit invocation inputs")]
 fn run_single_invocation(
-    program: &Path,
+    target: &TargetExec,
+    shell: &ShellSpec,
     shared_args: &[String],
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
@@ -105,12 +190,12 @@ fn run_single_invocation(
     timeout: Option<Duration>,
     want_pmu: bool,
 ) -> Result<InvocationResult> {
-    let mut cmd = build_command(program, shared_args, cwd, shared_env, role_env);
+    let mut cmd = build_command(target, shell, shared_args, cwd, shared_env, role_env);
     let cpu_before = children_cpu_time_ns();
     let started = Instant::now();
     let mut child = cmd
         .spawn()
-        .with_context(|| format!("spawning {}", program.display()))?;
+        .with_context(|| format!("spawning {}", target.display_label()))?;
     let child_pid = child.id();
     let (pmu_guard, pmu_open_reason) = if want_pmu {
         open_bench_pmu(child_pid)
@@ -310,7 +395,8 @@ pub fn run_validator(
     reason = "explicit measurement inputs with per-invocation validation and batch hashing"
 )]
 pub fn measure_side(
-    program: &Path,
+    target: &TargetExec,
+    shell: &ShellSpec,
     role: &str,
     work_count: u64,
     shared_args: &[String],
@@ -336,11 +422,13 @@ pub fn measure_side(
     let mut failed_invocation: Option<u64> = None;
     let mut check_ok = true;
     let mut inv_digests: Vec<(usize, String)> = Vec::new();
+    let target_label = target.display_label();
 
     for iter in 0..work_count {
         let inv_num = iter + 1;
         let inv = run_single_invocation(
-            program,
+            target,
+            shell,
             shared_args,
             cwd,
             shared_env,
@@ -376,8 +464,7 @@ pub fn measure_side(
             if failure_detail.is_none() {
                 failed_invocation = Some(inv_num);
                 failure_detail = Some(format!(
-                    "{role} ({}) invocation {inv_num} of {work_count}: timed out",
-                    program.display()
+                    "{role} ({target_label}) invocation {inv_num} of {work_count}: timed out"
                 ));
             }
             check_ok = false;
@@ -391,8 +478,7 @@ pub fn measure_side(
             if failure_detail.is_none() {
                 failed_invocation = Some(inv_num);
                 failure_detail = Some(format!(
-                    "{role} ({}) invocation {inv_num} of {work_count}: failed (exit {:?}, signal {:?}){}",
-                    program.display(),
+                    "{role} ({target_label}) invocation {inv_num} of {work_count}: failed (exit {:?}, signal {:?}){}",
                     inv.exit_code,
                     inv.signal,
                     if stderr_snippet.trim().is_empty() {
@@ -411,8 +497,7 @@ pub fn measure_side(
             if failure_detail.is_none() {
                 failed_invocation = Some(inv_num);
                 failure_detail = Some(format!(
-                    "{role} ({}) invocation {inv_num} of {work_count}: {reason}",
-                    program.display()
+                    "{role} ({target_label}) invocation {inv_num} of {work_count}: {reason}"
                 ));
             }
             check_ok = false;
@@ -667,6 +752,7 @@ fn finalize_report(
             kernel_release: Some(host_kernel_release()),
             process_startup_included: true,
             startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.",
+            shell: args.effective_shell().describe(),
             workload_equivalence,
             workload_label: args.workload_label.clone(),
             shared_args: args.args.clone(),
@@ -685,7 +771,7 @@ fn finalize_report(
 }
 
 fn invalidated_candidates_for_early_failure(
-    candidate_targets: Vec<(PathBuf, ExecutableIdentity)>,
+    candidate_targets: Vec<(TargetExec, ExecutableIdentity)>,
     failures: &[PhaseFailure],
     threshold: f64,
 ) -> Vec<CandidateBenchReport> {
@@ -732,41 +818,46 @@ fn invalidated_candidates_for_early_failure(
     reason = "coordinates affinity validation, multi-build calibration, validated warmups, balanced pairs, and bounded follow-up profiling"
 )]
 pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
-    let (baseline_path, baseline_id) = resolve_program(&args.baseline)?;
-    let mut candidate_targets = Vec::with_capacity(args.candidate.len());
-    for spec in &args.candidate {
-        candidate_targets.push(resolve_program(spec)?);
+    let shell = args.effective_shell();
+    let (baseline_arg, candidate_args) = args.resolve_targets().map_err(anyhow::Error::msg)?;
+    let (baseline_exec, baseline_id) = resolve_target(&baseline_arg, &shell)?;
+    let mut candidate_targets = Vec::with_capacity(candidate_args.len());
+    for spec in &candidate_args {
+        candidate_targets.push(resolve_target(spec, &shell)?);
     }
 
     // Validate and pin CPU affinity BEFORE measuring; never silently claim a failed pin.
     let (effective_cpu, _affinity_guard) =
         apply_bench_cpu_affinity(args.cpu.as_ref()).map_err(anyhow::Error::msg)?;
 
-    let order = if let Some(parsed) = &args.order {
-        parsed.0.clone()
-    } else if let Some(path) = &args.replay_order {
-        load_replay_order(path)?
-    } else {
-        balanced_pair_order(args.repeat, args.seed)
+    let order = match (&args.order, &args.replay_order) {
+        (Some(OrderSpec::Inline(list)), _) => list.clone(),
+        (Some(OrderSpec::File(path)), _) | (None, Some(path)) => load_replay_order(path)?,
+        (None, None) => balanced_pair_order(args.repeat, args.seed),
     };
+
+    let mut progress = Progress::detect(args.json);
 
     // Calibrate across ALL participating builds outside measured pairs.
     let (work_count, calibration) = if let Some(min_dur) = args.min_duration {
         let target_ns = u64::try_from(min_dur.as_nanos()).unwrap_or(u64::MAX);
         let mut builds: Vec<(String, String)> = Vec::with_capacity(1 + candidate_targets.len());
-        builds.push(("baseline".to_owned(), baseline_id.command.clone()));
+        builds.push(("baseline".to_owned(), baseline_id.display().to_owned()));
         for (idx, (_, cid)) in candidate_targets.iter().enumerate() {
-            builds.push((format!("candidate-{}", idx + 1), cid.command.clone()));
+            builds.push((format!("candidate-{}", idx + 1), cid.display().to_owned()));
         }
+        let build_count = builds.len();
         match calibrate_all_builds(
             target_ns,
             MAX_CALIBRATION_WORK_COUNT,
             &builds,
             args.check_output,
             |work| {
+                progress.calibrating(build_count, work, target_ns);
                 let mut res = Vec::with_capacity(1 + candidate_targets.len());
                 res.push(measure_side(
-                    &baseline_path,
+                    &baseline_exec,
+                    &shell,
                     "baseline-calibration",
                     work,
                     &args.args,
@@ -777,10 +868,11 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                     args.check_output,
                     args.validator.as_deref(),
                 )?);
-                for (idx, (cand_path, _)) in candidate_targets.iter().enumerate() {
+                for (idx, (cand_exec, _)) in candidate_targets.iter().enumerate() {
                     let role = format!("candidate-{}-calibration", idx + 1);
                     res.push(measure_side(
-                        cand_path,
+                        cand_exec,
+                        &shell,
                         &role,
                         work,
                         &args.args,
@@ -797,6 +889,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         )? {
             Ok((work, summary)) => (work, Some(summary)),
             Err(failures) => {
+                progress.finish();
                 let candidates = invalidated_candidates_for_early_failure(
                     candidate_targets,
                     &failures,
@@ -820,8 +913,10 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     // Validated warmups (outside timed comparison).
     let mut warmup_failures = Vec::new();
     for round in 1..=args.warmup {
+        progress.warmup(round, args.warmup);
         let base_m = measure_side(
-            &baseline_path,
+            &baseline_exec,
+            &shell,
             "baseline-warmup",
             work_count,
             &args.args,
@@ -841,10 +936,11 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                 &base_m,
             ));
         }
-        for (idx, (cand_path, cand_id)) in candidate_targets.iter().enumerate() {
+        for (idx, (cand_exec, cand_id)) in candidate_targets.iter().enumerate() {
             let role = format!("candidate-{}", idx + 1);
             let cand_m = measure_side(
-                cand_path,
+                cand_exec,
+                &shell,
                 &format!("{role}-warmup"),
                 work_count,
                 &args.args,
@@ -890,6 +986,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         }
     }
     if !warmup_failures.is_empty() {
+        progress.finish();
         let candidates = invalidated_candidates_for_early_failure(
             candidate_targets,
             &warmup_failures,
@@ -908,6 +1005,8 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
 
     let mut per_candidate_pairs: Vec<Vec<PairObservation>> =
         vec![Vec::with_capacity(order.len()); candidate_targets.len()];
+    let total_pairs_all = order.len() * candidate_targets.len();
+    let mut completed_pairs = 0usize;
 
     // Balanced interleaved execution across pairs (and rotated candidate order when >1 candidate).
     for (pair_idx, &pair_order) in order.iter().enumerate() {
@@ -915,12 +1014,13 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         let num_cands = candidate_targets.len();
         for offset in 0..num_cands {
             let cand_idx = (pair_idx + offset) % num_cands;
-            let Some((cand_path, _)) = candidate_targets.get(cand_idx) else {
+            let Some((cand_exec, _)) = candidate_targets.get(cand_idx) else {
                 continue;
             };
             let run_base = || {
                 measure_side(
-                    &baseline_path,
+                    &baseline_exec,
+                    &shell,
                     "baseline",
                     work_count,
                     &args.args,
@@ -934,7 +1034,8 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             };
             let run_cand = || {
                 measure_side(
-                    cand_path,
+                    cand_exec,
+                    &shell,
                     "candidate",
                     work_count,
                     &args.args,
@@ -1006,6 +1107,14 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                     paired_wall_pct_change,
                     exclusion_reason,
                 });
+                completed_pairs += 1;
+                let running_pcts: Vec<f64> = bucket
+                    .iter()
+                    .filter(|p| p.usable)
+                    .filter_map(|p| p.paired_wall_pct_change)
+                    .collect();
+                let running_med = summarize_metric(&running_pcts, "percent").map(|m| m.median);
+                progress.pair(completed_pairs, total_pairs_all, pair_order, running_med);
             }
         }
     }
@@ -1017,16 +1126,18 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     let mut per_candidate_phase_failures: Vec<Vec<PhaseFailure>> =
         vec![Vec::new(); candidate_targets.len()];
     let mut top_phase_failures: Vec<PhaseFailure> = Vec::new();
-    if args.profile {
-        let dir = args.profile_dir.clone().unwrap_or_else(|| {
+    if args.profile_enabled() {
+        let dir = args.explicit_profile_dir().unwrap_or_else(|| {
             std::env::temp_dir().join(format!("microscope-bench-profiles-{}", std::process::id()))
         });
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating profile directory {}", dir.display()))?;
         let base_prof_path = dir.join("baseline.usprof");
         let denom = args.work.unwrap_or(1);
+        progress.profiling(baseline_id.display());
         match record_followup_profile(
-            &baseline_path,
+            &baseline_exec,
+            &shell,
             "baseline",
             &baseline_id.command,
             &args.args,
@@ -1053,11 +1164,13 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                 profile: base_prof,
                 stdout_sha256: base_sha,
             } => {
-                for (idx, (cand_path, cand_id)) in candidate_targets.iter().enumerate() {
+                for (idx, (cand_exec, cand_id)) in candidate_targets.iter().enumerate() {
                     let role = format!("candidate-{}", idx + 1);
                     let cand_prof_path = dir.join(format!("{role}.usprof"));
+                    progress.profiling(cand_id.display());
                     match record_followup_profile(
-                        cand_path,
+                        cand_exec,
+                        &shell,
                         &role,
                         &cand_id.command,
                         &args.args,
@@ -1156,6 +1269,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         });
     }
 
+    progress.finish();
     Ok(finalize_report(
         args,
         baseline_id,

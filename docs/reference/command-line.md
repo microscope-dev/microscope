@@ -221,26 +221,27 @@ The rarer knobs are [record] settings, set in the settings file or as --set reco
 Compare two or more builds with paired unprofiled timings and optional profile diffs.
 
 ```text
-microscope bench [OPTIONS] --baseline <PROGRAM> --candidate <PROGRAM> [-- <ARG>...]
+microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 ```
 
 **Arguments**
 
-- `ARG`: Shared arguments passed verbatim to both baseline and candidate after `--` (no implicit shell splitting or glob expansion).
+- `TARGET`: Executables (or shell snippets when `--shell` is set) to compare: the first is the baseline, followed by one or more candidates. Executed directly without shell evaluation unless `--shell` is set; pass shared arguments after `--`.
+- `ARG`: Shared arguments passed verbatim to every target after `--` (no implicit shell splitting or glob expansion).
 
 **Targets**
 
-- `--baseline <PROGRAM>`: Path to (or PATH-resolved name of) the baseline executable. Executed directly without shell evaluation; pass shared arguments after `--`.
-- `--candidate <PROGRAM>`: Path to (or PATH-resolved name of) a candidate executable. Executed directly without shell evaluation; repeat `--candidate` to compare multiple candidates against the same baseline and pass shared arguments after `--`.
+- `--base <PROGRAM>`: Explicit baseline executable (optional; defaults to the first positional TARGET). Executed directly without shell evaluation unless `--shell` is set.
+- `-n`, `--name <NAME>`: Friendly display name for each target in order (repeatable, e.g. `-n scalar -n avx2`).
+- `-S`, `--shell <SHELL>`: Run each target through a shell (`sh -c` when passed without a value, `--shell=none` to disable, or `--shell=bash` / `--shell='bash --norc'`). Disabled by default so executable paths run directly without shell evaluation.
 
 **Measurement**
 
-- `--warmup <N>`: Warmup executions per build before measured pairs begin. Default: `3`.
-- `--repeat <N>`: Number of paired executions to measure (balanced AB/BA order). Default: `30`.
+- `-w`, `--warmup <N>`: Warmup executions per build before measured pairs begin. Default: `3`.
+- `-r`, `--repeat <N>`: Number of paired executions to measure (balanced AB/BA order). Default: `30`.
 - `--cpu <CPUS>`: Pin benchmarked processes to these CPUs (e.g. `2` or `0,2`). Fails before measuring if the requested CPUs are unavailable or rejected by cpuset.
 - `--min-duration <DURATION>`: Minimum sample duration per side of a pair (e.g. `100ms`). Calibrates a shared repeat count outside the timed comparison when a single process invocation finishes faster than DURATION.
-- `--order <ORDER>`: Explicit comma-separated pair order (`AB,BA,...`) to replay a recorded sequence.
-- `--replay-order <FILE>`: Path to a prior `microscope bench --json` file whose pair order should be replayed.
+- `--order <ORDER|FILE>`: Explicit pair order (`AB,BA,...`) or path to a prior `bench --json` file whose recorded pair order should be replayed.
 - `--seed <SEED>`: Seed for balanced random AB/BA pair order shuffling.
 
 **Statistics**
@@ -251,28 +252,28 @@ microscope bench [OPTIONS] --baseline <PROGRAM> --candidate <PROGRAM> [-- <ARG>.
 
 - `--timeout <DURATION>`: Per-execution timeout (e.g. `30s`). Timed-out executions mark the pair invalid and prevent a speedup verdict.
 - `--check-output`: Compare SHA-256 checksums of baseline and candidate stdout in every pair. Mismatches mark the pair invalid and prevent a speedup verdict.
-- `--validator <CMD>`: Shell command run after each execution to validate output. Receives `MICROSCOPE_BENCH_OUTPUT_FILE`, `MICROSCOPE_BENCH_ROLE`, and `MICROSCOPE_BENCH_EXIT_CODE`. Non-zero exit marks the pair invalid.
+- `--validator <CMD>`: Shell command run after each execution to validate output. Receives `MICROSCOPE_BENCH_OUTPUT_FILE`, `MICROSCOPE_BENCH_ROLE`, `MICROSCOPE_BENCH_INVOCATION`, and `MICROSCOPE_BENCH_EXIT_CODE`. Non-zero exit marks the pair invalid.
 
 **Metadata**
 
-- `--workload-label <LABEL>`: Optional human-readable workload label recorded in output metadata.
 - `--work <N>`: Optional declared work units completed per invocation (marks workload size in metadata and scales profile explanations per unit of work).
 
 **Environment**
 
-- `--cwd <DIR>`: Working directory for both baseline and candidate.
-- `--env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied to both baseline and candidate (repeatable).
+- `--cwd <DIR>`: Working directory for all benchmarked targets.
+- `--env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied to all targets (repeatable).
 - `--baseline-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to baseline (repeatable).
 - `--candidate-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to candidates (repeatable).
 
 **Diagnosis**
 
-- `--profile`: After timing completes, record separate follow-up CPU profiles of baseline and each candidate to explain where time changed. Profiled runs never enter the timing samples.
-- `--profile-dir <DIR>`: Directory to save follow-up `.usprof` recordings when `--profile` is set.
+- `--profile <DIR>`: After timing completes, record separate follow-up CPU profiles of baseline and each candidate to explain where time changed. Optionally pass a directory (`--profile=DIR`) to save `.usprof` files there. Profiled runs never enter the timing samples.
 
 **Output**
 
-- `--json`: Print full machine-readable results (including raw pair observations) as JSON.
+- `--json`: Print full machine-readable results (including raw pair observations) as JSON to stdout.
+- `-o`, `--output <FILE>`: Write full machine-readable JSON results to FILE while still printing the human-readable report to stdout.
+- `--export-markdown <FILE>`: Write a Markdown summary table (suitable for PR descriptions) to FILE.
 
 **Settings**
 
@@ -287,11 +288,12 @@ microscope bench [OPTIONS] --baseline <PROGRAM> --candidate <PROGRAM> [-- <ARG>.
 Examples:
 
 ```text
-microscope bench --baseline ./before --candidate ./after -- --input fixture.bin
-microscope bench --baseline './my dir/before' --candidate './my dir/after' -- --input 'my fixture.bin'
-microscope bench --baseline ./before --candidate ./after --warmup 3 --repeat 30 --cpu 2 -- --input fixture.bin
-microscope bench --baseline ./before --candidate ./after --check-output --profile -- --input fixture.bin
-microscope bench --baseline ./before --candidate ./opt1 --candidate ./opt2 --json -- --input fixture.bin
+microscope bench ./before ./after -- --input fixture.bin
+microscope bench './my dir/before' './my dir/after' -- --input 'my fixture.bin'
+microscope bench ./before ./after -w 3 -r 30 --cpu 2 -n scalar -n avx2 -- --input fixture.bin
+microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
+microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
+microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 ```
 
 Exit codes:
