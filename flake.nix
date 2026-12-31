@@ -88,8 +88,20 @@
       musl64 = pkgs.pkgsCross.musl64;
 
       pkgsStatic = pkgs.pkgsStatic;
-      duckdbVersion = "1.5.5";
-      duckdbGlibc = assert pkgs.duckdb.version == duckdbVersion; pkgs.duckdb;
+      # nixpkgs is still on 1.5.5.
+      duckdbVersion = "2.0.1";
+      duckdbRelease = targetPkgs: package: package.overrideAttrs (old: {
+        version = duckdbVersion;
+        rev = "8d78114e90a53823803660bf821f6073ac87da8c";
+        src = targetPkgs.fetchFromGitHub {
+          owner = "duckdb";
+          repo = "duckdb";
+          tag = "v${duckdbVersion}";
+          hash = "sha256-DJx1RsCwTIhuoSaNfqUIpDIkQ3YIOYbvGTgufBTalmk=";
+        };
+        doInstallCheck = false;
+      });
+      duckdbGlibc = duckdbRelease pkgs pkgs.duckdb;
       muslPicGccCc = pkgsStatic.stdenv.cc.cc.overrideAttrs (old: {
         configureFlags = (old.configureFlags or [ ]) ++ [
           "--enable-default-pie"
@@ -103,7 +115,7 @@
         duckdb_extension_load(core_functions)
         duckdb_extension_load(json)
       '';
-      duckdbStaticMusl = assert pkgsStatic.duckdb.version == duckdbVersion; pkgsStatic.duckdb.overrideAttrs (old: {
+      duckdbStaticMusl = (duckdbRelease pkgs pkgsStatic.duckdb).overrideAttrs (old: {
         pname = "duckdb-static-musl";
         doInstallCheck = false;
         buildInputs = [ ];
@@ -113,9 +125,11 @@
           "-DBUILD_UNITTESTS=OFF"
           "-DBUILD_ODBC_DRIVER=FALSE"
           "-DJDBC_DRIVER=FALSE"
-          "-DDISABLE_EXTENSION_LOAD=TRUE"
+          "-DENABLE_EXTENSION_LOAD=OFF"
+          "-DENABLE_BUILTIN_HTTPLIB=OFF"
+          "-DENABLE_JEMALLOC=OFF"
           "-DDUCKDB_EXTENSION_CONFIGS=${duckdbStaticExtConfig}"
-          "-DSKIP_EXTENSIONS=jemalloc;parquet;icu;autocomplete;tpch;tpcds"
+          "-DSKIP_EXTENSIONS=parquet;icu;autocomplete;tpch;tpcds"
           "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
           "-DCMAKE_C_FLAGS=-fPIC"
           "-DCMAKE_CXX_FLAGS=-fPIC"
@@ -125,7 +139,6 @@
           "duckdb_static"
           "core_functions_extension"
           "json_extension"
-          "duckdb_generated_extension_loader"
         ];
         installPhase = ''
           runHook preInstall
@@ -133,12 +146,20 @@
           cp -r ../src/include/duckdb.h ../src/include/duckdb.hpp ../src/include/duckdb "$dev/include/"
           mri=$(mktemp)
           echo "CREATE $lib/lib/libduckdb_static.a" > "$mri"
-          find . -name 'lib*.a' ! -name 'libdummy_static_extension_loader.a' | sort | while read -r a; do
+          find . -name 'lib*.a' | sort | while read -r a; do
             echo "ADDLIB $a" >> "$mri"
           done
           echo "SAVE" >> "$mri"
           echo "END" >> "$mri"
           "$AR" -M < "$mri"
+          # Registers the extensions before main. Nothing refers to it, so it is linked whole.
+          sed -e 's/@LINK_EXTENSION_LIST@/core_functions json/' \
+            -e 's/@DESCRIBE_DECLARATIONS@/int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *); int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);/' \
+            -e 's/@DESCRIBE_REGISTRATIONS@/result |= duckdb_register_static_extension(duckdb_extension_core_functions_describe); result |= duckdb_register_static_extension(duckdb_extension_json_describe);/' \
+            ../extension/loader/static_extension_loader.c.in > loader.c
+          "$CC" -fPIC -DDUCKDB_STATIC_BUILD -I../src/include -c loader.c -o loader.o
+          "$CXX" -fPIC -DDUCKDB_STATIC_BUILD -I../src/include -c ../extension/loader/static_extension_autoregister.cpp -o autoregister.o
+          "$AR" rcs "$lib/lib/libduckdb_static_extension_loader.a" loader.o autoregister.o
           runHook postInstall
         '';
       });
@@ -1061,16 +1082,56 @@
       darwinCargoNextest = mkCargoNextest darwinPkgs;
       darwinGoStable = mkGoStable darwinPkgs;
       darwinZig = mkZig darwinSystem;
-      darwinDuckdb = assert darwinPkgs.duckdb.version == duckdbVersion; darwinPkgs.duckdb;
-      darwinDuckdbStatic = darwinPkgs.runCommand "duckdb-static-darwin-${duckdbVersion}" {
-        nativeBuildInputs = [ darwinPkgs.llvmPackages.bintools-unwrapped ];
-      } ''
-        mkdir -p "$out/lib"
-        llvm-libtool-darwin -static -o "$out/lib/libduckdb_static.a" \
-          ${darwinDuckdb.lib}/lib/libduckdb_static.a \
-          ${darwinDuckdb.lib}/lib/libduckdb_generated_extension_loader.a \
-          ${darwinDuckdb.lib}/lib/lib*_extension.a
+      darwinDuckdb = duckdbRelease darwinPkgs darwinPkgs.duckdb;
+      darwinDuckdbStaticExtConfig = darwinPkgs.writeText "microscope-duckdb-extensions.cmake" ''
+        duckdb_extension_load(core_functions)
+        duckdb_extension_load(json)
       '';
+      darwinDuckdbStatic = (duckdbRelease darwinPkgs darwinPkgs.duckdb).overrideAttrs (old: {
+        pname = "duckdb-static-darwin";
+        doInstallCheck = false;
+        buildInputs = [ ];
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+          darwinPkgs.llvmPackages.bintools-unwrapped
+        ];
+        cmakeFlags = [
+          "-DBUILD_SHARED_LIBS=OFF"
+          "-DBUILD_SHELL=OFF"
+          "-DBUILD_UNITTESTS=OFF"
+          "-DBUILD_ODBC_DRIVER=FALSE"
+          "-DJDBC_DRIVER=FALSE"
+          "-DENABLE_EXTENSION_LOAD=OFF"
+          "-DENABLE_BUILTIN_HTTPLIB=OFF"
+          "-DENABLE_JEMALLOC=OFF"
+          "-DDUCKDB_EXTENSION_CONFIGS=${darwinDuckdbStaticExtConfig}"
+          "-DSKIP_EXTENSIONS=parquet;icu;autocomplete;tpch;tpcds"
+          "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+          "-DCMAKE_C_FLAGS=-fPIC"
+          "-DCMAKE_CXX_FLAGS=-fPIC"
+          "-DOVERRIDE_GIT_DESCRIBE=v${old.version}-0-g${old.rev}"
+        ];
+        ninjaFlags = [
+          "duckdb_static"
+          "core_functions_extension"
+          "json_extension"
+        ];
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out" "$lib/lib" "$dev/include"
+          cp -r ../src/include/duckdb.h ../src/include/duckdb.hpp ../src/include/duckdb "$dev/include/"
+          mapfile -t archives < <(find . -name 'lib*.a' | sort)
+          llvm-libtool-darwin -static -o "$lib/lib/libduckdb_static.a" "''${archives[@]}"
+          # Registers the extensions before main. Nothing refers to it, so it is linked whole.
+          sed -e 's/@LINK_EXTENSION_LIST@/core_functions json/' \
+            -e 's/@DESCRIBE_DECLARATIONS@/int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor *); int32_t duckdb_extension_json_describe(duckdb_extension_descriptor *);/' \
+            -e 's/@DESCRIBE_REGISTRATIONS@/result |= duckdb_register_static_extension(duckdb_extension_core_functions_describe); result |= duckdb_register_static_extension(duckdb_extension_json_describe);/' \
+            ../extension/loader/static_extension_loader.c.in > loader.c
+          "$CC" -fPIC -DDUCKDB_STATIC_BUILD -I../src/include -c loader.c -o loader.o
+          "$CXX" -std=c++17 -fPIC -DDUCKDB_STATIC_BUILD -I../src/include -c ../extension/loader/static_extension_autoregister.cpp -o autoregister.o
+          llvm-libtool-darwin -static -o "$lib/lib/libduckdb_static_extension_loader.a" loader.o autoregister.o
+          runHook postInstall
+        '';
+      });
       darwinDebuggerEntitlements = darwinPkgs.writeText "microscope-debugger-entitlements.plist" ''
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1103,8 +1164,8 @@
         MACOSX_DEPLOYMENT_TARGET = "14.0";
         NIX_HARDENING_ENABLE = "";
         DUCKDB_STATIC = "1";
-        DUCKDB_LIB_DIR = "${darwinDuckdbStatic}/lib";
-        DUCKDB_INCLUDE_DIR = "${darwinDuckdb.dev}/include";
+        DUCKDB_LIB_DIR = "${darwinDuckdbStatic.lib}/lib";
+        DUCKDB_INCLUDE_DIR = "${darwinDuckdbStatic.dev}/include";
         nativeBuildInputs = [
           darwinPkgs.clang
           darwinPkgs.llvmPackages.bintools-unwrapped
@@ -1130,6 +1191,8 @@
         NIX_SSL_CERT_FILE = "${darwinPkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         DUCKDB_LIB_DIR = "${darwinDuckdb.lib}/lib";
         DUCKDB_INCLUDE_DIR = "${darwinDuckdb.dev}/include";
+        MICROSCOPE_DUCKDB_STATIC_LIB_DIR = "${darwinDuckdbStatic.lib}/lib";
+        MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR = "${darwinDuckdbStatic.dev}/include";
         MICROSCOPE_ADVISORY_DB = "${advisory-db}";
         MICROSCOPE_ADVISORY_DB_DATE = toString advisory-db.lastModified;
       };

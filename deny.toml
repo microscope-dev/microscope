@@ -14,10 +14,6 @@ yanked = "deny"
 ignore = [
 
     { id = "RUSTSEC-2026-0441", reason = "only the tests build it, through expectrl 0.9's nix 0.26, and expectrl has no later release" },
-    { id = "RUSTSEC-2026-0367", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
-    { id = "RUSTSEC-2026-0368", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
-    { id = "RUSTSEC-2026-0369", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
-    { id = "RUSTSEC-2026-0429", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
 ]
 
 [licenses]
@@ -62,11 +58,6 @@ skip = [
     { crate = "getrandom@0.3", reason = "tempfile 3.27 (dev-dependency) uses getrandom 0.4 while workspace and opentelemetry_sdk/rand_core 0.9 use 0.3" },
     { crate = "hashbrown@0.15", reason = "duckdb/hashlink uses hashbrown 0.15 while workspace uses 0.17" },
     { crate = "hashbrown@0.16", reason = "kube-runtime 5.3 uses hashbrown 0.16 while workspace uses 0.17" },
-    { crate = "linux-raw-sys@0.4", reason = "duckdb -> comfy-table -> crossterm 0.28 -> rustix 0.38 uses linux-raw-sys 0.4" },
-    { crate = "lock_api@0.4", reason = "duckdb/jsonschema use parking_lot 0.12 (lock_api 0.4) while kube-runtime 5.3 uses 0.13 (0.5)" },
-    { crate = "parking_lot@0.12", reason = "duckdb/jsonschema use parking_lot 0.12 while kube-runtime 5.3 uses 0.13" },
-    { crate = "parking_lot_core@0.9", reason = "duckdb/jsonschema use parking_lot 0.12 (core 0.9) while kube-runtime 5.3 uses 0.13 (0.10)" },
-    { crate = "rustix@0.38", reason = "duckdb -> comfy-table -> crossterm 0.28 uses rustix 0.38" },
     { crate = "syn@2", reason = "tokio-macros, zerocopy-derive, and strum_macros are still on syn 2" },
     { crate = "untrusted@0.7", reason = "aws-lc-rs 1.19 uses untrusted 0.7 and rustls-webpki 0.103 uses 0.9" },
 ]

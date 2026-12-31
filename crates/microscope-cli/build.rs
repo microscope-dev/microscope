@@ -12,12 +12,14 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
     web_assets(&manifest, &out);
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "musl") {
+        println!("cargo::rustc-link-lib=static:+whole-archive=duckdb_static_extension_loader");
         println!("cargo::rustc-link-lib=static=stdc++");
     }
     println!("cargo::rerun-if-env-changed=DUCKDB_STATIC");
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos")
         && std::env::var_os("DUCKDB_STATIC").is_some()
     {
+        println!("cargo::rustc-link-lib=static:+whole-archive=duckdb_static_extension_loader");
         println!("cargo::rustc-link-lib=c++");
     }
 }
