@@ -56,7 +56,7 @@ pub(super) fn try_push_events(
     if total == 0 {
         return PushOutcome::Accepted;
     }
-    let (accepted, rejected, depth, max_cap) = {
+    let (accepted, rejected, closed, depth, max_cap) = {
         let guard = tx.lock().unwrap_or_else(PoisonError::into_inner);
         let max_cap = guard.max_capacity();
         if total <= max_cap {
@@ -93,21 +93,29 @@ pub(super) fn try_push_events(
         // and report partialSuccess so clients do not retry forever.
         let mut accepted = 0_usize;
         let mut rejected = 0_usize;
+        let mut closed = false;
         for ev in events {
-            if guard.try_send(ev).is_ok() {
-                accepted += 1;
-            } else {
-                rejected += 1;
+            match guard.try_send(ev) {
+                Ok(()) => accepted += 1,
+                Err(mpsc::error::TrySendError::Full(_)) => rejected += 1,
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    closed = true;
+                    rejected += 1;
+                }
             }
         }
         let depth = max_cap.saturating_sub(guard.capacity());
         drop(guard);
-        (accepted, rejected, depth, max_cap)
+        (accepted, rejected, closed, depth, max_cap)
     };
     stats.update_queue_occupancy(depth, max_cap);
 
     if accepted == 0 {
-        stats.record_refused(source, "queue_full", total as u64);
+        if closed {
+            stats.record_drop(source, "queue_closed", total as u64);
+        } else {
+            stats.record_refused(source, "queue_full", total as u64);
+        }
         PushOutcome::Refused
     } else if rejected > 0 {
         stats.record_accepted(source, None, unix_now_ns());

@@ -224,7 +224,12 @@ fn execute(command: &ProfilesCommand) -> Result<()> {
         return crate::telemetry_cli::visual::write_selection_json(&sel);
     }
     if let Some(mode) = scope_args.visual
-        && crate::telemetry_cli::fleet_visual::try_render_fleet_visual(kind, &resp, mode)?
+        && crate::telemetry_cli::fleet_visual::try_render_fleet_visual(
+            kind,
+            &resp,
+            mode,
+            scope_args.select.as_deref(),
+        )?
     {
         return Ok(());
     }

@@ -463,7 +463,7 @@ fn normalizer_uses_dynamic_project_sanitizers_and_stamps_policy_version() {
         Sanitizer::new(
             &microscope_data::sanitize::Builtin::DEFAULT,
             Vec::new(),
-            HashKey::new(b"test-key"),
+            microscope_data::sanitize::HashKey::new(b"test-key"),
         ),
         Arc::default(),
         None,
@@ -618,4 +618,39 @@ fn otel_receiver_status_table_unavailable_vs_zero_and_bounded_keys() {
     assert_eq!(decoded.queue_depth, None);
     assert_eq!(decoded.queue_capacity, None);
     assert_eq!(decoded.queue_occupancy_label(), "unavailable");
+}
+
+#[test]
+fn synthetic_self_metrics_never_corrupt_freshness() {
+    let stats = Arc::new(TelemetryStats::default());
+    stats.record_refused("otlp_http", "queue_full", 3);
+    assert_eq!(stats.last_accepted_ns(), None);
+
+    let mut norm = Normalizer::new(
+        NormalizerConfig {
+            default_project: Some("local".into()),
+            ..NormalizerConfig::default()
+        },
+        Sanitizer::new(
+            &microscope_data::sanitize::Builtin::DEFAULT,
+            Vec::new(),
+            microscope_data::sanitize::HashKey::new(b"test-key"),
+        ),
+        Arc::clone(&stats),
+        None,
+        false,
+    );
+    let batches = norm.cut_batches(1_700_000_000_000_000_000);
+    assert!(!batches.is_empty(), "expected emitted self-metrics batch");
+    let snap = stats.snapshot();
+    assert_eq!(
+        snap.last_accepted_ns, None,
+        "synthetic self-metrics must not populate last_accepted_ns"
+    );
+    assert!(snap.signal_freshness_ns.is_empty());
+    assert!(snap.receiver_freshness_ns.is_empty());
+    assert_eq!(
+        snap.freshness_label(1_700_000_005_000_000_000),
+        "unavailable"
+    );
 }

@@ -25,8 +25,13 @@ says otherwise. Exits 3 when the query finds nothing.";
 #[command(after_help = METRICS_EXAMPLES)]
 pub struct MetricsArgs {
     /// The metric to show; every metric series is listed when none is given.
-    #[arg(value_name = "NAME")]
+    #[arg(value_name = "NAME", conflicts_with = "service_health")]
     pub name: Option<String>,
+
+    /// Inspect panels from the built-in `service-health.json` dashboard
+    /// (use `--select <PANEL_ID>` with `--visual` or `--selection-json`).
+    #[arg(long = "service-health")]
+    pub service_health: bool,
 
     /// Keep only this service's metrics.
     #[arg(short = 's', long, value_name = "SERVICE")]
@@ -183,6 +188,24 @@ pub fn detect_histogram_series(
 )]
 #[must_use]
 pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
+    if args.service_health {
+        let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        return match super::super::dashboard::run_service_health_panels(
+            &target,
+            args.service.as_deref(),
+            (from_ns, to_ns),
+            &args.target,
+        ) {
+            Ok(code) => code,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                ExitCode::from(EXIT_ERR)
+            }
+        };
+    }
     let Ok(metrics_sql) = build_metrics_sql(args).inspect_err(|e| eprintln!("error: {e:#}")) else {
         return ExitCode::from(EXIT_USAGE);
     };

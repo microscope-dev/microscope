@@ -452,3 +452,21 @@ async fn the_http_address_takes_grpc_as_well() {
     assert_eq!(unknown.await.unwrap(), 404);
     let _ = stop_tx.send(true);
 }
+
+#[test]
+fn oversized_batch_on_closed_channel_counts_queue_closed_drop_not_refused() {
+    let (tx, rx) = mpsc::channel::<TelemetryEvent>(2);
+    drop(rx);
+    let req_tx: super::RequestSender = Arc::new(Mutex::new(tx));
+    let stats = TelemetryStats::default();
+    let events = vec![
+        TelemetryEvent::Log(RawLog::default()),
+        TelemetryEvent::Log(RawLog::default()),
+        TelemetryEvent::Log(RawLog::default()),
+        TelemetryEvent::Log(RawLog::default()),
+    ];
+    let outcome = super::try_push_events("otlp_http", events, &req_tx, &stats);
+    assert!(matches!(outcome, super::PushOutcome::Refused));
+    assert_eq!(stats.drops_for("otlp_http", "queue_closed"), 4);
+    assert_eq!(stats.total_refused(), 0);
+}

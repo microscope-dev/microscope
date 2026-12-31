@@ -134,6 +134,12 @@ pub fn run_logs(args: &LogsArgs) -> ExitCode {
             Ok(v) => v,
             Err(code) => return code,
         };
+        if args.follow && matches!(target, super::super::QueryTarget::LocalDuckDb { .. }) {
+            eprintln!(
+                "error: cannot follow a finished local run (no live query.sock); omit -f to query it"
+            );
+            return ExitCode::from(EXIT_ERR);
+        }
         let res = match execute_query(&target, &sql, from_ns, to_ns) {
             Ok(r) => r,
             Err(e) => {
@@ -150,6 +156,7 @@ pub fn run_logs(args: &LogsArgs) -> ExitCode {
             &args.target,
         ) {
             Ok(Some(code)) => return code,
+            Ok(None) if args.follow => return run_follow_sql(&sql, &args.target),
             Ok(None) => return render_and_finish(&res, args.target.output_format()),
             Err(e) => {
                 eprintln!("error: {e:#}");

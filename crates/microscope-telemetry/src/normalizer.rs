@@ -807,11 +807,15 @@ impl Normalizer {
     }
 
     /// Processes a single `TelemetryEvent` into the current per-project buffer.
+    pub fn ingest(&mut self, ev: TelemetryEvent) {
+        self.ingest_inner(ev, false);
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "handles log, span, metric, and histogram normalization with shared identity/sanitizer state"
     )]
-    pub fn ingest(&mut self, mut ev: TelemetryEvent) {
+    fn ingest_inner(&mut self, mut ev: TelemetryEvent, is_self_metric: bool) {
         let (batch_id, signal) = match &ev {
             TelemetryEvent::Log(r) => (r.sender.resource_batch_id, SignalSet::LOGS),
             TelemetryEvent::Span(r) => (r.sender.resource_batch_id, SignalSet::TRACES),
@@ -876,13 +880,15 @@ impl Normalizer {
             (sender.project.take(), env, None)
         };
 
-        let signal_label = match &ev {
-            TelemetryEvent::Log(_) => "logs",
-            TelemetryEvent::Span(_) => "traces",
-            TelemetryEvent::Metric(_) | TelemetryEvent::Histogram(_) => "metrics",
-        };
-        self.stats
-            .record_accepted("normalizer", Some(signal_label), unix_now_ns());
+        if !is_self_metric {
+            let signal_label = match &ev {
+                TelemetryEvent::Log(_) => "logs",
+                TelemetryEvent::Span(_) => "traces",
+                TelemetryEvent::Metric(_) | TelemetryEvent::Histogram(_) => "metrics",
+            };
+            self.stats
+                .record_accepted("normalizer", Some(signal_label), unix_now_ns());
+        }
 
         match ev {
             TelemetryEvent::Log(mut raw) => {
@@ -1295,7 +1301,7 @@ impl Normalizer {
             push_gauge("microscope.agent.redactions", "rule", rule, val);
         }
         for m in self_events {
-            self.ingest(TelemetryEvent::Metric(m));
+            self.ingest_inner(TelemetryEvent::Metric(m), true);
         }
     }
 

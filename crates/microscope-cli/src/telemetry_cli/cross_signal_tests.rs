@@ -235,3 +235,89 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn break_span_cycles_deduplicates_colliding_suffixes_without_collision() {
+    let mk = |span_id: &str, parent_id: &str| SpanItem {
+        ts_ns: 1_700_000_000_000_000_000,
+        duration_ns: 1_000_000,
+        service: "checkout".to_owned(),
+        name: span_id.to_owned(),
+        status: "ok".to_owned(),
+        trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        span_id: span_id.to_owned(),
+        parent_id: parent_id.to_owned(),
+        pid: 1,
+        tid: 1,
+    };
+    // Pre-existing `foo-1` must not collide when second `foo` is deduplicated!
+    let spans = vec![mk("foo", ""), mk("foo-1", "foo"), mk("foo", "foo-1")];
+    let safe = break_span_cycles_for_display(&spans);
+    let unique: BTreeSet<&str> = safe.iter().map(|s| s.span_id.as_str()).collect();
+    assert_eq!(unique.len(), 3, "span_ids must all be unique: {safe:?}");
+}
+
+#[test]
+fn load_spans_for_bucket_returns_empty_when_no_span_matches_duration_range() {
+    let dir = std::env::temp_dir().join(format!("microscope-bucket-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("telemetry.duckdb");
+    let t: i64 = 1_700_000_000_000_000_000;
+    let store = LocalStore::open(&db_path).expect("open store");
+    let batch = microscope_telemetry::normalizer::NormalizedBatch {
+        project: Some("local".to_owned()),
+        traces: Some(microscope_data::object::TracesChunk {
+            meta: microscope_data::object::TelemetryMeta {
+                agent: 1,
+                number: 1,
+                start_ns: t,
+                end_ns: t + 1_000_000_000,
+                policy: 1,
+                rules: "default".to_owned(),
+                sanitizer_counts: Vec::new(),
+            },
+            spans: vec![microscope_data::object::SpanRecord {
+                ts_ns: t + 100_000_000,
+                duration_ns: 40_000_000, // 40ms, NOT in (250, 500] ms!
+                trace_id: [1u8; 16],
+                span_id: 1,
+                parent_span_id: 0,
+                pid: 101,
+                tid: 1001,
+                name: "fast_span".to_owned(),
+                kind: 2,
+                status: 1,
+                status_message: String::new(),
+                service: "checkout".to_owned(),
+                env: "prod".to_owned(),
+                version: "1".to_owned(),
+                process: "checkout".to_owned(),
+                container: String::new(),
+                namespace: String::new(),
+                scope: String::new(),
+                resource: BTreeMap::new(),
+                attrs: BTreeMap::new(),
+                events: Vec::new(),
+                links: Vec::new(),
+            }],
+        }),
+        ..Default::default()
+    };
+    store.ingest_batch(&batch, "host").expect("ingest");
+    drop(store);
+
+    let target = QueryTarget::LocalDuckDb {
+        run_dir: dir.clone(),
+        db_path,
+        run_id: "test".to_owned(),
+    };
+    let iv = TimeIntervalNs::new(i128::from(t), i128::from(t) + 1_000_000_000).expect("iv");
+    let matched = load_spans_for_bucket(&target, Some("checkout"), iv, Some((250.0, 500.0, "ms")))
+        .expect("query spans");
+    assert!(
+        matched.is_empty(),
+        "empty duration bucket must NOT fall back to unrelated 40ms spans: {matched:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1258,3 +1258,107 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn pack_histogram_overflow_negative_bounds_counter_clamp_and_mixed_i128_time() {
+    // 1. Overflow (+inf) bucket gets a strictly distinct finite coordinate > last finite bound.
+    let buckets = crate::project::explicit_histogram_buckets(
+        &[50.0, 100.0, 250.0],
+        &[1, 2, 3, 4, 99, 100], // extra trailing counts beyond bounds.len()+1 must be capped!
+        "ms",
+    );
+    assert_eq!(buckets.len(), 4, "must cap counts to bounds.len() + 1");
+    let rows = crate::project::histogram_buckets_to_rows(&buckets, "ms", None);
+    let coords: Vec<f64> = rows
+        .rows
+        .iter()
+        .map(|r| r[0].as_f64().expect("finite bucket coord"))
+        .collect();
+    assert_eq!(coords[0..3], [50.0, 100.0, 250.0]);
+    assert!(
+        coords[3] > 250.0 && coords[3].is_finite(),
+        "+inf overflow bucket must sit strictly above last finite bound, got {}",
+        coords[3]
+    );
+
+    // 2. Negative first explicit bound uses -inf lower so lower <= upper holds.
+    let neg_buckets =
+        crate::project::explicit_histogram_buckets(&[-10.0, 0.0, 10.0], &[5, 2, 1, 0], "");
+    assert!(neg_buckets[0].lower.is_infinite() && neg_buckets[0].lower.is_sign_negative());
+    assert_eq!(neg_buckets[0].upper.to_bits(), (-10.0_f64).to_bits());
+    assert_eq!(neg_buckets[0].label, "(-inf, -10]");
+
+    // 3. Negative cumulative counter sample clamps prev_val to 0.0 so next delta is never inflated.
+    let norm = crate::project::normalize_counter_series(&[
+        crate::project::CounterSample {
+            ts_ns: 1_000,
+            start_ts_ns: Some(0),
+            value: -50.0,
+            is_delta: false,
+        },
+        crate::project::CounterSample {
+            ts_ns: 2_000,
+            start_ts_ns: Some(0),
+            value: 10.0,
+            is_delta: false,
+        },
+    ]);
+    assert_eq!(norm, vec![(1_000, 0.0), (2_000, 10.0)]);
+
+    // 4. Mixed JSON string and integer timestamps > 2^53 preserve exact 1ns deltas in host_time_difference.
+    let base: i128 = 1_700_000_000_000_000_000;
+    let mixed = RowsData {
+        columns: vec![
+            ColumnSpec {
+                name: "ts".to_owned(),
+                col_type: "timestamp".to_owned(),
+                unit: Some("ns".to_owned()),
+            },
+            ColumnSpec {
+                name: "v".to_owned(),
+                col_type: "f64".to_owned(),
+                unit: None,
+            },
+        ],
+        rows: vec![
+            vec![
+                serde_json::Value::String(base.to_string()),
+                serde_json::json!(1.0),
+            ],
+            vec![
+                serde_json::json!(i64::try_from(base + 1).expect("fits i64")),
+                serde_json::json!(2.0),
+            ],
+        ],
+        from_ns: None,
+        to_ns: None,
+        resolution: None,
+        truncated: false,
+    };
+    let proj = project(
+        Projection::Bars,
+        &BTreeMap::new(),
+        &DataResult::Rows(mixed),
+        400.0,
+        0.0,
+        200.0,
+        None,
+        &BTreeMap::new(),
+    )
+    .expect("mixed i128 string/int bars");
+    let HostValue::Record(members) = proj.input else {
+        panic!("expected record");
+    };
+    let tbl = members
+        .iter()
+        .find_map(|(k, v)| match (k.as_str(), v) {
+            ("rows", HostValue::Table(t)) => Some(t),
+            _ => None,
+        })
+        .expect("rows table");
+    let x_col = tbl.columns.iter().find(|c| c.name == "x").expect("x col");
+    match &x_col.data {
+        crate::ColumnData::F64 { values, .. } => assert_eq!(values, &[0.0, 1.0]),
+        other => panic!("expected F64 x col, got {other:?}"),
+    }
+}

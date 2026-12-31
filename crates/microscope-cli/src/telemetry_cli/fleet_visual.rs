@@ -45,13 +45,14 @@ pub fn fleet_flame_tree(resp: &Value) -> ProfileTree {
     let mut frames = Vec::with_capacity(n);
     let mut parent_stack: Vec<usize> = Vec::new();
     for i in 0..n {
-        let d = usize::try_from(
+        let raw_d = usize::try_from(
             depth_arr
                 .and_then(|a| a.get(i))
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         )
         .unwrap_or(0);
+        let d = raw_d.min(parent_stack.len());
         parent_stack.truncate(d);
         let parent = parent_stack.last().copied();
         let k = usize::try_from(
@@ -357,46 +358,58 @@ pub fn try_render_fleet_visual(
     kind: FleetVisualKind,
     resp: &Value,
     mode: VisualMode,
+    select: Option<&str>,
 ) -> Result<bool> {
     let Some((mark, data)) = fleet_projection_data(kind, resp) else {
         return Ok(false);
     };
+    let initial_selected = fleet_selection(kind, resp, select)
+        .and_then(|s| s.row_index)
+        .unwrap_or(0);
     if mode == VisualMode::Interactive && inline_tty_preflight() {
         let view = match data {
-            DataResult::Tree(tree) => TelemetryView::Profile {
-                correlated: CorrelatedProfile {
-                    sample_count: resp.get("samples").and_then(Value::as_u64).unwrap_or(0),
-                    tree,
-                    service: None,
-                    interval_ns: TimeIntervalNs {
-                        from_ns: 0,
-                        to_ns: 1,
+            DataResult::Tree(tree) => {
+                let sel = initial_selected.min(tree.frames.len().saturating_sub(1));
+                TelemetryView::Profile {
+                    projection: mark,
+                    correlated: CorrelatedProfile {
+                        sample_count: resp.get("samples").and_then(Value::as_u64).unwrap_or(0),
+                        tree,
+                        service: None,
+                        interval_ns: TimeIntervalNs {
+                            from_ns: 0,
+                            to_ns: 1,
+                        },
                     },
-                },
-                selected: 0,
-            },
-            DataResult::Rows(rows) => TelemetryView::Query {
-                view_id: format!("fleet.{}", mark.as_str()),
-                projection: mark,
-                query: ExecutedQuery {
-                    engine: "fleet".to_owned(),
-                    table: mark.as_str().to_owned(),
-                    window: None,
-                    columns: rows
-                        .columns
-                        .into_iter()
-                        .map(|c| ColumnJson {
-                            name: c.name,
-                            ty: c.col_type,
-                        })
-                        .collect(),
-                    rows: rows.rows,
-                    truncated: rows.truncated,
-                },
-                options: BTreeMap::new(),
-                selected: 0,
-                scroll_px: 0.0,
-            },
+                    selected: sel,
+                }
+            }
+            DataResult::Rows(rows) => {
+                let sel = initial_selected.min(rows.rows.len().saturating_sub(1));
+                TelemetryView::Query {
+                    view_id: format!("fleet.{}", mark.as_str()),
+                    projection: mark,
+                    query: ExecutedQuery {
+                        engine: "fleet".to_owned(),
+                        table: mark.as_str().to_owned(),
+                        window: None,
+                        columns: rows
+                            .columns
+                            .into_iter()
+                            .map(|c| ColumnJson {
+                                name: c.name,
+                                ty: c.col_type,
+                            })
+                            .collect(),
+                        rows: rows.rows,
+                        truncated: rows.truncated,
+                    },
+                    fields: BTreeMap::new(),
+                    options: BTreeMap::new(),
+                    selected: sel,
+                    scroll_px: 0.0,
+                }
+            }
         };
         let dummy_target = QueryTarget::Remote {
             server: String::new(),
@@ -410,4 +423,53 @@ pub fn try_render_fleet_visual(
         return Ok(run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed);
     }
     try_render_inline_projection(mark, &BTreeMap::new(), &data, &BTreeMap::new(), 14)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fleet_flame_tree_clamps_gapped_depths_and_preserves_tree_and_differential_marks() {
+        let resp = json!({
+            "unit": "nanoseconds",
+            "samples": 10,
+            "keys": [{"name": "root"}, {"name": "jumped_child"}],
+            "own": [1.0, 9.0],
+            "total": [10.0, 9.0],
+            "baseTotal": [8.0, 4.0],
+            "key": [0, 1],
+            "depth": [0, 5]
+        });
+        let tree = fleet_flame_tree(&resp);
+        assert_eq!(tree.frames.len(), 2);
+        assert_eq!(tree.frames[0].depth, 0);
+        assert_eq!(tree.frames[1].depth, 1, "gapped depth 5 must clamp to 1");
+        assert_eq!(tree.frames[1].parent, Some(0));
+
+        let (mark_diff, _) =
+            fleet_projection_data(FleetVisualKind::Flame { tree: false }, &resp).expect("diff");
+        assert_eq!(mark_diff, Projection::Differential);
+
+        let no_base = json!({
+            "unit": "nanoseconds",
+            "keys": [{"name": "root"}, {"name": "child"}],
+            "own": [1.0, 9.0],
+            "total": [10.0, 9.0],
+            "key": [0, 1],
+            "depth": [0, 1]
+        });
+        let (mark_tree, _) =
+            fleet_projection_data(FleetVisualKind::Flame { tree: true }, &no_base).expect("tree");
+        assert_eq!(mark_tree, Projection::Tree);
+
+        let sel = fleet_selection(
+            FleetVisualKind::Flame { tree: true },
+            &no_base,
+            Some("child"),
+        )
+        .expect("select child");
+        assert_eq!(sel.row_index, Some(1));
+        assert_eq!(sel.title.as_deref(), Some("child"));
+    }
 }

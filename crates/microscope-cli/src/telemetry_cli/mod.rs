@@ -3,6 +3,7 @@
 
 pub mod commands;
 pub mod cross_signal;
+pub mod dashboard;
 pub mod fleet_visual;
 pub mod format;
 pub mod run_extra;
@@ -842,10 +843,10 @@ impl<R: BufRead> std::io::Read for HttpChunkedReader<R> {
     }
 }
 
-fn uds_send_request(
+fn uds_send_request<Req: Serialize>(
     sock_path: &Path,
     path: &str,
-    req: &SqlApiRequest,
+    req: &Req,
     read_timeout: Option<Duration>,
     err_label: &str,
 ) -> Result<(
@@ -953,10 +954,10 @@ fn uds_get_json<T: for<'de> Deserialize<'de>>(sock_path: &Path, path: &str) -> R
     serde_json::from_slice(&resp_bytes).context("invalid JSON response from local query socket")
 }
 
-fn uds_post_json<T: for<'de> Deserialize<'de>>(
+pub(crate) fn uds_post_json<Req: Serialize, T: for<'de> Deserialize<'de>>(
     sock_path: &Path,
     path: &str,
-    req: &SqlApiRequest,
+    req: &Req,
 ) -> Result<T> {
     let (mut body_reader, _) =
         uds_send_request(sock_path, path, req, Some(CONTROL_TIMEOUT), "query error")?;

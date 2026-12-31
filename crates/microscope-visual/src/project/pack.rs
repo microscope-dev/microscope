@@ -118,7 +118,7 @@ pub fn normalize_counter_series(samples: &[CounterSample]) -> Vec<(i128, f64)> {
                 Some(prev) if s.value < prev => s.value.max(0.0),
                 Some(prev) => s.value - prev,
             };
-            prev_val = Some(s.value);
+            prev_val = Some(s.value.max(0.0));
             prev_start = s.start_ts_ns;
             inc
         };
@@ -177,14 +177,19 @@ pub fn explicit_histogram_buckets(
     counts: &[u64],
     unit: &str,
 ) -> Vec<HistogramBucket> {
-    let mut out = Vec::with_capacity(counts.len());
-    for (idx, &count) in counts.iter().enumerate() {
-        let lower = if idx == 0 {
-            0.0
-        } else {
-            bounds.get(idx - 1).copied().unwrap_or(0.0)
-        };
+    let cap = counts.len().min(bounds.len().saturating_add(1));
+    let mut out = Vec::with_capacity(cap);
+    for (idx, &count) in counts.iter().take(cap).enumerate() {
         let upper = bounds.get(idx).copied().unwrap_or(f64::INFINITY);
+        let lower = if idx == 0 {
+            if upper < 0.0 || !upper.is_finite() {
+                f64::NEG_INFINITY
+            } else {
+                0.0
+            }
+        } else {
+            bounds.get(idx - 1).copied().unwrap_or(f64::NEG_INFINITY)
+        };
         out.push(HistogramBucket {
             lower,
             upper,
@@ -266,14 +271,34 @@ pub fn histogram_buckets_to_rows(
     unit: &str,
     interval: Option<TimeIntervalNs>,
 ) -> RowsData {
+    let mut finite_uppers: Vec<f64> = buckets
+        .iter()
+        .filter_map(|b| b.upper.is_finite().then_some(b.upper))
+        .collect();
+    finite_uppers.sort_by(f64::total_cmp);
+    finite_uppers.dedup();
+    let overflow_step = if finite_uppers.len() >= 2 {
+        let min_gap = finite_uppers
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|g| *g > 0.0 && g.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        if min_gap.is_finite() { min_gap } else { 1.0 }
+    } else if let Some(&last) = finite_uppers.last() {
+        (last.abs() * 0.25).max(1.0)
+    } else {
+        1.0
+    };
+    let last_finite = finite_uppers.last().copied().unwrap_or(0.0);
+
     let mut rows = Vec::with_capacity(buckets.len());
     for b in buckets {
         let rep = if b.upper.is_finite() {
             b.upper
         } else if b.lower.is_finite() {
-            b.lower
+            b.lower.max(last_finite) + overflow_step
         } else {
-            0.0
+            last_finite + overflow_step
         };
         rows.push(vec![serde_json::json!(rep), serde_json::json!(b.count)]);
     }
@@ -338,38 +363,27 @@ pub(super) fn time_difference(
     Ok(parse_number(value, "time")? - parse_number(origin, "time")?)
 }
 
-pub(super) fn host_time_difference(value: &HostValue, origin: &HostValue) -> Result<f64, Error> {
-    match (value, origin) {
-        (HostValue::Str(a), HostValue::Str(b)) => {
-            if let (Ok(ai), Ok(bi)) = (a.parse::<i128>(), b.parse::<i128>())
-                && is_int_str(a)
-                && is_int_str(b)
-            {
-                let diff = ai.checked_sub(bi).ok_or_else(|| {
-                    Error::Invalid("timestamp difference overflows i128".to_owned())
-                })?;
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "relative offset after i128 epoch subtraction fits chart f64 precision"
-                )]
-                return Ok(diff as f64);
-            }
-            let af = host_to_number(value, "time")?;
-            let bf = host_to_number(origin, "time")?;
-            Ok(af - bf)
-        }
-        (HostValue::Int(a), HostValue::Int(b)) => {
-            let diff = a
-                .checked_sub(*b)
-                .ok_or_else(|| Error::Invalid("timestamp difference overflows i128".to_owned()))?;
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "relative offset after i128 epoch subtraction fits chart f64 precision"
-            )]
-            Ok(diff as f64)
-        }
-        _ => Ok(host_to_number(value, "time")? - host_to_number(origin, "time")?),
+fn host_as_i128(value: &HostValue) -> Option<i128> {
+    match value {
+        HostValue::Int(i) => Some(*i),
+        HostValue::Wide(u) => i128::try_from(*u).ok(),
+        HostValue::Str(s) if is_int_str(s) => s.parse::<i128>().ok(),
+        _ => None,
     }
+}
+
+pub(super) fn host_time_difference(value: &HostValue, origin: &HostValue) -> Result<f64, Error> {
+    if let (Some(ai), Some(bi)) = (host_as_i128(value), host_as_i128(origin)) {
+        let diff = ai
+            .checked_sub(bi)
+            .ok_or_else(|| Error::Invalid("timestamp difference overflows i128".to_owned()))?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "relative offset after i128 epoch subtraction fits chart f64 precision"
+        )]
+        return Ok(diff as f64);
+    }
+    Ok(host_to_number(value, "time")? - host_to_number(origin, "time")?)
 }
 
 fn is_int_str(s: &str) -> bool {

@@ -527,17 +527,55 @@ pub fn target_has_profile(target: &QueryTarget) -> bool {
 }
 
 /// Loads explicit or exponential histogram buckets for `metric_name` from a
-/// local `DuckDB` run, strictly filtering rows to half-open `[interval.from_ns, interval.to_ns)`.
+/// local `DuckDB` or live `LocalUds` run, strictly filtering rows to half-open
+/// `[interval.from_ns, interval.to_ns)`.
 pub fn load_histogram_buckets(
     target: &QueryTarget,
     metric_name: &str,
     service: Option<&str>,
     interval: TimeIntervalNs,
 ) -> Result<Vec<HistogramBucketItem>> {
-    let QueryTarget::LocalDuckDb { db_path, .. } = target else {
-        return Ok(Vec::new());
-    };
-    let store = LocalStore::open_read_only(db_path)?;
+    match target {
+        QueryTarget::LocalDuckDb { db_path, .. } => {
+            let store = LocalStore::open_read_only(db_path)?;
+            query_histogram_buckets_from_store(&store, metric_name, service, interval)
+        }
+        QueryTarget::LocalUds { sock_path, .. } => {
+            let req = super::uds_server::HistogramBucketsRequest {
+                metric_name: metric_name.to_owned(),
+                service: service.map(str::to_owned),
+                from_ns: i64::try_from(interval.from_ns).unwrap_or(0),
+                to_ns: i64::try_from(interval.to_ns).unwrap_or(i64::MAX),
+            };
+            let wire: Vec<super::uds_server::WireHistogramBucket> =
+                super::uds_post_json(sock_path, "/api/query/histograms", &req)?;
+            Ok(wire
+                .into_iter()
+                .map(|b| HistogramBucketItem {
+                    metric_name: b.metric_name,
+                    service: b.service,
+                    unit: b.unit,
+                    lower: b.lower.unwrap_or(f64::NEG_INFINITY),
+                    upper: b.upper.unwrap_or(f64::INFINITY),
+                    count: b.count,
+                    label: b.label,
+                    interval_ns: TimeIntervalNs::new(i128::from(b.from_ns), i128::from(b.to_ns))
+                        .unwrap_or(interval),
+                })
+                .collect())
+        }
+        QueryTarget::Remote { .. } => Ok(Vec::new()),
+    }
+}
+
+/// Queries explicit or exponential histogram buckets directly from an open [`LocalStore`],
+/// strictly filtering rows to half-open `[interval.from_ns, interval.to_ns)`.
+pub fn query_histogram_buckets_from_store(
+    store: &LocalStore,
+    metric_name: &str,
+    service: Option<&str>,
+    interval: TimeIntervalNs,
+) -> Result<Vec<HistogramBucketItem>> {
     let from_i64 = i64::try_from(interval.from_ns).unwrap_or(0);
     let to_i64 = i64::try_from(interval.to_ns).unwrap_or(i64::MAX);
 
@@ -666,13 +704,10 @@ pub fn load_spans_for_bucket(
     let all = spans_from_query(&res, Some(interval));
     if let Some((lo, hi, unit)) = bucket_range {
         let matched: Vec<SpanItem> = all
-            .iter()
+            .into_iter()
             .filter(|sp| duration_in_bucket_ns(sp.duration_ns, lo, hi, unit))
-            .cloned()
             .collect();
-        if !matched.is_empty() {
-            return Ok(matched);
-        }
+        return Ok(matched);
     }
     Ok(all)
 }
@@ -793,9 +828,11 @@ pub fn break_span_cycles_for_display(spans: &[SpanItem]) -> Vec<SpanItem> {
         if sp.span_id.is_empty() {
             sp.span_id = format!("row-{idx}");
         }
-        let key = (sp.trace_id.clone(), sp.span_id.clone());
-        if index_by_key.contains_key(&key) {
-            sp.span_id = format!("{}-{idx}", sp.span_id);
+        let base = sp.span_id.clone();
+        let mut suffix = 1_usize;
+        while index_by_key.contains_key(&(sp.trace_id.clone(), sp.span_id.clone())) {
+            sp.span_id = format!("{base}-{suffix}");
+            suffix = suffix.saturating_add(1);
         }
         index_by_key.insert((sp.trace_id.clone(), sp.span_id.clone()), idx);
     }

@@ -48,6 +48,33 @@ pub struct UdsQueryState {
     pub telemetry_stats: Arc<OnceLock<Arc<TelemetryStats>>>,
 }
 
+/// Wire request for `POST /api/query/histograms`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistogramBucketsRequest {
+    pub metric_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    pub from_ns: i64,
+    pub to_ns: i64,
+}
+
+/// Wire bucket row returned by `POST /api/query/histograms`.
+/// `None` for `lower`/`upper` represents `-inf` / `+inf`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireHistogramBucket {
+    pub metric_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    pub unit: String,
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+    pub count: u64,
+    pub label: String,
+    pub from_ns: i64,
+    pub to_ns: i64,
+}
+
 /// Wire request for `POST /api/query/sql` and `POST /api/query/sql/follow`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,6 +213,7 @@ impl UdsServerHandle {
         let app = Router::new()
             .route("/api/query/sql", post(handle_sql))
             .route("/api/query/sql/follow", post(handle_sql_follow))
+            .route("/api/query/histograms", post(handle_histograms))
             .route("/api/telemetry/status", get(handle_telemetry_status))
             .with_state(state);
 
@@ -225,6 +253,67 @@ impl Drop for UdsServerHandle {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(true);
         let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
+async fn handle_histograms(State(state): State<UdsQueryState>, body: Bytes) -> Response {
+    let req: HistogramBucketsRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid JSON request: {e}"),
+            );
+        }
+    };
+    let Some(interval) =
+        microscope_visual::TimeIntervalNs::new(i128::from(req.from_ns), i128::from(req.to_ns))
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "to_ns must be > from_ns");
+    };
+    let store = Arc::clone(&state.store);
+    let res = tokio::task::spawn_blocking(move || {
+        let guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::cross_signal::query_histogram_buckets_from_store(
+            &guard,
+            &req.metric_name,
+            req.service.as_deref(),
+            interval,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(buckets)) => {
+            let wire: Vec<WireHistogramBucket> = buckets
+                .into_iter()
+                .map(|b| WireHistogramBucket {
+                    metric_name: b.metric_name,
+                    service: b.service,
+                    unit: b.unit,
+                    lower: b.lower.is_finite().then_some(b.lower),
+                    upper: b.upper.is_finite().then_some(b.upper),
+                    count: b.count,
+                    label: b.label,
+                    from_ns: req.from_ns,
+                    to_ns: req.to_ns,
+                })
+                .collect();
+            match serde_json::to_vec(&wire) {
+                Ok(bytes) => {
+                    let mut resp = Response::new(Body::from(bytes));
+                    resp.headers_mut().insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    );
+                    resp
+                }
+                Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        Ok(Err(e)) => json_error(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

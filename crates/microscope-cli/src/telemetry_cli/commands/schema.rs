@@ -68,6 +68,12 @@ pub fn attributes_sql(filter_table: Option<TableName>) -> String {
 /// Runs `microscope sql schema [TABLE]`.
 #[must_use]
 pub fn run_schema(args: &SchemaArgs) -> ExitCode {
+    if args.target.visual.is_some() || args.target.selection_json || args.target.select.is_some() {
+        eprintln!(
+            "error: `microscope sql schema` does not support --visual, --selection-json, or --select"
+        );
+        return ExitCode::from(EXIT_USAGE);
+    }
     let filter_table = match &args.table {
         Some(t) => {
             if let Some(tn) = TableName::parse(t) {

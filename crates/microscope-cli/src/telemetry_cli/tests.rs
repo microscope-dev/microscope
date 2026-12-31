@@ -724,6 +724,7 @@ fn metrics_command_detects_and_queries_histograms_with_quantiles() {
 
     let args = MetricsArgs {
         name: Some("http.server.request.duration".to_owned()),
+        service_health: false,
         service: None,
         by: None,
         bucket: "1 minute".to_owned(),

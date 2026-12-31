@@ -104,7 +104,24 @@ pub(super) fn run_resolved_sql(
         };
     }
     match execute_query(target, sql, from_ns, to_ns) {
-        Ok(res) => render_and_finish(&res, fmt),
+        Ok(res) => {
+            if target_args.visual.is_some() || target_args.selection_json {
+                match super::visual::handle_sql_visual_or_selection(
+                    target,
+                    (from_ns, to_ns),
+                    &res,
+                    target_args,
+                ) {
+                    Ok(Some(code)) => return code,
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("error: {e:#}");
+                        return ExitCode::from(EXIT_ERR);
+                    }
+                }
+            }
+            render_and_finish(&res, fmt)
+        }
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::from(EXIT_ERR)

@@ -2,23 +2,26 @@
 //! drill-down controller, `service-health.json` panel rendering, and
 //! non-TTY `--selection-json` emission over `microscope-visual`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use microscope_telemetry::normalizer::{TelemetryStatusSnapshot, unix_now_ns};
-use microscope_visual::project::{
-    DataResult, Projection, ROW_HEIGHT, RowsData, histogram_buckets_to_rows,
-};
+use microscope_visual::project::{DataResult, Projection, ROW_HEIGHT, histogram_buckets_to_rows};
 use microscope_visual::selection::{Selection, TimeIntervalNs};
 use microscope_visual::{
     BUILT_IN_VISUALIZERS_WASM, CompiledVisualModule, HostValue, LEVEL_HEIGHT, Palette, Payload,
     RasterImage, RasterOptions, RasterSession, ResolvedScene, ThemeMode, VisualEngine,
     encode_value, hit_at, parse_row_index, project, resolve_scene,
 };
-use serde::Deserialize;
+
+pub use super::dashboard::{
+    DashboardPanelSpec, DashboardSpec, load_service_health_dashboard, render_dashboard_panel,
+    run_service_health_panels,
+};
 
 use crate::present::kitty::{
     ControllerAction, INLINE_MAX_LEVELS, InlineGeometry, InlineOutcome, InteractiveController,
@@ -41,6 +44,20 @@ use super::{
 };
 
 const MAX_NAV_HISTORY: usize = 32;
+const MAX_SEEN_LOG_KEYS: usize = 16_384;
+const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+
+type LogDedupKey = (i128, String, String, String, String);
+
+fn log_dedup_key(item: &LogItem) -> LogDedupKey {
+    (
+        item.ts_ns,
+        item.service.clone(),
+        item.body.clone(),
+        item.trace_id.clone(),
+        item.span_id.clone(),
+    )
+}
 
 /// Builds a [`ResolvedScene`] for any built-in [`Projection`] using `views/visualizers-wasm`.
 #[expect(
@@ -197,6 +214,7 @@ pub enum TelemetryView {
         scroll_px: f64,
     },
     Profile {
+        projection: Projection,
         correlated: CorrelatedProfile,
         selected: usize,
     },
@@ -204,6 +222,7 @@ pub enum TelemetryView {
         view_id: String,
         projection: Projection,
         query: ExecutedQuery,
+        fields: BTreeMap<String, String>,
         options: BTreeMap<String, HostValue>,
         selected: usize,
         scroll_px: f64,
@@ -225,8 +244,11 @@ pub struct TelemetryVisualController {
     viewport_height: f64,
     has_profile: bool,
     receiver_status: Option<TelemetryStatusSnapshot>,
+    last_status_refresh: Instant,
     tail_paused: bool,
     live_rx: Option<mpsc::Receiver<LogItem>>,
+    seen_log_set: BTreeSet<LogDedupKey>,
+    seen_log_order: VecDeque<LogDedupKey>,
     notice: Option<String>,
 }
 
@@ -239,6 +261,16 @@ impl TelemetryVisualController {
         let compiled = engine.compile(BUILT_IN_VISUALIZERS_WASM)?;
         let has_profile = target_has_profile(&target);
         let receiver_status = fetch_local_telemetry_status(&target);
+        let mut seen_log_set = BTreeSet::new();
+        let mut seen_log_order = VecDeque::new();
+        if let TelemetryView::Logs { buffer, .. } = &initial_view {
+            for item in buffer.visible_iter() {
+                let key = log_dedup_key(item);
+                if seen_log_set.insert(key.clone()) {
+                    seen_log_order.push_back(key);
+                }
+            }
+        }
         Ok(Self {
             target,
             compiled,
@@ -251,10 +283,37 @@ impl TelemetryVisualController {
             viewport_height: ROW_HEIGHT * 10.0,
             has_profile,
             receiver_status,
+            last_status_refresh: Instant::now(),
             tail_paused: false,
             live_rx: None,
+            seen_log_set,
+            seen_log_order,
             notice: None,
         })
+    }
+
+    fn record_seen_log(&mut self, item: &LogItem) -> bool {
+        let key = log_dedup_key(item);
+        if !self.seen_log_set.insert(key.clone()) {
+            return false;
+        }
+        self.seen_log_order.push_back(key);
+        while self.seen_log_order.len() > MAX_SEEN_LOG_KEYS {
+            if let Some(old) = self.seen_log_order.pop_front() {
+                self.seen_log_set.remove(&old);
+            }
+        }
+        true
+    }
+
+    fn current_view_len(&self) -> usize {
+        match &self.view {
+            TelemetryView::Histogram { buckets, .. } => buckets.len(),
+            TelemetryView::Waterfall { spans, .. } => spans.len(),
+            TelemetryView::Logs { buffer, .. } => buffer.visible_len(),
+            TelemetryView::Profile { correlated, .. } => correlated.tree.frames.len(),
+            TelemetryView::Query { query, .. } => query.rows.len(),
+        }
     }
 
     pub fn attach_live_log_stream(&mut self, rx: mpsc::Receiver<LogItem>) {
@@ -299,6 +358,7 @@ impl TelemetryVisualController {
                 .visible_get(*selected)
                 .map(|log| selection_for_log(log, *selected, self.data_rev)),
             TelemetryView::Profile {
+                projection,
                 correlated,
                 selected,
             } => selection_for_profile_tree(
@@ -306,7 +366,7 @@ impl TelemetryVisualController {
                 *selected,
                 Some(correlated.interval_ns),
                 Some(correlated.sample_count),
-                "profile.flame",
+                &format!("profile.{}", projection.as_str()),
                 self.data_rev,
             ),
             TelemetryView::Query {
@@ -466,6 +526,7 @@ impl TelemetryVisualController {
             return ControllerAction::RedrawStatus;
         }
         self.push_view(TelemetryView::Profile {
+            projection: Projection::Flame,
             correlated,
             selected: 0,
         })
@@ -639,10 +700,10 @@ impl InteractiveController for TelemetryVisualController {
         theme: ThemeMode,
     ) -> Result<Option<ResolvedScene>, microscope_visual::Error> {
         self.viewport_height = height;
-        let fields = BTreeMap::new();
+        let empty_fields = BTreeMap::new();
         let empty_opts = BTreeMap::new();
 
-        let (projection, data, offset, options) = match &self.view {
+        let (projection, fields, data, offset, options) = match &self.view {
             TelemetryView::Histogram { buckets, .. } => {
                 if buckets.is_empty() {
                     return Ok(None);
@@ -661,6 +722,7 @@ impl InteractiveController for TelemetryVisualController {
                 let rows = histogram_buckets_to_rows(&raw_buckets, unit, iv);
                 (
                     Projection::Histogram,
+                    &empty_fields,
                     DataResult::Rows(rows),
                     0.0,
                     &empty_opts,
@@ -678,6 +740,7 @@ impl InteractiveController for TelemetryVisualController {
                 let rows = spans_to_waterfall_rows(spans, *scope_interval);
                 (
                     Projection::Waterfall,
+                    &empty_fields,
                     DataResult::Rows(rows),
                     *scroll_px,
                     &empty_opts,
@@ -696,17 +759,23 @@ impl InteractiveController for TelemetryVisualController {
                 let rows = logs_to_rows(&items, *scope_interval);
                 (
                     Projection::Logs,
+                    &empty_fields,
                     DataResult::Rows(rows),
                     *scroll_px,
                     &empty_opts,
                 )
             }
-            TelemetryView::Profile { correlated, .. } => {
+            TelemetryView::Profile {
+                projection,
+                correlated,
+                ..
+            } => {
                 if correlated.tree.frames.is_empty() {
                     return Ok(None);
                 }
                 (
-                    Projection::Flame,
+                    *projection,
+                    &empty_fields,
                     DataResult::Tree(correlated.tree.clone()),
                     0.0,
                     &empty_opts,
@@ -715,6 +784,7 @@ impl InteractiveController for TelemetryVisualController {
             TelemetryView::Query {
                 projection,
                 query,
+                fields,
                 options,
                 scroll_px,
                 ..
@@ -723,14 +793,20 @@ impl InteractiveController for TelemetryVisualController {
                     return Ok(None);
                 }
                 let rows = executed_query_to_rows(query);
-                (*projection, DataResult::Rows(rows), *scroll_px, options)
+                (
+                    *projection,
+                    fields,
+                    DataResult::Rows(rows),
+                    *scroll_px,
+                    options,
+                )
             }
         };
 
         let Some((scene, indices, total_h)) = build_projection_scene(
             &self.compiled,
             projection,
-            &fields,
+            fields,
             &data,
             width,
             offset,
@@ -803,6 +879,9 @@ impl InteractiveController for TelemetryVisualController {
                     return ControllerAction::None;
                 };
                 let real_idx = self.last_indices.get(vis_row).copied().unwrap_or(vis_row);
+                if real_idx >= self.current_view_len() {
+                    return ControllerAction::None;
+                }
                 let selected_slot = match &mut self.view {
                     TelemetryView::Histogram { selected, .. }
                     | TelemetryView::Waterfall { selected, .. }
@@ -831,26 +910,58 @@ impl InteractiveController for TelemetryVisualController {
     }
 
     fn on_tick(&mut self) -> ControllerAction {
-        let Some(rx) = &self.live_rx else {
-            return ControllerAction::None;
-        };
+        let mut status_dirty = false;
+        if matches!(self.target, QueryTarget::LocalUds { .. })
+            && self.last_status_refresh.elapsed() >= STATUS_REFRESH_INTERVAL
+        {
+            self.last_status_refresh = Instant::now();
+            let next = fetch_local_telemetry_status(&self.target);
+            if next != self.receiver_status {
+                self.receiver_status = next;
+                status_dirty = true;
+            }
+        }
+
         let mut arrived = Vec::new();
-        while let Ok(item) = rx.try_recv() {
-            arrived.push(item);
-        }
-        if arrived.is_empty() {
-            return ControllerAction::None;
-        }
-        if let TelemetryView::Logs { buffer, .. } = &mut self.view {
-            for item in arrived {
-                buffer.push(item);
+        if let Some(rx) = &self.live_rx {
+            while let Ok(item) = rx.try_recv() {
+                arrived.push(item);
             }
-            if buffer.is_paused() {
-                ControllerAction::RedrawStatus
-            } else {
-                self.data_rev = self.data_rev.saturating_add(1);
-                ControllerAction::RedrawFrame
+        }
+        let mut unique = Vec::new();
+        for item in arrived {
+            if self.record_seen_log(&item) {
+                unique.push(item);
             }
+        }
+        if !unique.is_empty() {
+            if let TelemetryView::Logs { buffer, .. } = &mut self.view {
+                for item in unique {
+                    buffer.push(item);
+                }
+                return if buffer.is_paused() {
+                    ControllerAction::RedrawStatus
+                } else {
+                    self.data_rev = self.data_rev.saturating_add(1);
+                    ControllerAction::RedrawFrame
+                };
+            }
+            // Route arrivals to the most recent Logs view in history so nothing is dropped
+            // while the user is temporarily drilled down into Waterfall or Profile.
+            if let Some(TelemetryView::Logs { buffer, .. }) = self
+                .history
+                .iter_mut()
+                .rev()
+                .find(|v| matches!(v, TelemetryView::Logs { .. }))
+            {
+                for item in unique {
+                    buffer.push(item);
+                }
+                status_dirty = true;
+            }
+        }
+        if status_dirty {
+            ControllerAction::RedrawStatus
         } else {
             ControllerAction::None
         }
@@ -879,7 +990,7 @@ impl InteractiveController for TelemetryVisualController {
                     let link_state = if sp.has_valid_trace_id() {
                         "trace=ok"
                     } else {
-                        "trace=none(log link disabled)"
+                        "trace=none"
                     };
                     format!("{}: {} {ms:.1}ms {link_state}", sp.service, sp.name)
                 },
@@ -893,6 +1004,7 @@ impl InteractiveController for TelemetryVisualController {
             TelemetryView::Profile {
                 correlated,
                 selected,
+                ..
             } => correlated.tree.frames.get(*selected).map_or_else(
                 || format!("samples={}", correlated.sample_count),
                 |f| {
@@ -952,129 +1064,76 @@ impl InteractiveController for TelemetryVisualController {
     }
 }
 
-/// JSON specification matching `web/src/dashboards/service-health.json`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct DashboardSpec {
-    pub version: u32,
-    pub title: String,
-    pub panels: Vec<DashboardPanelSpec>,
-}
-
-/// One panel inside a dashboard JSON file (e.g. `service-health.json`).
-#[derive(Clone, Debug, Deserialize)]
-pub struct DashboardPanelSpec {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub width: u32,
-    #[serde(default)]
-    pub sql: Option<String>,
-    #[serde(default)]
-    pub profile: Option<String>,
-    pub view: String,
-    #[serde(default)]
-    pub options: BTreeMap<String, serde_json::Value>,
-}
-
-/// Renders one [`DashboardPanelSpec`] through shared visual projections.
-///
-/// Supports `service-health.json` panels across `series`, `latency-budget`,
-/// `events`, `summary`, and `profile`, returning `(Option<ResolvedScene>, Option<Selection>)`.
-pub fn render_dashboard_panel(
+/// Handles `--selection-json` or `--visual` for `microscope sql`.
+pub fn handle_sql_visual_or_selection(
     target: &QueryTarget,
-    panel: &DashboardPanelSpec,
-    interval: TimeIntervalNs,
-    service: Option<&str>,
-    theme: ThemeMode,
-    width: f64,
-    height: f64,
-) -> Result<(Option<ResolvedScene>, Option<Selection>)> {
-    let projection = Projection::parse(&panel.view)
-        .with_context(|| format!("unknown dashboard view '{}'", panel.view))?;
-    let engine = VisualEngine::new();
-    let compiled = engine
-        .compile(BUILT_IN_VISUALIZERS_WASM)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let options: BTreeMap<String, HostValue> = panel
-        .options
-        .iter()
-        .filter_map(|(k, v)| match v {
-            serde_json::Value::Number(n) => n.as_f64().map(|f| (k.clone(), HostValue::Num(f))),
-            serde_json::Value::String(s) => Some((k.clone(), HostValue::Str(s.clone()))),
-            serde_json::Value::Bool(b) => Some((k.clone(), HostValue::Bool(*b))),
-            _ => None,
-        })
-        .collect();
-
-    if panel.profile.is_some() || projection.as_profile_mark().is_some() {
-        let Some(correlated) = load_correlated_profile(target, service, None, None, interval)
-        else {
-            return Ok((None, None));
+    window: (i64, i64),
+    res: &ExecutedQuery,
+    args: &super::QueryTargetArgs,
+) -> Result<Option<ExitCode>> {
+    if args.visual.is_none() && !args.selection_json {
+        return Ok(None);
+    }
+    if res.rows.is_empty() {
+        return if args.selection_json {
+            Ok(Some(ExitCode::from(EXIT_EMPTY)))
+        } else {
+            Ok(None)
         };
-        let sel = selection_for_profile_tree(
-            &correlated.tree,
-            0,
-            Some(interval),
-            Some(correlated.sample_count),
-            &format!("dashboard.{}", panel.id),
-            1,
-        );
-        let scene = build_projection_scene(
-            &compiled,
-            projection,
-            &BTreeMap::new(),
-            &DataResult::Tree(correlated.tree),
-            width,
-            0.0,
-            height,
-            &options,
-            theme,
-        )
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .map(|(s, _, _)| s);
-        return Ok((scene, sel));
     }
-
-    let sql = panel
-        .sql
+    let interval = TimeIntervalNs::new(i128::from(window.0), i128::from(window.1));
+    let row_idx = args
+        .select
         .as_deref()
-        .with_context(|| format!("panel '{}' has neither sql nor profile", panel.id))?;
-    let from_i64 = i64::try_from(interval.from_ns).unwrap_or(0);
-    let to_i64 = i64::try_from(interval.to_ns).unwrap_or(i64::MAX);
-    let executed = execute_query(target, sql, from_i64, to_i64)?;
-    if executed.rows.is_empty() {
-        return Ok((None, None));
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&i| i < res.rows.len())
+        .unwrap_or(0);
+    if args.selection_json {
+        let Some(sel) =
+            selection_for_query_row(&format!("sql.{}", res.table), res, row_idx, interval, 1)
+        else {
+            return Ok(Some(ExitCode::from(EXIT_EMPTY)));
+        };
+        write_selection_json(&sel)?;
+        return Ok(Some(ExitCode::from(EXIT_OK)));
     }
-    let rows: RowsData = if projection == Projection::Waterfall {
-        let spans = spans_from_query(&executed, Some(interval));
-        spans_to_waterfall_rows(&spans, Some(interval))
-    } else if projection == Projection::Logs {
-        let logs = logs_from_query(&executed, Some(interval));
-        logs_to_rows(&logs, Some(interval))
-    } else {
-        executed_query_to_rows(&executed)
-    };
-    let sel = selection_for_query_row(
-        &format!("dashboard.{}", panel.id),
-        &executed,
-        0,
-        Some(interval),
-        1,
-    );
-    let scene = build_projection_scene(
-        &compiled,
-        projection,
-        &BTreeMap::new(),
-        &DataResult::Rows(rows),
-        width,
-        0.0,
-        height,
-        &options,
-        theme,
-    )
-    .map_err(|e| anyhow::anyhow!("{e}"))?
-    .map(|(s, _, _)| s);
-    Ok((scene, sel))
+    if let Some(mode) = args.visual {
+        let rows = executed_query_to_rows(res);
+        match mode {
+            VisualMode::Inline => {
+                if try_render_inline_projection(
+                    Projection::Table,
+                    &BTreeMap::new(),
+                    &DataResult::Rows(rows),
+                    &BTreeMap::new(),
+                    res.rows.len().clamp(6, 18),
+                )? {
+                    return Ok(Some(ExitCode::from(EXIT_OK)));
+                }
+            }
+            VisualMode::Interactive => {
+                if inline_tty_preflight() {
+                    let mut ctrl = TelemetryVisualController::new(
+                        target.clone(),
+                        TelemetryView::Query {
+                            view_id: format!("sql.{}", res.table),
+                            projection: Projection::Table,
+                            query: res.clone(),
+                            fields: BTreeMap::new(),
+                            options: BTreeMap::new(),
+                            selected: row_idx,
+                            scroll_px: 0.0,
+                        },
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed {
+                        return Ok(Some(ExitCode::from(EXIT_OK)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Handles `--selection-json` or `--visual` for `microscope metrics`.
@@ -1225,6 +1284,7 @@ pub fn handle_metrics_visual_or_selection(
                             view_id: "metrics".to_owned(),
                             projection,
                             query: res.clone(),
+                            fields,
                             options: BTreeMap::new(),
                             selected: row_idx,
                             scroll_px: 0.0,
@@ -1309,6 +1369,10 @@ pub fn handle_traces_visual_or_selection(
 }
 
 /// Handles `--selection-json` or `--visual` for `microscope logs`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatches logs across --selection-json, inline, and interactive live-tail follow modes"
+)]
 pub fn handle_logs_visual_or_selection(
     target: &QueryTarget,
     window: (i64, i64),
@@ -1356,6 +1420,11 @@ pub fn handle_logs_visual_or_selection(
             }
             VisualMode::Interactive => {
                 if inline_tty_preflight() {
+                    let max_initial_ts = logs
+                        .iter()
+                        .map(|l| l.ts_ns)
+                        .max()
+                        .and_then(|ns| i64::try_from(ns).ok());
                     let mut ctrl = TelemetryVisualController::new(
                         target.clone(),
                         TelemetryView::Logs {
@@ -1367,6 +1436,7 @@ pub fn handle_logs_visual_or_selection(
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                     if let Some(sql) = follow_sql {
+                        let follow_from_ns = max_initial_ts.unwrap_or(from_ns);
                         let (tx, rx) = mpsc::channel::<LogItem>();
                         let follow_target = target.clone();
                         let sql_owned = sql.to_owned();
@@ -1374,27 +1444,32 @@ pub fn handle_logs_visual_or_selection(
                             .name("microscope-logs-tail".to_owned())
                             .spawn(move || {
                                 let mut cols = Vec::new();
-                                let _ = follow_query(&follow_target, &sql_owned, from_ns, |ev| {
-                                    match ev {
-                                        FollowStreamEvent::Meta(m) => cols = m.columns,
-                                        FollowStreamEvent::Row(values) => {
-                                            let tmp = ExecutedQuery {
-                                                engine: String::new(),
-                                                table: "logs".to_owned(),
-                                                window: None,
-                                                columns: cols.clone(),
-                                                rows: vec![values],
-                                                truncated: false,
-                                            };
-                                            for item in logs_from_query(&tmp, None) {
-                                                if tx.send(item).is_err() {
-                                                    return Ok(false);
+                                let _ = follow_query(
+                                    &follow_target,
+                                    &sql_owned,
+                                    follow_from_ns,
+                                    |ev| {
+                                        match ev {
+                                            FollowStreamEvent::Meta(m) => cols = m.columns,
+                                            FollowStreamEvent::Row(values) => {
+                                                let tmp = ExecutedQuery {
+                                                    engine: String::new(),
+                                                    table: "logs".to_owned(),
+                                                    window: None,
+                                                    columns: cols.clone(),
+                                                    rows: vec![values],
+                                                    truncated: false,
+                                                };
+                                                for item in logs_from_query(&tmp, None) {
+                                                    if tx.send(item).is_err() {
+                                                        return Ok(false);
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    Ok(true)
-                                });
+                                        Ok(true)
+                                    },
+                                );
                             });
                         ctrl.attach_live_log_stream(rx);
                     }

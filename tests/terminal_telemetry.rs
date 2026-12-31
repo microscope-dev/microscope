@@ -16,7 +16,7 @@ use std::time::Duration;
 use ghostty_vt::HeadlessTerm;
 use microscope_cli::local_store::LocalStore;
 use microscope_cli::microscope_telemetry::normalizer::{
-    NormalizedBatch, TelemetryStats, TelemetryStatusSnapshot,
+    NormalizedBatch, TelemetryStats, TelemetryStatusSnapshot, unix_now_ns,
 };
 use microscope_cli::telemetry_cli::uds_server::UdsServerHandle;
 use microscope_cli::telemetry_cli::visual::{
@@ -29,8 +29,8 @@ use microscope_cli::telemetry_cli::{
 use microscope_data::capture::{CaptureRecorder, NONE};
 use microscope_data::model::{Pid, Tid};
 use microscope_data::object::{
-    LogRecord, LogsChunk, MetricHistogramRecord, MetricSeriesRecord, MetricsChunk, SpanRecord,
-    TelemetryMeta, TracesChunk, compute_series_hash,
+    LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricSeriesRecord,
+    MetricsChunk, SpanRecord, TelemetryMeta, TracesChunk, compute_series_hash,
 };
 use microscope_visual::{Selection, ThemeMode, TimeIntervalNs};
 use support::microscope_bin;
@@ -223,6 +223,52 @@ fn build_checkout_fixture(run_dir: &Path) -> (PathBuf, PathBuf) {
         },
     ];
 
+    let cpu_series_id = compute_series_hash(
+        "cpu_usage",
+        "checkout",
+        "prod",
+        "1.0.0",
+        1,
+        0,
+        "gauge",
+        &[],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    let cpu_series = MetricSeriesRecord {
+        series: cpu_series_id,
+        metric: "cpu_usage".to_owned(),
+        service: "checkout".to_owned(),
+        env: "prod".to_owned(),
+        version: "1.0.0".to_owned(),
+        process: "checkout".to_owned(),
+        container: String::new(),
+        namespace: String::new(),
+        kind: "gauge".to_owned(),
+        unit: "percent".to_owned(),
+        temporality: 2,
+        monotonic: false,
+        bounds: Vec::new(),
+        resource: BTreeMap::new(),
+        attrs: BTreeMap::new(),
+    };
+    let cpu_points = vec![
+        MetricPointRecord {
+            series: cpu_series_id,
+            metric: "cpu_usage".to_owned(),
+            ts_ms: t_i64.div_euclid(1_000_000),
+            value: 42.5,
+            increase: 0.0,
+        },
+        MetricPointRecord {
+            series: cpu_series_id,
+            metric: "cpu_usage".to_owned(),
+            ts_ms: (t_i64 + 500_000_000).div_euclid(1_000_000),
+            value: 68.0,
+            increase: 0.0,
+        },
+    ];
+
     let batch = NormalizedBatch {
         project: Some("local".to_owned()),
         logs: Some(LogsChunk {
@@ -235,8 +281,8 @@ fn build_checkout_fixture(run_dir: &Path) -> (PathBuf, PathBuf) {
         }),
         metrics: Some(MetricsChunk {
             meta,
-            series: vec![hist_series],
-            points: Vec::new(),
+            series: vec![hist_series, cpu_series],
+            points: cpu_points,
             histograms: vec![hist_rec],
         }),
         restart_gap: None,
@@ -896,5 +942,460 @@ fn uds_telemetry_status_endpoint_reports_bounded_snapshot_and_unavailable_when_u
     assert_eq!(snap.last_accepted_ns, Some(1_700_000_000_000_000_000));
 
     rt.block_on(server.stop());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end zero-sleep PTY UAT over live UDS for follow pause/resume dedup and live histogram buckets"
+)]
+#[test]
+fn live_uds_follow_pause_resume_dedup_and_live_histogram_buckets() {
+    let dir = temp_dir("live-uds-follow");
+    let sock_path = dir.join("query.sock");
+    let db_path = dir.join("telemetry.duckdb");
+    let dir_s = dir.to_str().expect("utf8 dir");
+    let bin = microscope_bin();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let now_ns = unix_now_ns();
+    let store = Arc::new(Mutex::new(LocalStore::open(&db_path).expect("open store")));
+    let mk_log = |ts_ns: i64, body: &str| LogRecord {
+        ts_ns,
+        observed_ts_ns: ts_ns,
+        trace_id: TRACE_ID_BYTES,
+        span_id: 1,
+        pid: 101,
+        tid: 1001,
+        severity: 9,
+        severity_text: "INFO".to_owned(),
+        event: String::new(),
+        body: body.to_owned(),
+        service: "checkout".to_owned(),
+        env: "prod".to_owned(),
+        version: "1.0.0".to_owned(),
+        process: "checkout".to_owned(),
+        container: String::new(),
+        namespace: String::new(),
+        scope: String::new(),
+        resource: BTreeMap::new(),
+        attrs: BTreeMap::new(),
+    };
+    let bounds = vec![50.0, 100.0, 250.0, 500.0, 1000.0];
+    let series_id = compute_series_hash(
+        "http_request_duration_ms",
+        "checkout",
+        "prod",
+        "1.0.0",
+        1,
+        0,
+        "histogram",
+        &bounds,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
+    let initial_batch = NormalizedBatch {
+        project: Some("local".to_owned()),
+        logs: Some(LogsChunk {
+            meta: TelemetryMeta {
+                agent: 1,
+                number: 1,
+                start_ns: now_ns - 500_000_000,
+                end_ns: now_ns,
+                policy: 1,
+                rules: "default".to_owned(),
+                sanitizer_counts: Vec::new(),
+            },
+            records: vec![mk_log(now_ns - 200_000_000, "initial_live_log")],
+        }),
+        metrics: Some(MetricsChunk {
+            meta: TelemetryMeta {
+                agent: 1,
+                number: 1,
+                start_ns: now_ns - 500_000_000,
+                end_ns: now_ns,
+                policy: 1,
+                rules: "default".to_owned(),
+                sanitizer_counts: Vec::new(),
+            },
+            series: vec![MetricSeriesRecord {
+                series: series_id,
+                metric: "http_request_duration_ms".to_owned(),
+                service: "checkout".to_owned(),
+                env: "prod".to_owned(),
+                version: "1.0.0".to_owned(),
+                process: "checkout".to_owned(),
+                container: String::new(),
+                namespace: String::new(),
+                kind: "histogram".to_owned(),
+                unit: "ms".to_owned(),
+                temporality: 1,
+                monotonic: true,
+                bounds: bounds.clone(),
+                resource: BTreeMap::new(),
+                attrs: BTreeMap::new(),
+            }],
+            points: Vec::new(),
+            histograms: vec![MetricHistogramRecord {
+                series: series_id,
+                metric: "http_request_duration_ms".to_owned(),
+                ts_ms: (now_ns - 100_000_000).div_euclid(1_000_000),
+                count_increase: 7,
+                sum_increase: 2_800.0,
+                scale: i8::MIN,
+                bounds,
+                counts_increase: vec![0, 0, 0, 7, 0, 0],
+                zero_count_increase: 0,
+                positive_offset: 0,
+                negative_offset: 0,
+                negative_counts_increase: Vec::new(),
+            }],
+        }),
+        ..Default::default()
+    };
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .ingest_batch(&initial_batch, "live-host")
+            .expect("ingest initial");
+    }
+
+    let (updates_tx, _) = tokio::sync::broadcast::channel::<()>(16);
+    let server = rt
+        .block_on(async {
+            UdsServerHandle::spawn(&sock_path, Arc::clone(&store), updates_tx.clone())
+        })
+        .expect("spawn UDS");
+
+    // 1. Live LocalUds histogram bucket selection via --selection-json works over POST /api/query/histograms.
+    let from_s = (now_ns - 1_000_000_000).to_string();
+    let to_s = (now_ns + 1_000_000_000).to_string();
+    let live_hist = Command::new(&bin)
+        .args([
+            "metrics",
+            "http_request_duration_ms",
+            "--service",
+            "checkout",
+            "--run",
+            dir_s,
+            "--from",
+            &from_s,
+            "--to",
+            &to_s,
+            "--select",
+            "(250, 500] ms",
+            "--selection-json",
+        ])
+        .output()
+        .expect("run live UDS histogram selection-json");
+    assert!(
+        live_hist.status.success(),
+        "live UDS histogram failed: {}",
+        String::from_utf8_lossy(&live_hist.stderr)
+    );
+    let live_sel: Selection =
+        serde_json::from_slice(&live_hist.stdout).expect("parse live UDS Selection");
+    assert_eq!(live_sel.key, "(250, 500] ms");
+    assert!(
+        live_sel
+            .values
+            .iter()
+            .any(|v| v.label == "observations" && (v.value - 7.0).abs() < 1e-9)
+    );
+
+    // 2. Live-tail `logs --follow --visual=interactive`: pause, ingest 2 new logs while paused,
+    //    assert exact `PAUSED (+2 new, 0 skipped)` (zero duplicate initial rows), then resume!
+    let mut term = HeadlessTerm::new(110, 26, 18, 36, true);
+    let mut child = term
+        .spawn(
+            &bin,
+            &[
+                "logs",
+                "--follow",
+                "--service",
+                "checkout",
+                "--run",
+                dir_s,
+                "--visual=interactive",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn logs --follow --visual=interactive");
+
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen()
+                && t.kitty_generation() >= 1
+                && t.screen_text().contains("initial_live_log"),
+            Duration::from_secs(10)
+        ),
+        "timed out waiting for initial live log; screen:\n{}",
+        term.screen_text()
+    );
+
+    // Pause live display.
+    term.write_input(b" ").expect("pause with Space");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("PAUSED (+0 new, 0 skipped)"),
+            Duration::from_secs(5)
+        ),
+        "expected PAUSED (+0 new, 0 skipped); screen:\n{}",
+        term.screen_text()
+    );
+
+    // Push 2 brand-new logs while paused; initial row must NOT be re-counted.
+    let arrival_ts = unix_now_ns();
+    let live_batch = NormalizedBatch {
+        project: Some("local".to_owned()),
+        logs: Some(LogsChunk {
+            meta: TelemetryMeta {
+                agent: 1,
+                number: 2,
+                start_ns: arrival_ts,
+                end_ns: arrival_ts + 10_000,
+                policy: 1,
+                rules: "default".to_owned(),
+                sanitizer_counts: Vec::new(),
+            },
+            records: vec![
+                mk_log(arrival_ts, "arrived_while_paused_1"),
+                mk_log(arrival_ts + 5_000, "arrived_while_paused_2"),
+            ],
+        }),
+        ..Default::default()
+    };
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .ingest_batch(&live_batch, "live-host")
+            .expect("ingest live arrivals");
+    }
+    let _ = updates_tx.send(());
+
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("PAUSED (+2 new, 0 skipped)"),
+            Duration::from_secs(5)
+        ),
+        "expected PAUSED (+2 new, 0 skipped) without duplicating initial row; screen:\n{}",
+        term.screen_text()
+    );
+
+    // Resume and assert exact reconciled summary!
+    term.write_input(b" ").expect("resume with Space");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("LIVE (resumed +2, 0 skipped)"),
+            Duration::from_secs(5)
+        ),
+        "expected LIVE (resumed +2, 0 skipped); screen:\n{}",
+        term.screen_text()
+    );
+
+    // Exercise mouse hover on interactive logs view.
+    term.send_mouse(120.0, 60.0, false).expect("mouse hover");
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_Q,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("q"),
+    )
+    .expect("q quit");
+    let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "live logs viewer exited {status}");
+
+    rt.block_on(server.stop());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers scalar metrics interactive Line, unlinked span log-link refusal, mouse click, service-health CLI, and sql/schema flags"
+)]
+#[test]
+fn scalar_metrics_line_unlinked_span_refusal_service_health_and_sql_cli() {
+    let dir = temp_dir("scalar-unlinked-sql");
+    let _ = build_checkout_fixture(&dir);
+    let dir_s = dir.to_str().expect("utf8 dir");
+    let from_s = EPOCH_T.to_string();
+    let to_s = EPOCH_T_END.to_string();
+    let bin = microscope_bin();
+
+    // 1. Scalar metric `cpu_usage` renders interactive Projection::Line without FitProblem::Ambiguous!
+    let mut term = HeadlessTerm::new(100, 26, 18, 36, true);
+    let mut child = term
+        .spawn(
+            &bin,
+            &[
+                "metrics",
+                "cpu_usage",
+                "--service",
+                "checkout",
+                "--run",
+                dir_s,
+                "--from",
+                &from_s,
+                "--to",
+                &to_s,
+                "--visual=interactive",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn scalar metrics --visual=interactive");
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen() && t.kitty_generation() >= 1 && !t.placements().is_empty(),
+            Duration::from_secs(10)
+        ),
+        "expected scalar metrics Line chart to render interactively; screen:\n{}",
+        term.screen_text()
+    );
+    term.send_mouse(200.0, 100.0, false)
+        .expect("mouse hover on line chart");
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_Q,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("q"),
+    )
+    .expect("quit scalar metrics");
+    assert!(
+        term.wait_for_exit(&mut child, Duration::from_secs(5))
+            .success()
+    );
+
+    // 2. Pressing `l` on an unlinked span (`trace_id == 0`) refuses drill-down with explicit notice.
+    let mut wf_term = HeadlessTerm::new(110, 26, 18, 36, true);
+    let mut wf_child = wf_term
+        .spawn(
+            &bin,
+            &[
+                "traces",
+                "--service",
+                "checkout",
+                "--run",
+                dir_s,
+                "--from",
+                &from_s,
+                "--to",
+                &to_s,
+                "--select",
+                "unlinked_err",
+                "--visual=interactive",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn unlinked span waterfall");
+    assert!(
+        wf_term.wait_until(
+            |t| !t.is_primary_screen()
+                && t.kitty_generation() >= 1
+                && t.screen_text().contains("unlinked_err"),
+            Duration::from_secs(10)
+        ),
+        "expected unlinked_err span selected; screen:\n{}",
+        wf_term.screen_text()
+    );
+    wf_term.write_input(b"l").expect("press l on unlinked span");
+    assert!(
+        wf_term.wait_until(
+            |t| t
+                .screen_text()
+                .contains("direct log link disabled: missing trace_id")
+                && t.screen_text().contains("waterfall"),
+            Duration::from_secs(5)
+        ),
+        "expected disabled log-link notice; screen:\n{}",
+        wf_term.screen_text()
+    );
+    wf_term
+        .send_key(
+            ghostty_vt::GHOSTTY_KEY_Q,
+            ghostty_vt::GHOSTTY_MODS_NONE,
+            Some("q"),
+        )
+        .expect("quit waterfall");
+    assert!(
+        wf_term
+            .wait_for_exit(&mut wf_child, Duration::from_secs(5))
+            .success()
+    );
+
+    // 3. `microscope metrics --service-health --select spans --selection-json` populates actions!
+    let sh_out = Command::new(&bin)
+        .args([
+            "metrics",
+            "--service-health",
+            "--service",
+            "checkout",
+            "--run",
+            dir_s,
+            "--from",
+            &from_s,
+            "--to",
+            &to_s,
+            "--select",
+            "spans",
+            "--selection-json",
+        ])
+        .output()
+        .expect("run metrics --service-health --selection-json");
+    assert!(
+        sh_out.status.success(),
+        "service-health failed: {}",
+        String::from_utf8_lossy(&sh_out.stderr)
+    );
+    assert_no_escapes(&sh_out.stdout, "service-health --selection-json");
+    let sh_sel: Selection =
+        serde_json::from_slice(&sh_out.stdout).expect("parse service-health Selection");
+    assert_eq!(sh_sel.view_id, "traces.waterfall");
+    assert!(sh_sel.actions.iter().any(|a| a.id == "drill.logs"));
+
+    // 4. `microscope sql --selection-json` emits typed Selection; `sql schema --selection-json` rejects cleanly.
+    let sql_out = Command::new(&bin)
+        .args([
+            "sql",
+            "--run",
+            dir_s,
+            "--from",
+            &from_s,
+            "--to",
+            &to_s,
+            "--selection-json",
+            "SELECT ts, service, name FROM spans WHERE service = 'checkout' ORDER BY ts ASC",
+        ])
+        .output()
+        .expect("run sql --selection-json");
+    assert!(
+        sql_out.status.success(),
+        "sql --selection-json failed: {}",
+        String::from_utf8_lossy(&sql_out.stderr)
+    );
+    assert_no_escapes(&sql_out.stdout, "sql --selection-json");
+    let sql_sel: Selection = serde_json::from_slice(&sql_out.stdout).expect("parse sql Selection");
+    assert_eq!(sql_sel.view_id, "sql.spans");
+
+    let schema_rej = Command::new(&bin)
+        .args(["sql", "schema", "--selection-json"])
+        .output()
+        .expect("run sql schema --selection-json");
+    assert_eq!(
+        schema_rej.status.code(),
+        Some(2),
+        "sql schema --selection-json must exit 2 (usage)"
+    );
+    assert!(
+        String::from_utf8_lossy(&schema_rej.stderr).contains("does not support"),
+        "expected clear error on stderr: {}",
+        String::from_utf8_lossy(&schema_rej.stderr)
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
