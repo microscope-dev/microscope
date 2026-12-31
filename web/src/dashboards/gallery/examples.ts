@@ -1,5 +1,5 @@
 import type { Frame, Result, Rows } from "../model";
-import type { Projection } from "../packages/project";
+import type { Projection } from "../packages";
 
 function data(schema: string, rows: Rows["rows"]): Rows {
   const columns = schema.split(" ").map((field) => {

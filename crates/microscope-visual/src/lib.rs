@@ -1,6 +1,7 @@
 //! Host implementation of `microscope_visual_v1`: binary input encoding (with
-//! columnar tables), untrusted display-list decoding and validation, custom
-//! section inspection, and sandboxed `wasmi` execution.
+//! columnar tables), profile/table/time-series projections, canonical palettes
+//! and `ResolvedScene`, untrusted display-list decoding and validation, custom
+//! section inspection, SVG preview rendering, and native `wasmi` execution.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -15,26 +16,58 @@
     )
 )]
 
+pub mod decimate;
 pub mod decode;
+pub mod palette;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod png;
+pub mod project;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
+pub mod scene;
 pub mod section;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod svg;
+pub mod tree;
 pub mod value;
 
 #[path = "../../../sdk/rust-visualizer/src/wire_spec.rs"]
 mod wire_spec;
 
 #[cfg(test)]
+mod projection_tests;
+#[cfg(test)]
 mod tests;
 
+pub use decimate::{Decimated, decimate, lower_bound, upper_bound};
 pub use decode::{
     Anchor, Answer, Band, Color, Control, Drawing, Payload, Shape, ShapeBody, TimeAxis,
     decode_answer, is_path_data, is_select_path,
 };
+pub use palette::{Palette, ThemeMode, parse_hex_rgb};
+#[cfg(not(target_arch = "wasm32"))]
+pub use png::{encode_rgba_png, encode_rgba_zlib};
+pub use project::{
+    ColumnSpec, DataResult, FitProblem, FitResult, MAX_MARKS, ProjectedSlice, Projection,
+    ROW_HEIGHT, RowsData, fit, prepare_custom_input, project, rows_to_columnar,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use runtime::{CompiledVisualModule, VisualEngine};
+pub use scene::{
+    MAX_PATH_SEGMENTS, PathCmd, ResolvedBody, ResolvedScene, ResolvedShape, parse_svg_path,
+    resolve_scene,
+};
 pub use section::{SECTION_NAME, is_visualizer_name, visualizer_names};
+#[cfg(not(target_arch = "wasm32"))]
+pub use svg::{render_drawing_svg, render_scene_svg};
+pub use tree::{
+    LEVEL_HEIGHT, MAX_FRAMES, ProfileFrame, ProfileMark, ProfileTotals, ProfileTree, TreeSlice,
+    tree_slice, tree_to_columnar,
+};
 pub use value::{ArrayKind, Column, ColumnData, HostValue, Table, decode_value, encode_value};
 
 /// Built-in Microscope visualizers compiled from `views/visualizers-wasm` at build time.
+#[cfg(not(target_arch = "wasm32"))]
 pub const BUILT_IN_VISUALIZERS_WASM: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/visualizers.wasm"));
 

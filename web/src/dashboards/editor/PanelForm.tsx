@@ -1,7 +1,8 @@
-import { createEffect, createSignal, Show, untrack, useContext } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
 
 import { Button } from "../../ui/Button";
 import { Segmented } from "../../ui/Segmented";
+import { ensureVisualHost, isVisualHostLoaded } from "../../visualize/host";
 import type { Source } from "../Board";
 import { markOf, type Panel, panelHeight, type View, withPanelHeight } from "../model";
 import { plugin, validOption } from "../packages";
@@ -64,13 +65,25 @@ export function PanelForm(props: {
   // Until someone picks a chart, a new query gets one that can draw it.
   const fresh = untrack(() => props.fresh);
   let follow = fresh;
+  void ensureVisualHost().catch(() => {});
+  let disposed = false;
+  let resultGen = 0;
+  onCleanup(() => {
+    disposed = true;
+  });
   const preview = createPreview(
     () => props.source,
     profile,
     sql,
     (result) => {
+      const gen = ++resultGen;
       if (!follow || result.kind !== "rows") return;
-      if (problems(untrack(view), result).length > 0) setView(best(result));
+      const pick = () => {
+        if (disposed || gen !== resultGen || !follow || untrack(profile)) return;
+        if (problems(untrack(view), result).length > 0) setView(best(result));
+      };
+      if (isVisualHostLoaded()) pick();
+      else void ensureVisualHost().then(pick, () => {});
     },
   );
   function type(text: string) {

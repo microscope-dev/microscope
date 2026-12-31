@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test } from "vitest";
 
 import type { Rows } from "../src/dashboards/model";
-import { project, type Projection } from "../src/dashboards/packages/project";
+import { prepare, type Projection } from "../src/dashboards/packages";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
@@ -32,16 +32,9 @@ function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 21
     type: name === "t" ? "timestamp" : name === "count" ? "int" : "duration",
   }));
   const width = 400;
-  const input = project(
-    mark,
-    {},
-    { kind: "rows", columns, rows, truncated: false },
-    width,
-    0,
-    height,
-  );
+  const slice = prepare(mark, { kind: "rows", columns, rows, truncated: false }, width, 0, height);
   const encoded = encodeValue({
-    input: { ...input, projection: mark, height },
+    input: slice.input,
     context: {
       previous: null,
       paths: { rows: "rows" },
@@ -66,7 +59,7 @@ function draw(mark: Projection, names: string[], rows: Rows["rows"], height = 21
   const outLen = Number(packed & 0xffff_ffffn);
   const answer = decodeAnswer(
     new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
-    input.rows.length,
+    slice.rowCount,
   );
   if (answer.kind === "error") throw new Error(answer.message);
   return answer.visualization;

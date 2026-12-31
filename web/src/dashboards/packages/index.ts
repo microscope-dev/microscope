@@ -7,14 +7,65 @@ import seriesSource from "../../../../views/visualizers-wasm/src/series.rs?raw";
 import summarySource from "../../../../views/visualizers-wasm/src/summary.rs?raw";
 import visualizersUrl from "../../../generated/visualizers.wasm?url";
 import {
-  type ColumnarColumn,
-  columnarTable,
-  MAX_MODULE_BYTES,
-  visualizerNames,
-} from "../../visualize/protocol";
+  type Fit,
+  type ProfileSummaryRow,
+  rawVisualValue,
+  type RawVisualValue,
+  visualHost,
+} from "../../visualize/host";
+import { MAX_MODULE_BYTES, visualizerNames } from "../../visualize/protocol";
 import type { VisualModule } from "../../visualize/sandbox";
-import { markOf, type Result, type Rows, type Tree, type View } from "../model";
-import { isFlame, project, roles, type Projection } from "./project";
+import { type Column, markOf, type Result, type View } from "../model";
+
+export type { Fit, ProfileSummaryRow };
+
+export const rowHeight = 24;
+export const levelHeight = 22;
+export const maxFrames = 48_000;
+
+export const roles = {
+  table: [],
+  stat: ["value"],
+  line: ["time", "value"],
+  bars: ["time", "value"],
+  latency: ["time", "value"],
+  ranked: ["label", "value"],
+  breakdown: ["label", "value"],
+  histogram: ["bucket", "count"],
+  heatmap: ["time", "bucket", "count"],
+  logs: ["time", "severity", "message", "service?", "trace?"],
+  traces: ["time", "trace", "duration", "service?", "label?"],
+  timeline: ["time", "duration", "label", "service?", "status?"],
+  waterfall: ["time", "duration", "label", "span?", "parent?", "trace?", "service?", "status?"],
+  flame: null,
+  differential: null,
+  tree: null,
+  functions: null,
+  comparison: null,
+} as const;
+export type Projection = keyof typeof roles;
+
+export function isFlame(mark: Projection): boolean {
+  return mark === "flame" || mark === "differential";
+}
+
+function scrollStep(mark: Projection): number {
+  if (roles[mark] === null) return levelHeight;
+  return ["logs", "table", "traces", "waterfall", "timeline", "ranked", "breakdown"].includes(mark)
+    ? rowHeight
+    : 0;
+}
+
+export function scrollBlock(mark: Projection, width: number, height: number): number {
+  const step = scrollStep(mark);
+  if (!step) return 0;
+  const rows = isFlame(mark) ? Math.min(48, Math.floor(maxFrames / (3 * width))) : 48;
+  return step * Math.max(Math.ceil(height / step), rows);
+}
+
+export function fit(mark: Projection, fields: Record<string, string>, columns: Column[]): Fit[] {
+  return visualHost().fit(mark, fields, columns);
+}
 
 export type Option = number | boolean | string;
 
@@ -209,187 +260,15 @@ export function refresh(files: WasmPluginFile[]): string[] {
   return errors;
 }
 
-function collectTimes(value: unknown, out: bigint[]): void {
-  if (typeof value === "bigint") {
-    if (value > 1_000_000_000_000_000_000n) out.push(value);
-  } else if (typeof value === "string" && /^\d{18,20}$/u.test(value)) {
-    out.push(BigInt(value));
-  } else if (Array.isArray(value)) {
-    for (const item of value) collectTimes(item, out);
-  } else if (value && typeof value === "object" && !ArrayBuffer.isView(value)) {
-    for (const item of Object.values(value)) collectTimes(item, out);
-  }
-}
-
-function rowsToColumnar(result: Rows, times: bigint[]) {
-  const n = result.rows.length;
-  const columns: ColumnarColumn[] = result.columns.map((column, colIndex) => {
-    if (column.type === "timestamp") {
-      const values: bigint[] = [];
-      const valid: boolean[] = [];
-      let anyNull = false;
-      for (const row of result.rows) {
-        const cell = row[colIndex];
-        if (typeof cell === "string" && /^-?\d{1,20}$/u.test(cell)) {
-          const ns = BigInt(cell);
-          values.push(ns);
-          valid.push(true);
-          times.push(ns);
-        } else if (typeof cell === "number" && Number.isSafeInteger(cell)) {
-          const ns = BigInt(cell);
-          values.push(ns);
-          valid.push(true);
-          times.push(ns);
-        } else {
-          values.push(0n);
-          valid.push(false);
-          anyNull = true;
-        }
-      }
-      return anyNull
-        ? { name: column.name, kind: "i128", values, valid }
-        : { name: column.name, kind: "i128", values };
-    }
-    if (
-      column.type === "int" ||
-      column.type === "float" ||
-      column.type === "number" ||
-      column.type === "duration"
-    ) {
-      const values = new Float64Array(n);
-      const valid: boolean[] = [];
-      let anyNull = false;
-      for (let r = 0; r < n; r++) {
-        const cell = result.rows[r]?.[colIndex];
-        if (typeof cell === "number") {
-          values[r] = cell;
-          valid.push(true);
-        } else {
-          values[r] = 0;
-          valid.push(false);
-          anyNull = true;
-        }
-      }
-      return anyNull
-        ? { name: column.name, kind: "f64", values, valid }
-        : { name: column.name, kind: "f64", values };
-    }
-    if (column.type === "bool" || column.type === "boolean") {
-      const values: boolean[] = [];
-      const valid: boolean[] = [];
-      let anyNull = false;
-      for (const row of result.rows) {
-        const cell = row[colIndex];
-        if (typeof cell === "boolean") {
-          values.push(cell);
-          valid.push(true);
-        } else {
-          values.push(false);
-          valid.push(false);
-          anyNull = true;
-        }
-      }
-      return anyNull
-        ? { name: column.name, kind: "bool", values, valid }
-        : { name: column.name, kind: "bool", values };
-    }
-    if (column.type === "string") {
-      const values: string[] = [];
-      const valid: boolean[] = [];
-      let anyNull = false;
-      for (const row of result.rows) {
-        const cell = row[colIndex];
-        if (typeof cell === "string") {
-          values.push(cell);
-          valid.push(true);
-        } else {
-          values.push("");
-          valid.push(false);
-          anyNull = true;
-        }
-      }
-      return anyNull
-        ? { name: column.name, kind: "str", values, valid }
-        : { name: column.name, kind: "str", values };
-    }
-    return {
-      name: column.name,
-      kind: "any",
-      values: result.rows.map((row) => row[colIndex] ?? null),
-    };
-  });
-  return columnarTable(n, columns);
-}
-
-function treeToColumnar(result: Tree) {
-  const n = result.frames.length;
-  const names: string[] = [];
-  const keys: string[] = [];
-  const parents = new Float64Array(n);
-  const parentValid: boolean[] = [];
-  let anyNullParent = false;
-  const depths = new Float64Array(n);
-  const selfs = new Float64Array(n);
-  const inclusives = new Float64Array(n);
-  const baselines = new Float64Array(n);
-  const baselineValid: boolean[] = [];
-  let anyBaseline = false;
-  let anyNullBaseline = false;
-
-  for (let i = 0; i < n; i++) {
-    const f = result.frames[i];
-    if (!f) continue;
-    names.push(f.name);
-    keys.push(f.key);
-    if (f.parent === null) {
-      parents[i] = 0;
-      parentValid.push(false);
-      anyNullParent = true;
-    } else {
-      parents[i] = f.parent;
-      parentValid.push(true);
-    }
-    depths[i] = f.depth;
-    selfs[i] = f.self;
-    inclusives[i] = f.inclusive;
-    if (f.baseline === undefined) {
-      baselines[i] = 0;
-      baselineValid.push(false);
-      anyNullBaseline = true;
-    } else {
-      baselines[i] = f.baseline;
-      baselineValid.push(true);
-      anyBaseline = true;
-    }
-  }
-  const columns: ColumnarColumn[] = [
-    { name: "key", kind: "str", values: keys },
-    { name: "name", kind: "str", values: names },
-    anyNullParent
-      ? { name: "parent", kind: "f64", values: parents, valid: parentValid }
-      : { name: "parent", kind: "f64", values: parents },
-    { name: "depth", kind: "f64", values: depths },
-    { name: "self", kind: "f64", values: selfs },
-    { name: "inclusive", kind: "f64", values: inclusives },
-  ];
-  if (anyBaseline) {
-    columns.push(
-      anyNullBaseline
-        ? { name: "baseline", kind: "f64", values: baselines, valid: baselineValid }
-        : { name: "baseline", kind: "f64", values: baselines },
-    );
-  }
-  return columnarTable(n, columns);
-}
-
 export interface Prepared {
   plugin: Plugin;
-  input: Record<string, unknown>;
+  input: RawVisualValue;
   indices: number[];
   height: number;
   rowCount: number;
   paths: Record<string, string | null>;
   times: bigint[];
+  profileRows?: ProfileSummaryRow[];
 }
 
 export function prepare(
@@ -398,6 +277,7 @@ export function prepare(
   width: number,
   offset: number,
   height: number,
+  viewportHeight?: number,
 ): Prepared {
   const id = markOf(view);
   const settings = typeof view === "string" ? { mark: view } : view;
@@ -412,32 +292,25 @@ export function prepare(
   ) {
     throw new Error(`${id}: invalid viewport`);
   }
-  const { fromNs, toNs, resolution, truncated } = result;
-  const range = { fromNs, toNs, resolution, truncated };
 
   if (pkg.kind === "custom") {
-    const times: bigint[] = [];
-    if (result.kind === "rows") {
-      const table = rowsToColumnar(result, times);
-      return {
-        plugin: pkg,
-        input: { rows: table, range },
-        indices: Array.from({ length: result.rows.length }, (_, i) => i),
-        height,
-        rowCount: result.rows.length,
-        paths: { rows: "rows" },
-        times,
-      };
-    }
-    const table = treeToColumnar(result);
+    const out = visualHost().prepare({
+      mark: id,
+      fields: {},
+      result,
+      width,
+      offset: Math.max(0, offset),
+      height,
+      custom: true,
+    });
     return {
       plugin: pkg,
-      input: { frames: table, unit: result.unit, range },
-      indices: Array.from({ length: result.frames.length }, (_, i) => i),
-      height,
-      rowCount: result.frames.length,
-      paths: { frames: "frames" },
-      times,
+      input: rawVisualValue(out.inputBytes),
+      indices: out.indices,
+      height: out.height,
+      rowCount: out.rowCount,
+      paths: result.kind === "rows" ? { rows: "rows" } : { frames: "frames" },
+      times: out.times,
     };
   }
 
@@ -454,33 +327,27 @@ export function prepare(
     if (!validOption(value, options[key])) throw new Error(`${id}: invalid option ${key}`);
     options[key] = value;
   }
-  const { indices, total, ...slice } = project(
-    pkg.projection,
-    settings.fields ?? {},
+
+  const out = visualHost().prepare({
+    mark: pkg.projection,
+    fields: settings.fields ?? {},
     result,
     width,
-    Math.max(0, offset),
+    offset: Math.max(0, offset),
     height,
-    focus,
-  );
-  const input: Record<string, unknown> = {
-    ...slice,
-    rowCount: result.kind === "rows" ? result.rows.length : result.frames.length,
-    height,
-    projection: pkg.projection,
+    ...(viewportHeight !== undefined && { viewportHeight }),
+    ...(focus !== undefined && { focus }),
     options,
-    range,
-  };
-  const times: bigint[] = [];
-  collectTimes(input, times);
-  const sliceRows = Array.isArray(slice.rows) ? slice.rows.length : 0;
+  });
+
   return {
     plugin: pkg,
-    input,
-    indices,
-    height: total,
-    rowCount: sliceRows,
+    input: rawVisualValue(out.inputBytes),
+    indices: out.indices,
+    height: out.height,
+    rowCount: out.rowCount,
     paths: { rows: "rows" },
-    times,
+    times: out.times,
+    ...(out.profileRows !== undefined && { profileRows: out.profileRows }),
   };
 }

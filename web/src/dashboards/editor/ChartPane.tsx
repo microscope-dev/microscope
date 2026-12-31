@@ -2,11 +2,11 @@ import { createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid
 
 import { Button } from "../../ui/Button";
 import { aria, uniqueId } from "../../ui/focus";
+import { ensureVisualHost, isVisualHostLoaded, visualHostReady } from "../../visualize/host";
 import { Sandbox } from "../../visualize/sandbox";
 import type { Source } from "../Board";
 import { defaultPanelHeight, markOf, type View } from "../model";
-import { type Option, plugin } from "../packages";
-import { fit, type Projection } from "../packages/project";
+import { fit, type Option, plugin, type Projection } from "../packages";
 import { Visualization } from "../Visualization";
 import { chartsFor, explain, fields, label, mapField, problems, withMark } from "./charts";
 import { guides } from "./guide";
@@ -52,6 +52,7 @@ function Chart(props: {
     return () => observer.disconnect();
   });
   const wrong = createMemo(() => {
+    visualHostReady();
     const result = props.preview.result();
     return result?.kind === "rows" ? problems(props.view, result) : [];
   });
@@ -130,6 +131,7 @@ function Types(props: {
     return known.includes(mark()) ? known : [mark(), ...known];
   });
   const misfits = createMemo(() => {
+    visualHostReady();
     const result = props.preview.result();
     const found = new Map<string, string>();
     if (result?.kind !== "rows") return found;
@@ -181,9 +183,12 @@ function Columns(props: { view: View; change: (view: View) => void; preview: Pre
     return result?.kind === "rows" ? result.columns : undefined;
   };
   const checks = createMemo(() => {
+    visualHostReady();
     const projection = plugin(markOf(props.view))?.projection;
     const found = columns();
-    return projection && found ? fit(projection, fields(props.view), found) : [];
+    return projection && found && isVisualHostLoaded()
+      ? fit(projection, fields(props.view), found)
+      : [];
   });
   const names = () => columns()?.map(({ name }) => name) ?? [];
   return (
@@ -290,6 +295,7 @@ export function ChartPane(props: {
   invalid: string;
   preview: Preview;
 }) {
+  void ensureVisualHost();
   return (
     <section class={styles.chart} aria-label="Chart">
       <Chart

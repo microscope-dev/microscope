@@ -1,9 +1,10 @@
 import { untrack } from "solid-js";
 
-import { type Palette, visualPalette } from "../charts/theme";
 import { utc } from "../time/zone";
 import { assert } from "./assert";
+import { ensureVisualHost } from "./host";
 import { type Control, decodeAnswer, encodeValue } from "./protocol";
+import { type Palette, visualPalette } from "./theme";
 import type { Visualization } from "./visualization";
 import { VisualizationError } from "./visualization";
 
@@ -168,6 +169,11 @@ export class Sandbox {
     }
     let encoded: Uint8Array;
     try {
+      await ensureVisualHost();
+      if (signal?.aborted) {
+        this.leave();
+        return { kind: "failed", failure: problem(CLOSED), controls: [] };
+      }
       encoded = encodeValue({
         input,
         context: {

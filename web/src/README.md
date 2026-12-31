@@ -44,7 +44,7 @@ Ctrl+K lists what is in them.
 
 ## Shared parts
 
-Use the charts in `charts/` and the page frame `Page` from `ui/PageFrame.tsx`. It draws the title,
+Use `<Visualization />` (`dashboards/Visualization.tsx` backed by `visualize/`) and the page frame `Page` from `ui/PageFrame.tsx`. It draws the title,
 the way back up, and tabs, and starts every page at the same edge. Pass `width="form"` for settings. Dashboards are ordinary pages, not dock
 workspaces. Use `links.ts` to open a live dashboard with `dashboardAt({ org, project, service,
 machine, environment })`. The org, project and machine are numeric IDs; service and environment

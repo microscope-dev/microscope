@@ -1,11 +1,12 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "vitest";
 
-import type { Tree } from "../src/dashboards/model";
-import { treeSlice } from "../src/dashboards/packages/tree";
-import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
+import type { Frame, Tree } from "../src/dashboards/model";
+import { prepare, type Projection } from "../src/dashboards/packages";
+import { decodeAnswer, decodeValue, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import type { Palette } from "../src/visualize/sandbox";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
@@ -27,15 +28,21 @@ const BASE_PALETTE: Palette = {
   heat: ["#eeeeff", "#ccccdd"],
 };
 
-function runProfile(input: unknown, width: number, rowCount: number, palette: Palette) {
+function runProfileRaw(
+  input: unknown,
+  width: number,
+  height: number,
+  palette: Palette,
+  theme: "light" | "dark" = "light",
+): Uint8Array {
   const encoded = encodeValue({
     input,
     context: {
       previous: null,
       paths: { rows: "rows" },
       width,
-      height: 88,
-      theme: "light",
+      height,
+      theme,
       palette,
       zones: [],
     },
@@ -52,12 +59,18 @@ function runProfile(input: unknown, width: number, rowCount: number, palette: Pa
   const packed = BigInt.asUintN(64, exports.draw(PROFILE_INDEX));
   const outPtr = Number(packed >> 32n);
   const outLen = Number(packed & 0xffff_ffffn);
-  const answer = decodeAnswer(
-    new Uint8Array(exports.memory.buffer, outPtr, outLen).slice(),
-    rowCount,
-  );
+  return new Uint8Array(exports.memory.buffer, outPtr, outLen).slice();
+}
+
+function runProfile(input: unknown, width: number, rowCount: number, palette: Palette) {
+  const raw = runProfileRaw(input, width, 88, palette, "light");
+  const answer = decodeAnswer(raw, rowCount);
   if (answer.kind === "error") throw new Error(answer.message);
   return answer.visualization;
+}
+
+function decodedInput(bytes: Uint8Array): Record<string, unknown> {
+  return decodeValue(bytes) as Record<string, unknown>;
 }
 
 const tree: Tree = {
@@ -74,19 +87,23 @@ const tree: Tree = {
 };
 
 test("comparison ranks inclusive changes across callers without counting recursion twice", () => {
-  const slice = treeSlice("comparison", tree, 320, 0, 88);
+  const slice = prepare("comparison", tree, 320, 0, 88);
   expect(slice.indices).toEqual([1, 4, 0]);
-  expect(slice.rows[0]).toEqual({ name: "f", self: 8, inclusive: 8, baseline: 3 });
-  expect(slice.total).toBe(66);
-  const scrolled = treeSlice("comparison", tree, 320, 22, 22);
+  expect(slice.profileRows?.[0]).toEqual({ name: "f", self: 8, inclusive: 8, baseline: 3 });
+  expect(slice.height).toBe(66);
+  const scrolled = prepare("comparison", tree, 320, 22, 22);
   expect(scrolled.indices).toEqual([4]);
-  expect(scrolled).toMatchObject({ peakDelta: 5, profile: { current: 10, baseline: 12 } });
+  expect(decodedInput(scrolled.input.bytes)).toMatchObject({
+    peakDelta: 5,
+    profile: { current: 10, baseline: 12 },
+  });
 });
 
 test("zoom and scrolling keep root totals, not the visible or differential layout weights", () => {
-  for (const mark of ["functions", "tree", "flame", "differential"]) {
-    const slice = treeSlice(mark, tree, 200, 22, 22, '["a"]');
-    expect(slice.profile).toEqual({ current: 10, baseline: 12 });
+  for (const mark of ["functions", "tree", "flame", "differential"] as const) {
+    const view = mark === "flame" || mark === "differential" ? { mark, focus: '["a"]' } : mark;
+    const slice = prepare(view, tree, 200, 22, 22);
+    expect(decodedInput(slice.input.bytes).profile).toEqual({ current: 10, baseline: 12 });
   }
 });
 
@@ -100,13 +117,12 @@ test("dense differential pixels retain theme colors and selectable one-pixel fra
     inclusive: i % 2,
     baseline: 1 - (i % 2),
   }));
-  const slice = treeSlice("differential", { ...tree, frames }, 1200, 0, 88);
-  const viz = runProfile(
-    { ...slice, height: 88, projection: "differential" },
-    1200,
-    frames.length,
-    { ...BASE_PALETTE, good: "#115522", bad: "#aa2211" },
-  );
+  const slice = prepare("differential", { ...tree, frames }, 1200, 0, 88);
+  const viz = runProfile(slice.input, 1200, frames.length, {
+    ...BASE_PALETTE,
+    good: "#115522",
+    bad: "#aa2211",
+  });
   const image = viz.shapes[0];
   if (image?.type !== "image") throw new Error("Expected dense pixels");
   expect(image.pixels.slice(0, 3)).toEqual(new Uint8Array([17, 85, 34]));
@@ -141,13 +157,8 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
     ],
   };
   const renderAt = (width: number, symbols = cpp) => {
-    const slice = treeSlice("comparison", symbols, width, 0, 88);
-    const viz = runProfile(
-      { ...slice, height: 88, projection: "comparison" },
-      width,
-      slice.rows.length,
-      BASE_PALETTE,
-    );
+    const slice = prepare("comparison", symbols, width, 0, 88);
+    const viz = runProfile(slice.input, width, slice.rowCount, BASE_PALETTE);
     return viz.shapes.flatMap((shape) =>
       shape.type === "text" && shape.anchor === "start" ? [shape.text] : [],
     );
@@ -186,4 +197,66 @@ test("comparison view gives symbol names width and strips namespaces/arguments b
     ["list.Map"],
     ["net/http.(*conn).serve"],
   ]);
+});
+
+test("all 51 golden profile-cases match SHA-256 byte-for-byte via visual-host.wasm + V8", () => {
+  const fixturePath = path.resolve(
+    import.meta.dirname,
+    "../../crates/microscope-visual/fixtures/profile-cases.json",
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
+    context: { theme: "light" | "dark"; palette: Palette };
+    trees: Record<string, Tree>;
+    cases: {
+      input: string;
+      mark: Projection;
+      width: number;
+      height: number;
+      offset_px: number;
+      focus_index: number | null;
+      visible: number;
+      answer_sha256: string;
+    }[];
+  };
+
+  const denseFrames: Frame[] = [];
+  const stack: [number, number | null, number][] = [[1, null, 0]];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!item) break;
+    const [heapIdx, parent, depth] = item;
+    const pos = denseFrames.length;
+    const leaf = heapIdx >= 4096;
+    denseFrames.push({
+      key: String(pos),
+      name: `node_${heapIdx}`,
+      parent,
+      depth,
+      self: leaf ? 1000 : 0,
+      inclusive: 1000 * 2 ** (12 - depth),
+    });
+    if (!leaf) {
+      stack.push([2 * heapIdx + 1, pos, depth + 1], [2 * heapIdx, pos, depth + 1]);
+    }
+  }
+  const dense: Tree = { kind: "tree", frames: denseFrames, unit: "nanoseconds", truncated: false };
+
+  expect(fixture.cases).toHaveLength(51);
+  for (const [idx, c] of fixture.cases.entries()) {
+    const src = c.input === "dense" ? dense : fixture.trees[c.input];
+    if (!src) throw new Error(`missing tree ${c.input}`);
+    const focus = c.focus_index === null ? undefined : src.frames[c.focus_index]?.key;
+    const view = focus === undefined ? c.mark : { mark: c.mark, focus };
+    const slice = prepare(view, src, c.width, c.offset_px, c.height);
+    expect(slice.rowCount, `case ${idx} visible count`).toBe(c.visible);
+    const raw = runProfileRaw(
+      slice.input,
+      c.width,
+      c.height,
+      fixture.context.palette,
+      fixture.context.theme,
+    );
+    const digest = createHash("sha256").update(raw).digest("hex");
+    expect(digest, `case ${idx} (${c.input} ${c.mark})`).toBe(c.answer_sha256);
+  }
 });

@@ -1,15 +1,14 @@
 import * as fc from "fast-check";
 import { describe, expect, test, vi } from "vitest";
 
-import { frameAt, pathOf } from "../src/charts/flame/data";
 import type { EngineClient } from "../src/profiler/engine/client";
 import {
+  callTreeToResult,
   decodeTree,
   formatChange,
   formatWeight,
   shareChange,
   subtreeEnds,
-  toFlame,
   type TreeAnswer,
 } from "../src/profiler/model";
 import { openInEngine } from "../src/profiler/source";
@@ -72,17 +71,17 @@ describe("call trees", () => {
     );
   });
 
-  test("become a flamegraph whose children sit inside their parent", () => {
-    const tree = decodeTree(columns(false).answer, columns(false).payload);
-    const flame = toFlame(tree, "app.usprof");
-    expect(flame.count).toBe(5);
-    expect(flame.total[0]).toBe(10);
-    // parse starts where main starts; render starts after parse.
-    expect(flame.start[2]).toBe(0);
-    expect(flame.start[4]).toBe(6);
-    expect(flame.start[3]).toBe(0);
-    expect(pathOf(flame, 3)).toBe("main;parse;decode");
-    expect(frameAt(flame, "main;render")).toBe(4);
+  test("become a dashboard profile tree preserving preorder hierarchy and baseline", () => {
+    const tree = decodeTree(columns(true).answer, columns(true).payload);
+    const result = callTreeToResult(tree, "nanoseconds");
+    expect(result.kind).toBe("tree");
+    expect(result.unit).toBe("nanoseconds");
+    expect(result.frames.map((f) => [f.name, f.parent, f.depth, f.inclusive, f.baseline])).toEqual([
+      ["main", null, 0, 10, 5],
+      ["parse", 0, 1, 6, 3],
+      ["decode", 1, 2, 2, 1],
+      ["render", 0, 1, 4, 2],
+    ]);
   });
 
   test("subtree ends skip whole subtrees", () => {

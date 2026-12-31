@@ -25,6 +25,7 @@ members = [
     "crates/microscope-telemetry",
     "crates/microscope-tools",
     "crates/microscope-visual",
+    "crates/microscope-visual-wasm",
     "crates/microscope-wasm",
 ]
 default-members = [
@@ -52,6 +53,7 @@ default-members = [
     "crates/microscope-telemetry",
     "crates/microscope-tools",
     "crates/microscope-visual",
+    "crates/microscope-visual-wasm",
     "crates/microscope-wasm",
 ]
 exclude = ["fuzz", "sdk", "target", "tests/fixtures", "views/visualizers-wasm"]
@@ -315,6 +317,10 @@ debug = 0
 opt-level = 1
 debug = 0
 
+[profile.test.package.microscope-visual-wasm]
+opt-level = 1
+debug = 0
+
 [profile.test.package.microscope-data]
 opt-level = 1
 debug = 0
@@ -357,6 +363,13 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = "symbols"
+
+[profile.wasm.package.microscope-visual]
+opt-level = "s"
+
+[profile.wasm.package.microscope-visual-wasm]
+opt-level = "s"
 
 [profile.profiling]
 inherits = "release"

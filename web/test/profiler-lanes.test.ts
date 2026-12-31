@@ -3,11 +3,11 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   columnWindow,
-  latencyGrid,
+  heatmapRows,
   runs,
-  threadLanes,
-  windowOf,
-  zoneLanes,
+  threadSpans,
+  timelineRows,
+  zoneSpans,
 } from "../src/profiler/lanes";
 import { shownLines } from "../src/profiler/panes/SourcePane";
 import { localSources } from "../src/profiler/sources";
@@ -15,30 +15,30 @@ import { localSources } from "../src/profiler/sources";
 const thread = { row: 0, pid: 1, tid: 4242, name: "shop", samples: 1, weight: 1 };
 
 describe("timeline lanes", () => {
-  test("merge busy neighbor buckets into one span, in milliseconds", () => {
-    const spans = runs([0, 3, 1, 0, 2], [0, 5e6], "running", 1, 0);
-    expect(spans.map((span) => [span.start, span.end])).toEqual([
-      [1, 3],
-      [4, 5],
+  test("merge busy neighbor buckets into one span, in nanoseconds", () => {
+    const spans = runs([0, 3, 1, 0, 2], [0, 5e6], "running", "shop", "ok");
+    expect(spans.map((span) => [span.startNs, span.endNs])).toEqual([
+      [1e6, 3e6],
+      [4e6, 5e6],
     ]);
   });
 
   test("cover exactly the busy buckets", () => {
     fc.assert(
       fc.property(fc.array(fc.nat(3), { maxLength: 40 }), (values) => {
-        const spans = runs(values, [0, values.length * 1e6], "x", 1, 0);
-        const covered = spans.reduce((sum, span) => sum + span.end - span.start, 0);
+        const spans = runs(values, [0, values.length * 1e6], "x", "shop", "ok");
+        const covered = spans.reduce((sum, span) => sum + (span.endNs - span.startNs) / 1e6, 0);
         expect(covered).toBeCloseTo(values.filter((value) => value > 0).length);
         for (const [at, span] of spans.entries()) {
-          expect(span.end).toBeGreaterThan(span.start);
-          expect(span.start).toBeGreaterThan(spans[at - 1]?.end ?? -1);
+          expect(span.endNs).toBeGreaterThan(span.startNs);
+          expect(span.startNs).toBeGreaterThan(spans[at - 1]?.endNs ?? -1);
         }
       }),
     );
   });
 
-  test("name a thread's lane and put syscall waits under its work", () => {
-    const [lane] = threadLanes(
+  test("name a thread's spans and include syscall waits for dashboard timeline rows", () => {
+    const spans = threadSpans(
       {
         range: [0, 2e6],
         lanes: [
@@ -55,12 +55,17 @@ describe("timeline lanes", () => {
       },
       [thread],
     );
-    expect(lane?.label).toBe("shop (4242)");
-    expect(lane?.names).toEqual(["running", "blocked", "futex"]);
-    expect(lane?.rows.length).toBe(5);
+    expect(spans.map((s) => [s.service, s.name, s.startNs, s.endNs])).toEqual([
+      ["shop (4242)", "running", 0, 1e6],
+      ["shop (4242)", "blocked", 1e6, 2e6],
+      ["shop (4242)", "futex", 1e6, 2e6],
+    ]);
+    const table = timelineRows(spans);
+    expect(table.kind).toBe("rows");
+    expect(table.rows).toHaveLength(3);
   });
 
-  test("decode zone columns into one lane a thread", () => {
+  test("decode zone columns into spans per thread", () => {
     const n = 2;
     const bytes = new Uint8Array(n * (5 * 8 + 6 * 4));
     const view = new DataView(bytes.buffer);
@@ -80,19 +85,17 @@ describe("timeline lanes", () => {
     u32.forEach((column, c) =>
       column.forEach((v, at) => view.setUint32(5 * 8 * n + (c * n + at) * 4, v, true)),
     );
-    const lanes = zoneLanes({ range: [0, 5e6], blocks: n, names: ["request", "db_query"] }, bytes, [
+    const spans = zoneSpans({ range: [0, 5e6], blocks: n, names: ["request", "db_query"] }, bytes, [
       thread,
     ]);
-    expect(lanes.map((lane) => lane.label)).toEqual(["shop (4242) zones"]);
-    expect([...(lanes[0]?.start ?? [])]).toEqual([1, 3]);
-    expect(lanes[0]?.names).toEqual(["request", "db_query"]);
-    expect(lanes[0]?.rows.length).toBe(2);
-
-    expect(zoneLanes({ range: [0, 1], blocks: n, names: [] }, bytes.subarray(1), [])).toEqual([]);
+    expect(spans.map((s) => [s.service, s.name, s.startNs, s.endNs])).toEqual([
+      ["shop (4242) zones", "request", 1e6, 2e6],
+      ["shop (4242) zones", "db_query", 3e6, 4e6],
+    ]);
+    expect(zoneSpans({ range: [0, 1], blocks: n, names: [] }, bytes.subarray(1), [])).toEqual([]);
   });
 
-  test("name lanes by thread row when the summary skips idle threads", () => {
-    // Row 0 made only syscalls, so the summary lists rows 1 and 2 alone.
+  test("name spans by thread row when the summary skips idle threads", () => {
     const threads = [
       { ...thread, row: 1, tid: 1001, name: "worker" },
       { ...thread, row: 2, tid: 1002, name: "" },
@@ -106,15 +109,8 @@ describe("timeline lanes", () => {
       failed: [],
       waits: [],
     });
-    const lanes = threadLanes({ range: [0, 1e6], lanes: [lane(0), lane(1), lane(2)] }, threads);
-    expect(lanes.map((each) => each.label)).toEqual(["thread 0", "worker (1001)", "thread 1002"]);
-  });
-
-  test("turn a brush into a window of whole nanoseconds, either way round", () => {
-    expect(windowOf({ x0: 2.5, x1: 1 })).toEqual({ start: 1e6, end: 2.5e6 });
-    expect(windowOf({ x0: -1, x1: 1 })).toEqual({ start: 0, end: 1e6 });
-    expect(windowOf({ x0: 1, x1: 1 })).toBeNull();
-    expect(windowOf(null)).toBeNull();
+    const spans = threadSpans({ range: [0, 1e6], lanes: [lane(0), lane(1), lane(2)] }, threads);
+    expect(spans.map((each) => each.service)).toEqual(["thread 0", "worker (1001)", "thread 1002"]);
   });
 });
 
@@ -128,17 +124,14 @@ describe("the latency heatmap", () => {
     most: 5,
   };
 
-  test("keeps the buckets from fastest to slowest call, slowest on top", () => {
-    const grid = latencyGrid(answer);
-    expect(grid.rows).toBe(2);
-    expect(grid.cols).toBe(2);
-    expect([...grid.values]).toEqual([0, 2, 5, 0]);
-    expect(grid.rowLabels).toEqual(["< 4 ns", "< 2 ns"]);
-    expect(
-      latencyGrid({ ...answer, rows: 30, counts: [...Array.from({ length: 29 }, () => 0), 1] })
-        .rowLabels,
-    ).toEqual(["< 537 ms"]);
-    expect(latencyGrid({ ...answer, counts: [0, 0, 0, 0] }).rows).toBe(0);
+  test("emits non-empty time/bucket/count rows and maps back to heatmap columns", () => {
+    const { rows, cols } = heatmapRows(answer);
+    expect(rows.rows).toEqual([
+      ["0", 2, 5],
+      ["1000000", 4, 2],
+    ]);
+    expect(cols).toEqual([0, 1]);
+    expect(heatmapRows({ ...answer, counts: [0, 0, 0, 0] }).rows.rows).toHaveLength(0);
   });
 
   test("picks a column's window", () => {

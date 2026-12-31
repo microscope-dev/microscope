@@ -320,6 +320,7 @@ fn extrapolate_time_axis_handles_overflow_and_fuzz_crash() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn builtins_wasm_compiles_and_draws_under_wasmi() {
     let wasm = crate::BUILT_IN_VISUALIZERS_WASM;

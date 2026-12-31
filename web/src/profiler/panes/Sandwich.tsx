@@ -1,14 +1,13 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createMemo, onCleanup } from "solid-js";
 
-import { FlameGraph } from "../../charts/flame/FlameGraph";
+import { Visualization } from "../../dashboards/Visualization";
+import { Sandbox } from "../../visualize/sandbox";
 import type { Loaded } from "../async";
-import { type CallTree, EMPTY_TREE, formatWeight, toFlame } from "../model";
+import { type CallTree, callTreeToResult } from "../model";
 import { Answered } from "./common";
 
 import styles from "../profiler.module.css";
-
-const EMPTY = toFlame(EMPTY_TREE, "all");
 
 /** A function's callers and callees as two flamegraphs, under a header of actions. */
 export function SandwichView(props: {
@@ -19,12 +18,24 @@ export function SandwichView(props: {
   /** The actions, as buttons. */
   children: JSX.Element;
 }) {
-  const callerFlame = createMemo(() =>
-    props.callers.kind === "ready" ? toFlame(props.callers.value, "all") : null,
+  const sandbox = new Sandbox("/visualizer-frame");
+  onCleanup(() => sandbox.dispose());
+
+  const callerTree = createMemo(() =>
+    props.callers.kind === "ready" ? callTreeToResult(props.callers.value, props.unit) : null,
   );
-  const calleeFlame = createMemo(() =>
-    props.callees.kind === "ready" ? toFlame(props.callees.value, "all") : null,
+  const calleeTree = createMemo(() =>
+    props.callees.kind === "ready" ? callTreeToResult(props.callees.value, props.unit) : null,
   );
+  const callerMark = () =>
+    props.callers.kind === "ready" && props.callers.value.baseWeight !== null
+      ? "differential"
+      : "flame";
+  const calleeMark = () =>
+    props.callees.kind === "ready" && props.callees.value.baseWeight !== null
+      ? "differential"
+      : "flame";
+
   return (
     <section class={styles.sandwich} aria-label={`Callers and callees of ${props.name}`}>
       <header class={styles.sandwichHead}>
@@ -36,11 +47,14 @@ export function SandwichView(props: {
           <h3 class={styles.partTitle}>Callers</h3>
           <Answered state={props.callers} label="the callers">
             {() => (
-              <FlameGraph
-                data={callerFlame() ?? EMPTY}
-                label={`Callers of ${props.name}`}
-                orientation="flame"
-                formatValue={(v) => formatWeight(v, props.unit)}
+              <Visualization
+                sandbox={sandbox}
+                data={
+                  callerTree() ?? { kind: "tree", frames: [], unit: props.unit, truncated: false }
+                }
+                view={callerMark()}
+                viewportHeight={240}
+                select={() => {}}
               />
             )}
           </Answered>
@@ -49,10 +63,14 @@ export function SandwichView(props: {
           <h3 class={styles.partTitle}>Callees</h3>
           <Answered state={props.callees} label="the callees">
             {() => (
-              <FlameGraph
-                data={calleeFlame() ?? EMPTY}
-                label={`Callees of ${props.name}`}
-                formatValue={(v) => formatWeight(v, props.unit)}
+              <Visualization
+                sandbox={sandbox}
+                data={
+                  calleeTree() ?? { kind: "tree", frames: [], unit: props.unit, truncated: false }
+                }
+                view={calleeMark()}
+                viewportHeight={240}
+                select={() => {}}
               />
             )}
           </Answered>

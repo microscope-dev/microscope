@@ -1,7 +1,15 @@
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { decimate, lowerBound, upperBound } from "../src/charts/decimate";
+import { visualHost } from "../src/visualize/host";
+
+const decimate = (
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  x0: number,
+  x1: number,
+  columns: number,
+) => visualHost().decimate(xs, ys, x0, x1, columns);
 
 /** Sorted xs with repeats allowed, and ys that include spikes and NaN gaps. */
 const anySeries = fc
@@ -123,13 +131,5 @@ describe("decimate", () => {
     const out = decimate(xs, ys, 0, 99_999, 300);
     expect(Math.max(...out.ys.subarray(0, out.length))).toBe(500);
     expect(out.length).toBeLessThan(1_300);
-  });
-
-  test("bounds find the window in sorted xs with repeats", () => {
-    const xs = [1, 2, 2, 2, 5];
-    expect(lowerBound(xs, 2)).toBe(1);
-    expect(upperBound(xs, 2)).toBe(4);
-    expect(lowerBound(xs, 6)).toBe(5);
-    expect(upperBound(xs, 0)).toBe(0);
   });
 });

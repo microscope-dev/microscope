@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Repeat, Show } from "solid-js";
 
-import { themeVersion } from "../charts/theme";
 import { Button } from "../ui/Button";
 import { uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
+import { themeVersion } from "../visualize/theme";
 import { type Column, nextSort, type SortKey, sortRows, toCsv } from "./rows";
 
 import styles from "./Table.module.css";

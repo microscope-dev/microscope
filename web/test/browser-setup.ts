@@ -9,6 +9,7 @@ import { parsePrefs, setPrefs } from "../src/prefs";
 import { setFolded } from "../src/shell/fold";
 import { setUtc } from "../src/time/zone";
 import { clearToasts } from "../src/ui/Toast";
+import { ensureVisualHost } from "../src/visualize/host";
 import { cleanup } from "./render";
 
 // Solid's dev build warns when a component reads a prop or signal where it can never update.
@@ -26,6 +27,7 @@ console.warn = (...args: unknown[]) => {
 };
 
 beforeAll(async () => {
+  await ensureVisualHost();
   setPrefs(parsePrefs(null));
   const style = getComputedStyle(document.documentElement);
   const [sans, mono] = [

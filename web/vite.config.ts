@@ -213,7 +213,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["test/**/*.test.ts"],
-          setupFiles: ["test/props.ts"],
+          setupFiles: ["test/props.ts", "test/visual-host-node.ts"],
           environment: "node",
         },
       },

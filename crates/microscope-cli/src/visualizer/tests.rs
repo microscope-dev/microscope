@@ -133,6 +133,15 @@ async fn watch_index_escapes_html_and_events_stream_live_updates() {
     };
 
     let resp = watch_index(State(state.clone())).await;
+    let csp = resp
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        csp.contains("img-src 'self' data:"),
+        "watch_index CSP must allow inline PNG data URIs: {csp}"
+    );
     let mut body = resp.into_body();
     let mut html_bytes = Vec::new();
     while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
@@ -191,4 +200,51 @@ async fn watch_index_escapes_html_and_events_stream_live_updates() {
     let second_str = std::str::from_utf8(&second_frame).expect("utf8");
     assert!(second_str.starts_with("data: "), "{second_str}");
     assert!(second_str.contains("rebuilt v2"), "{second_str}");
+}
+
+#[test]
+fn draw_preview_emits_inherited_text_fill_and_png_images() {
+    let preview = super::watch::draw_preview(
+        microscope_visual::BUILT_IN_VISUALIZERS_WASM,
+        Some("bar-chart"),
+        &json!({ "values": [10, 40, 25] }),
+        480,
+        240,
+    )
+    .expect("bar-chart preview");
+    let svg = preview.svg.expect("svg output");
+    let text_tags: Vec<&str> = svg
+        .split("<text")
+        .skip(1)
+        .filter_map(|rest| rest.split('>').next())
+        .collect();
+    assert!(!text_tags.is_empty(), "expected text labels in bar-chart");
+    for tag in text_tags {
+        assert!(
+            !tag.contains("fill=\"none\""),
+            "text mark must inherit palette ink rather than fill=none: <text{tag}>"
+        );
+    }
+
+    // 65x65 heatmap (> 4,096 pixels) must emit a data:image/png;base64 image instead of gray rect.
+    let grid: Vec<Vec<f64>> = (0_u16..65)
+        .map(|r| (0_u16..65).map(|c| f64::from(r + c)).collect())
+        .collect();
+    let heat = super::watch::draw_preview(
+        microscope_visual::BUILT_IN_VISUALIZERS_WASM,
+        Some("heatmap"),
+        &json!({ "values": grid }),
+        480,
+        240,
+    )
+    .expect("heatmap preview");
+    let heat_svg = heat.svg.expect("heatmap svg");
+    assert!(
+        heat_svg.contains("href=\"data:image/png;base64,"),
+        "large image mark (>4096 px) must render as base64 PNG: {heat_svg}"
+    );
+    assert!(
+        !heat_svg.contains("fill=\"#e5e7eb\" stroke=\"#9ca3af\""),
+        "legacy gray placeholder rect must not appear"
+    );
 }

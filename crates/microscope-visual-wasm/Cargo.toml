@@ -1,0 +1,19 @@
+[package]
+name = "microscope-visual-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Browser visual projection and microscope_visual_v1 input codec compiled to WebAssembly"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+microscope-visual.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

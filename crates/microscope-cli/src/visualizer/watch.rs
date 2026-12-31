@@ -16,7 +16,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use microscope_visual::{
-    Anchor, Control, Drawing, HostValue, Payload, Shape, ShapeBody, VisualEngine, encode_value,
+    Control, HostValue, Palette, Payload, VisualEngine, encode_value, render_drawing_svg,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -40,23 +40,6 @@ fn json_to_host(value: &Value) -> HostValue {
                 .collect(),
         ),
     }
-}
-
-fn default_palette_json() -> Value {
-    json!({
-        "ink": "#1b2230",
-        "ink2": "#3f4756",
-        "ink3": "#565e6d",
-        "paper": "#f6f7f9",
-        "surface": "#ffffff",
-        "line": "#d8dce3",
-        "accent": "#2463c4",
-        "changed": "#a85b00",
-        "good": "#1f7a4d",
-        "bad": "#c0322b",
-        "series": ["#2463c4", "#d97b1c", "#3b8f4e", "#c9a21b", "#8a54c2", "#1c97a0", "#d977a8", "#6a5a3a"],
-        "heat": ["#f2f5fb", "#d2dff3", "#a8c1e8", "#7a9fdb", "#2463c4", "#214f95", "#1e3966"]
-    })
 }
 
 pub(super) struct DrawPreview {
@@ -104,6 +87,7 @@ pub(super) fn draw_preview(
     let which = compiled
         .index_of(target)
         .ok_or_else(|| anyhow!("visualizer `{target}` not found in module"))?;
+    let palette = Palette::light();
     let request = json!({
         "input": input,
         "context": {
@@ -112,7 +96,7 @@ pub(super) fn draw_preview(
             "width": width,
             "height": height,
             "theme": "light",
-            "palette": default_palette_json(),
+            "palette": serde_json::to_value(&palette).unwrap_or_else(|_| json!({})),
             "zones": []
         },
         "state": {
@@ -136,7 +120,8 @@ pub(super) fn draw_preview(
                 d.height,
                 d.shapes.len()
             );
-            let svg = render_drawing_svg(&d);
+            let svg =
+                render_drawing_svg(&d, &palette).map_err(|e| anyhow!("render svg failed: {e}"))?;
             Ok(DrawPreview {
                 summary,
                 svg: Some(svg),
@@ -176,212 +161,6 @@ fn escape_html(text: &str) -> String {
             _ => out.push(ch),
         }
     }
-    out
-}
-
-fn write_shape_attrs(out: &mut String, shape: &Shape) {
-    if let Some(fill) = shape.fill {
-        let _ = write!(out, " fill=\"{}\"", fill.to_css());
-    } else {
-        out.push_str(" fill=\"none\"");
-    }
-    if let Some(stroke) = shape.stroke {
-        let _ = write!(out, " stroke=\"{}\"", stroke.to_css());
-    }
-    if let Some(sw) = shape.stroke_width {
-        let _ = write!(out, " stroke-width=\"{sw}\"");
-    }
-    if let Some(op) = shape.opacity {
-        let _ = write!(out, " opacity=\"{op}\"");
-    }
-    if !shape.dash.is_empty() {
-        out.push_str(" stroke-dasharray=\"");
-        for (i, d) in shape.dash.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{d}");
-        }
-        out.push('"');
-    }
-}
-
-fn write_points_attr(out: &mut String, pts: &[f64]) {
-    out.push_str(" points=\"");
-    for (i, pair) in pts.as_chunks::<2>().0.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        let _ = write!(out, "{},{}", pair[0], pair[1]);
-    }
-    out.push('"');
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "renders all 9 ShapeBody variants to SVG"
-)]
-fn write_shape_svg(out: &mut String, shape: &Shape) {
-    let title_elem = shape
-        .title
-        .as_deref()
-        .map(|t| format!("<title>{}</title>", escape_html(t)))
-        .unwrap_or_default();
-    match &shape.body {
-        ShapeBody::Rect {
-            x,
-            y,
-            width,
-            height,
-            radius,
-        } => {
-            let _ = write!(
-                out,
-                "<rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\""
-            );
-            if let Some(r) = radius {
-                let _ = write!(out, " rx=\"{r}\" ry=\"{r}\"");
-            }
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</rect>");
-        }
-        ShapeBody::Circle { x, y, r } => {
-            let _ = write!(out, "<circle cx=\"{x}\" cy=\"{y}\" r=\"{r}\"");
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</circle>");
-        }
-        ShapeBody::Line { x1, y1, x2, y2 } => {
-            let _ = write!(out, "<line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\"");
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</line>");
-        }
-        ShapeBody::Polyline { points } => {
-            out.push_str("<polyline");
-            write_points_attr(out, points);
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</polyline>");
-        }
-        ShapeBody::Polygon { points } => {
-            out.push_str("<polygon");
-            write_points_attr(out, points);
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</polygon>");
-        }
-        ShapeBody::Path { d } => {
-            let _ = write!(out, "<path d=\"{}\"", escape_html(d));
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}</path>");
-        }
-        ShapeBody::Text {
-            x,
-            y,
-            text,
-            size,
-            weight,
-            mono,
-            anchor,
-            middle_baseline,
-        } => {
-            let anchor_str = match anchor {
-                Anchor::Start => "start",
-                Anchor::Middle => "middle",
-                Anchor::End => "end",
-            };
-            let baseline = if *middle_baseline {
-                "central"
-            } else {
-                "alphabetic"
-            };
-            let _ = write!(
-                out,
-                "<text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor_str}\" dominant-baseline=\"{baseline}\""
-            );
-            if let Some(sz) = size {
-                let _ = write!(out, " font-size=\"{sz}\"");
-            }
-            if let Some(w) = weight {
-                let _ = write!(out, " font-weight=\"{w}\"");
-            }
-            if *mono {
-                out.push_str(" font-family=\"ui-monospace,monospace\"");
-            }
-            write_shape_attrs(out, shape);
-            let _ = write!(out, ">{title_elem}{}</text>", escape_html(text));
-        }
-        ShapeBody::Group { x, y, shapes } => {
-            let _ = write!(out, "<g transform=\"translate({x},{y})\"");
-            if let Some(op) = shape.opacity {
-                let _ = write!(out, " opacity=\"{op}\"");
-            }
-            out.push('>');
-            out.push_str(&title_elem);
-            for child in shapes {
-                write_shape_svg(out, child);
-            }
-            out.push_str("</g>");
-        }
-        ShapeBody::Image {
-            x,
-            y,
-            width,
-            height,
-            columns,
-            rows,
-            pixels,
-            ..
-        } => {
-            let total = usize::try_from(*columns)
-                .ok()
-                .and_then(|c| usize::try_from(*rows).ok().and_then(|r| c.checked_mul(r)))
-                .unwrap_or(usize::MAX);
-            if total <= 4096 && *columns > 0 && *rows > 0 {
-                let cw = *width / f64::from(*columns);
-                let ch = *height / f64::from(*rows);
-                let _ = write!(out, "<g>{title_elem}");
-                for r in 0..*rows {
-                    for c in 0..*columns {
-                        let idx = (r as usize * *columns as usize + c as usize) * 4;
-                        if let Some([red, grn, blu, alpha]) = pixels
-                            .get(idx..idx + 4)
-                            .and_then(|s| <[u8; 4]>::try_from(s).ok())
-                        {
-                            let px = f64::from(c).mul_add(cw, *x);
-                            let py = f64::from(r).mul_add(ch, *y);
-                            let op = f64::from(alpha) / 255.0;
-                            let _ = write!(
-                                out,
-                                "<rect x=\"{px}\" y=\"{py}\" width=\"{cw}\" height=\"{ch}\" \
-                                 fill=\"#{red:02x}{grn:02x}{blu:02x}\" fill-opacity=\"{op:.3}\"/>"
-                            );
-                        }
-                    }
-                }
-                out.push_str("</g>");
-            } else {
-                let _ = write!(
-                    out,
-                    "<rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" \
-                     fill=\"#e5e7eb\" stroke=\"#9ca3af\">{title_elem}</rect>"
-                );
-            }
-        }
-    }
-}
-
-fn render_drawing_svg(drawing: &Drawing) -> String {
-    let mut out = String::with_capacity(512);
-    let _ = write!(
-        out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\">",
-        drawing.width, drawing.height, drawing.width, drawing.height
-    );
-    if let Some(cap) = &drawing.caption {
-        let _ = write!(out, "<desc>{}</desc>", escape_html(cap));
-    }
-    for shape in &drawing.shapes {
-        write_shape_svg(&mut out, shape);
-    }
-    out.push_str("</svg>");
     out
 }
 
@@ -512,7 +291,7 @@ pub(super) async fn watch_index(State(state): State<WatchState>) -> Response {
             (
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(
-                    "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'",
+                    "default-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'",
                 ),
             ),
             (

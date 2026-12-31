@@ -2666,9 +2666,24 @@ dependencies = [
 name = "microscope-visual"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
  "wasmi",
+]
+
+[[package]]
+name = "microscope-visual-wasm"
+version = "0.1.0"
+dependencies = [
+ "microscope-visual",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

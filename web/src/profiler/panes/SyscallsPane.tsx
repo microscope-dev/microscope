@@ -1,10 +1,11 @@
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, onCleanup, Show } from "solid-js";
 
-import { Heatmap } from "../../charts/HeatmapChart";
+import { Visualization } from "../../dashboards/Visualization";
 import type { Column } from "../../table/rows";
 import { Table } from "../../table/Table";
+import { Sandbox } from "../../visualize/sandbox";
 import { createLoad } from "../async";
-import { columnWindow, type HeatmapAnswer, latencyGrid } from "../lanes";
+import { columnWindow, type HeatmapAnswer, heatmapRows } from "../lanes";
 import { formatWeight } from "../model";
 import { type Session, SYSCALL_GROUPS } from "../session";
 import { Answered } from "./common";
@@ -89,6 +90,9 @@ function lostCalls(lost: SyscallSummaryAnswer["lost"]): string | null {
  */
 export function SyscallsPane(props: { session: Session; onLog: () => void }) {
   const session = props.session;
+  const sandbox = new Sandbox("/visualizer-frame");
+  onCleanup(() => sandbox.dispose());
+
   const summary = createLoad(
     () => ({ ...session.syscalls(), group: session.query().group }),
     (params) =>
@@ -105,9 +109,9 @@ export function SyscallsPane(props: { session: Session; onLog: () => void }) {
         .source.query<HeatmapAnswer>("syscallHeatmap", params)
         .then((answer) => answer.value),
   );
-  const grid = createMemo(() => {
+  const heatData = createMemo(() => {
     const now = heat();
-    return now.kind === "ready" ? latencyGrid(now.value) : null;
+    return now.kind === "ready" ? heatmapRows(now.value) : null;
   });
 
   const pick = (col: number) => {
@@ -134,19 +138,22 @@ export function SyscallsPane(props: { session: Session; onLog: () => void }) {
           </select>
         </label>
       </div>
-      <Show when={grid()}>
+      <Show when={heatData()}>
         {(shown) => (
           <Show
-            when={shown().rows > 0}
+            when={shown().rows.rows.length > 0}
             fallback={<p class={styles.hint}>No timed syscalls match.</p>}
           >
-            <div class={styles.heatBox}>
-              <Heatmap
-                label="Syscall latency over time"
-                grid={shown()}
-                log
-                format={(value) => `${value.toLocaleString("en-US")} calls`}
-                onPick={(cell) => pick(cell.col)}
+            <div class={styles.heatBox} role="region" aria-label="Syscall latency over time">
+              <Visualization
+                sandbox={sandbox}
+                data={shown().rows}
+                view="heatmap"
+                viewportHeight={200}
+                select={(index) => {
+                  const col = shown().cols[index];
+                  if (col !== undefined) pick(col);
+                }}
               />
             </div>
           </Show>

@@ -1,7 +1,7 @@
-import { chartColors } from "../charts/theme";
 import { assert } from "./assert";
 import type { OnHover, OnSelect, Tip } from "./draw";
 import { pixelIndex, pixelName } from "./draw";
+import { chartColors } from "./theme";
 import { isLine, type Visualization, type Shape } from "./visualization";
 
 import styles from "./visualization.module.css";

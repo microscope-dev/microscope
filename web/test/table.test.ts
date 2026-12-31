@@ -1,8 +1,6 @@
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { rampIndex } from "../src/charts/heatmap";
-import { buildLane, type Span } from "../src/charts/timeline/data";
 import { type Column, csvField, nextSort, sortRows, toCsv } from "../src/table/rows";
 
 interface Row {
@@ -158,70 +156,5 @@ describe("table rows", () => {
     );
     expect(csvField('=HYPERLINK("x")')).toBe('"\'=HYPERLINK(""x"")"');
     expect(csvField("-5")).toBe("-5");
-  });
-});
-
-describe("timeline lanes", () => {
-  test("spans in one row never overlap, every valid span is kept, and depth is respected", () => {
-    const anySpan = fc
-      .record({
-        start: fc.integer({ min: 0, max: 1000 }),
-        width: fc.integer({ min: 0, max: 200 }),
-        depth: fc.integer({ min: 0, max: 3 }),
-        kind: fc.integer({ min: -2, max: 12 }),
-      })
-      .map(({ start, width, depth, kind }): Span => ({
-        start,
-        end: start + width,
-        depth,
-        kind,
-        name: "s",
-      }));
-    fc.assert(
-      fc.property(fc.array(anySpan, { maxLength: 200 }), (spans) => {
-        const lane = buildLane("t", "thread", spans);
-        expect(lane.start.length).toBe(spans.length);
-        expect(lane.rows.reduce((sum, row) => sum + row.length, 0)).toBe(spans.length);
-        for (const row of lane.rows) {
-          for (let at = 0; at < row.length; at += 1) {
-            const span = row[at] ?? 0;
-            expect(lane.kind[span]).toBeGreaterThanOrEqual(1);
-            expect(lane.kind[span]).toBeLessThanOrEqual(8);
-            if (at > 0) {
-              expect(lane.start[span]).toBeGreaterThanOrEqual(lane.end[row[at - 1] ?? 0] ?? 0);
-            }
-          }
-        }
-      }),
-    );
-    const lane = buildLane("t", "t", [
-      { start: 0, end: 10, name: "outer", kind: 1 },
-      { start: 2, end: 4, name: "inner", kind: 2, depth: 1 },
-      { start: 5, end: 3, name: "backwards", kind: 3 },
-    ]);
-    expect(
-      lane.rows.map((row) => [...row].map((span) => lane.names[lane.name[span] ?? 0])),
-    ).toEqual([["outer"], ["inner"]]);
-  });
-});
-
-describe("heat ramp", () => {
-  test("zero and NaN are empty, the max is the hottest step, and log lifts small values", () => {
-    expect(rampIndex(0, 100, 7, false)).toBe(-1);
-    expect(rampIndex(Number.NaN, 100, 7, false)).toBe(-1);
-    expect(rampIndex(100, 100, 7, false)).toBe(6);
-    expect(rampIndex(1, 100, 7, false)).toBe(0);
-    expect(rampIndex(10, 1000, 7, true)).toBeGreaterThan(rampIndex(10, 1000, 7, false));
-    fc.assert(
-      fc.property(
-        fc.double({ min: 0, max: 1e6, noNaN: true }),
-        fc.double({ min: 1e-6, max: 1e6, noNaN: true }),
-        (a, b) => {
-          const [lo, hi] = a < b ? [a, b] : [b, a];
-          // Monotone: a bigger value is never a cooler color.
-          expect(rampIndex(lo, hi, 7, true)).toBeLessThanOrEqual(rampIndex(hi, hi, 7, true));
-        },
-      ),
-    );
   });
 });

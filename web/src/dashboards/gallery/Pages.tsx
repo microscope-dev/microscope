@@ -17,9 +17,14 @@ import { Sandbox } from "../../visualize/sandbox";
 import { guides } from "../editor/guide";
 import { Sample } from "../editor/Sample";
 import type { Result, Rows } from "../model";
-import { bundled, customPlugins, plugin, type Plugin } from "../packages";
-import type { Projection } from "../packages/project";
-import { levelHeight } from "../packages/tree";
+import {
+  bundled,
+  customPlugins,
+  levelHeight,
+  plugin,
+  type Plugin,
+  type Projection,
+} from "../packages";
 import { useWatcher } from "../packages/watch";
 import { createTimeCursor, Visualization } from "../Visualization";
 import { example } from "./examples";

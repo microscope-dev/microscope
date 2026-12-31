@@ -11,9 +11,8 @@ import {
   type View,
   withPanelHeight,
 } from "../src/dashboards/model";
-import { marks, parseWasmPluginFile, prepare } from "../src/dashboards/packages";
-import { fit } from "../src/dashboards/packages/project";
-import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
+import { fit, marks, parseWasmPluginFile, prepare } from "../src/dashboards/packages";
+import { decodeAnswer, decodeValue, encodeValue, visualizerNames } from "../src/visualize/protocol";
 import { encodeSimpleAnswer, hostileImportWasm, staticVisualizerWasm } from "./wasm-fixtures";
 
 const WASM_BYTES = readFileSync(path.join(import.meta.dirname, "../generated/visualizers.wasm"));
@@ -35,7 +34,10 @@ test("panel height is bounded layout metadata, not a plugin option", () => {
   const small = withPanelHeight("table", 10);
   expect(small).toEqual({ mark: "table", panelHeight: 120 });
   expect(withPanelHeight(small, 216)).toBe("table");
-  expect(prepare(small, data("name", [["a"]]), 300, 0, 120).input.options).toEqual({});
+  const preparedTable = decodeValue(
+    prepare(small, data("name", [["a"]]), 300, 0, 120).input.bytes,
+  ) as Record<string, unknown>;
+  expect(preparedTable.options).toEqual({});
 
   const view = { mark: "team/chart@1", fields: { value: "n" }, digest: "abc", color: "blue" };
   const taller = withPanelHeight(view, 319.8);
@@ -50,7 +52,8 @@ test("table plugins receive typed cells in column order for the visible window",
     [false, null, 2, ["x", "y"]],
   ]);
   const { input } = prepare("table", result, 300, 48, 24);
-  expect(input.rows).toEqual([{ cells: [false, null, 2, ["x", "y"]] }]);
+  const decoded = decodeValue(input.bytes) as Record<string, unknown>;
+  expect(decoded.rows).toEqual([{ cells: [false, null, 2, ["x", "y"]] }]);
 });
 
 const profile: Tree = {
@@ -213,7 +216,7 @@ test.each(["ranked", "breakdown", "timeline", "waterfall"])(
         0,
       ]);
     prepare(view, { ...result }, 300, 0, 24);
-    expect(reads).toBe(ranked ? 3 : 2);
+    expect(reads).toBe(2);
   },
 );
 
@@ -224,7 +227,9 @@ test("projections bind aliases exactly and never forward irrelevant values", () 
     /gone/u,
   );
   const frame = draw({ mark: "line", fields: { time: "t", value: "ms" } }, input);
-  expect(frame.input.rows).toEqual([{ time: 1, value: 15, x: 0 }]);
+  expect((decodeValue(frame.input.bytes) as Record<string, unknown>).rows).toEqual([
+    { time: 1, value: 15, x: 0 },
+  ]);
   expect(() => prepare("flame", input, 300, 0, 50)).toThrow(/tree/u);
   expect(() => prepare("latency", data("t:int bytes:int", []), 300, 0, 50)).toThrow(/ms/u);
   expect(draw("stat", data("n:int", [[null]])).visualization.caption).toBe("No value");
@@ -241,7 +246,8 @@ test("scroll windows include partial rows and clip hit tests", () => {
       [20, 44],
       [44, 48],
     ]);
-    if (mark === "logs") expect(JSON.stringify(frame.input)).not.toContain("private");
+    if (mark === "logs")
+      expect(JSON.stringify(decodeValue(frame.input.bytes))).not.toContain("private");
   }
 });
 
@@ -257,7 +263,7 @@ test("line envelopes retain single spikes, gaps, and original row references", (
   expect(indices.length).toBeLessThan(420);
   expect(indices).toContain(9999 - 101);
   expect(indices).toContain(9999 - 461);
-  expect(input.rows).toEqual(
+  expect((decodeValue(input.bytes) as Record<string, unknown>).rows).toEqual(
     indices.map((i) => ({ time: 9999 - i, x: 9999 - i, value: dense.rows[i]?.[1] })),
   );
   const { visualization } = draw("line", series);
@@ -352,7 +358,7 @@ test("functions merge matching identities across callers, not names or recursive
   };
   const frame = draw("functions", result);
   expect(frame.indices).toEqual([3, 2]);
-  expect(frame.input.rows).toEqual([
+  expect((decodeValue(frame.input.bytes) as Record<string, unknown>).rows).toEqual([
     { name: "f", self: 9, inclusive: 9 },
     { name: "f", self: 2, inclusive: 7 },
   ]);
@@ -454,7 +460,10 @@ test("ranked includes losses and shares keep the full denominator when scrolled"
     ["loss", -2],
     ["gain", 6],
   ]);
-  expect(draw("ranked", signed, 400, 24, 24).input).toMatchObject({ minimum: -2, maximum: 6 });
+  expect(decodeValue(draw("ranked", signed, 400, 24, 24).input.bytes)).toMatchObject({
+    minimum: -2,
+    maximum: 6,
+  });
   expect(() => draw("breakdown", signed)).toThrow(/non-negative/u);
   const groups = data("name n:int", [
     ["a", 6],

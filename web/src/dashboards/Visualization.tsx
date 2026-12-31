@@ -1,14 +1,15 @@
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 
-import { themeVersion } from "../charts/theme";
 import type { TimeSelection } from "../time/drag";
 import { formatDurationNs, formatSignedValue, formatValue } from "../time/format";
 import { exact, utc } from "../time/zone";
 import { Button } from "../ui/Button";
 import { type ControlValues, VisualControls } from "../visualize/Controls";
 import { drawRows } from "../visualize/draw";
+import { ensureVisualHost } from "../visualize/host";
 import { type Control, zonesFor } from "../visualize/protocol";
 import type { Sandbox } from "../visualize/sandbox";
+import { themeVersion } from "../visualize/theme";
 import type { Band, Visualization as Plot } from "../visualize/visualization";
 import {
   type Cell,
@@ -19,8 +20,7 @@ import {
   type Result,
   type View,
 } from "./model";
-import { plugin, prepare, resolveVisualModule } from "./packages";
-import { isFlame, rowHeight, scrollBlock } from "./packages/project";
+import { isFlame, plugin, prepare, resolveVisualModule, rowHeight, scrollBlock } from "./packages";
 
 import styles from "./board.module.css";
 
@@ -215,28 +215,21 @@ export function Visualization(props: {
       const controller = new AbortController();
       const { signal } = controller;
       const render = async (element: HTMLDivElement) => {
+        await ensureVisualHost();
+        if (signal.aborted) return;
         const mark = markOf(view);
         const zoomable = visualizer?.kind === "builtin" && isFlame(visualizer.projection);
         const settings =
           focus && zoomable ? { ...(typeof view === "string" ? { mark } : view), focus } : view;
-        const slice = prepare(settings, data, w, y, 3 * size || pixels);
-        if (slice.plugin.kind === "builtin" && typeof slice.input.height === "number") {
-          slice.input.height = Math.max(pixels, Math.min(slice.input.height, slice.height - y));
-        }
+        const slice = prepare(settings, data, w, y, 3 * size || pixels, pixels);
         const module = await resolveVisualModule(slice.plugin);
         if (signal.aborted) return;
         const key = (i: number) =>
           data.kind === "tree" ? data.frames[i]?.key : JSON.stringify(data.rows[i]);
         const label = (i: number) => {
           if (data.kind === "rows") return describe(data, slice.indices[i] ?? -1);
-          const profileRows =
-            "profile" in slice.input && Array.isArray(slice.input.rows)
-              ? slice.input.rows
-              : undefined;
-          const frame = profileRows
-            ? (profileRows[i] as
-                | { name: string; self: number; inclusive: number; baseline?: number }
-                | undefined)
+          const frame = slice.profileRows
+            ? slice.profileRows[i]
             : data.frames[slice.indices[i] ?? -1];
           if (!frame) return "";
           const selfText = formatValue(frame.self, data.unit);

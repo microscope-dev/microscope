@@ -27,6 +27,9 @@ check *args:
         if [[ ! -f web/generated/visualizers.wasm ]] || [[ -n "$(find views/visualizers-wasm/src sdk/rust-visualizer/src -newer web/generated/visualizers.wasm -print -quit 2>/dev/null)" ]]; then
             just visualizers-wasm
         fi
+        if [[ ! -f web/generated/visual-host.wasm ]] || [[ -n "$(find crates/microscope-visual/src crates/microscope-visual-wasm/src sdk/rust-visualizer/src/wire_spec.rs -newer web/generated/visual-host.wasm -print -quit 2>/dev/null)" ]]; then
+            just wasm-visual-host wasm-dev
+        fi
         web/node_modules/.bin/oxlint {{ js_files }}
         web/node_modules/.bin/oxfmt --check {{ js_files }}
         (cd web && ./node_modules/.bin/tsc)
@@ -431,7 +434,7 @@ lint:
     else
         cargo clippy --all-targets --all-features -- -D warnings
     fi
-    env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-syscalls -p microscope-capture -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
+    env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-syscalls -p microscope-capture -p microscope-data -p microscope-wasm -p microscope-visual -p microscope-visual-wasm --target wasm32-unknown-unknown -- -D warnings
     if [[ "$(uname -s)" == Linux ]]; then
         darwin_args=()
         for pkg in {{darwin_pure_rust_crates}}; do
@@ -629,7 +632,16 @@ wasm-capture PROFILE="wasm":
     cmp -s "$out" web/generated/microscope.wasm 2>/dev/null || cp "$out" web/generated/microscope.wasm
 
 [private]
-wasm PROFILE="wasm": visualizers-wasm (wasm-capture PROFILE)
+[script]
+wasm-visual-host PROFILE="wasm":
+    unset RUSTFLAGS
+    cargo build --quiet --locked -p microscope-visual-wasm --target wasm32-unknown-unknown --profile "$1"
+    mkdir -p web/generated
+    out="target/wasm32-unknown-unknown/$1/microscope_visual_wasm.wasm"
+    cmp -s "$out" web/generated/visual-host.wasm 2>/dev/null || cp "$out" web/generated/visual-host.wasm
+
+[private]
+wasm PROFILE="wasm": visualizers-wasm (wasm-capture PROFILE) (wasm-visual-host PROFILE)
 
 [private]
 [script]

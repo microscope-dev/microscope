@@ -2,11 +2,15 @@ import { flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
-import { nextFrame } from "../src/charts/canvas";
 import { createDock, definePanes, type Dock, DockView } from "../src/dock/Dock";
 import { group, panesOf, split } from "../src/dock/layout";
 import { expectBudget, measure, PERF } from "./perf";
 import { act, expectAccessible, render } from "./render";
+
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+  });
 
 const PANES = definePanes(
   { product: { id: "test" } },

@@ -1,7 +1,7 @@
+import { isVisualHostLoaded, visualHost } from "../../visualize/host";
 import type { Column, Rows, View } from "../model";
 import { markOf } from "../model";
-import { marks, plugin } from "../packages";
-import { type Fit, fit, project, type Projection, roles } from "../packages/project";
+import { type Fit, fit, marks, plugin, type Projection, roles } from "../packages";
 import { needs } from "./guide";
 
 export const label = (id: string) =>
@@ -55,6 +55,7 @@ export function explain(check: Fit, columns: Column[], mapped?: string): string 
 
 /** Why a chart cannot draw these rows. Empty when it can. */
 export function problems(view: View, result: Rows): string[] {
+  if (!isVisualHostLoaded()) return [];
   const projection = plugin(markOf(view))?.projection;
   if (!projection || roles[projection] === null) return [];
   const mapped = fields(view);
@@ -64,7 +65,15 @@ export function problems(view: View, result: Rows): string[] {
   if (found.length > 0) return found;
   try {
     // Two rows are enough to catch a single-row chart like stat without drawing everything.
-    project(projection, mapped, { ...result, rows: result.rows.slice(0, 2) }, 400, 0, 200);
+    visualHost().prepare({
+      mark: projection,
+      fields: mapped,
+      result: { ...result, rows: result.rows.slice(0, 2) },
+      width: 400,
+      offset: 0,
+      height: 200,
+      cache: false,
+    });
     return [];
   } catch (reason) {
     const text = reason instanceof Error ? reason.message : String(reason);
@@ -92,7 +101,9 @@ export function mapField(view: View, role: string, name: string, columns: Column
   const { [role]: _, ...rest } = fields(view);
   const projection = plugin(mark)?.projection;
   const automatic =
-    projection && fit(projection, rest, columns).find((check) => check.role === role);
+    projection && isVisualHostLoaded()
+      ? fit(projection, rest, columns).find((check) => check.role === role)
+      : undefined;
   const found = automatic && !automatic.problem && automatic.column !== undefined;
   if (name && !(found && columns[automatic.column ?? -1]?.name === name)) rest[role] = name;
   const { fields: __, ...settings } = typeof view === "string" ? { mark } : view;

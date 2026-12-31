@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, test } from "vitest";
 
 import type { Tree } from "../src/dashboards/model";
-import { treeSlice } from "../src/dashboards/packages/tree";
+import { prepare } from "../src/dashboards/packages";
 import { formatDurationNs, formatSignedValue, formatValue } from "../src/time/format";
 import { decodeAnswer, encodeValue, visualizerNames } from "../src/visualize/protocol";
 
@@ -69,14 +69,8 @@ function runVisualizer(
 }
 
 function drawProfile(tree: Tree, mark: "flame" | "functions" | "comparison") {
-  const slice = treeSlice(mark, tree, 640, 0, 120);
-  return runVisualizer(
-    PROFILE_INDEX,
-    { ...slice, height: 120, projection: mark },
-    640,
-    120,
-    slice.rows.length,
-  );
+  const slice = prepare(mark, tree, 640, 0, 120);
+  return runVisualizer(PROFILE_INDEX, slice.input, 640, 120, slice.rowCount);
 }
 
 describe("shared duration and number formatters", () => {

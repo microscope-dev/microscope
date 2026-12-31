@@ -1,13 +1,14 @@
-import { createMemo } from "solid-js";
+import { onCleanup } from "solid-js";
 
-import { Timeline } from "../../charts/timeline/Timeline";
+import { Visualization } from "../../dashboards/Visualization";
+import { createTimeSelection } from "../../time/drag";
+import { Sandbox } from "../../visualize/sandbox";
 import { createLoad } from "../async";
 import {
-  NS_PER_MS,
-  threadLanes,
+  threadSpans,
   type TimelineAnswer,
-  windowOf,
-  zoneLanes,
+  timelineRows,
+  zoneSpans,
   type ZonesAnswer,
 } from "../lanes";
 import type { Session } from "../session";
@@ -25,6 +26,9 @@ const BUCKETS = 600;
  */
 export function TimelinePane(props: { session: Session }) {
   const session = props.session;
+  const sandbox = new Sandbox("/visualizer-frame");
+  onCleanup(() => sandbox.dispose());
+
   // The whole capture always shows, so the brush can widen as well as narrow.
   const whole = () =>
     profileQuery({
@@ -41,27 +45,44 @@ export function TimelinePane(props: { session: Session }) {
       source.query<ZonesAnswer>("profileZones", { profile: params.profile, width: BUCKETS * 2 }),
     ]);
     const { threads } = summary;
-    return [
-      ...threadLanes(timeline.value, threads),
-      ...zoneLanes(zones.value, zones.binary, threads),
-    ];
+    return timelineRows([
+      ...threadSpans(timeline.value, threads),
+      ...zoneSpans(zones.value, zones.binary, threads),
+    ]);
   });
-  const selection = createMemo(() => {
+
+  const selection = createTimeSelection({
+    select: ({ from, to }) => {
+      const start = Math.max(0, Number(from));
+      const end = Number(to);
+      session.set({ range: end > start ? { start, end } : null });
+    },
+    widen: () => session.set({ range: null }),
+  });
+
+  const rangeHint = () => {
     const range = session.query().range;
-    return range ? { x0: range.start / NS_PER_MS, x1: range.end / NS_PER_MS } : null;
-  });
+    return range ? `Filtered window: ${range.start}–${range.end} ns` : undefined;
+  };
 
   return (
     <div class={styles.split}>
       <p class={styles.hint}>Drag across the lanes to filter the capture details to that time.</p>
       <Answered state={state()} label="the timeline">
-        {(lanes) => (
-          <div class={styles.chartBox}>
-            <Timeline
-              label={`Threads of ${session.shown().capture.name} over time`}
-              lanes={lanes()}
-              selection={selection()}
-              onSelect={(range) => session.set({ range: windowOf(range) })}
+        {(rows) => (
+          <div
+            class={styles.chartBox}
+            role="region"
+            aria-label={`Threads of ${session.shown().capture.name} over time`}
+          >
+            <Visualization
+              sandbox={sandbox}
+              data={rows()}
+              view="timeline"
+              selection={selection}
+              viewportHeight={240}
+              hint={rangeHint()}
+              select={() => {}}
             />
           </div>
         )}

@@ -11,8 +11,16 @@ publish = false
 workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
 wasmi.workspace = true
 
 [dev-dependencies]
+aws-lc-rs.workspace = true
 proptest.workspace = true

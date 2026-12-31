@@ -1,4 +1,4 @@
-import type { Projection } from "../packages/project";
+import type { Projection } from "../packages";
 
 /** What each chart draws, its icon path on a 16 unit grid, a query that fits it, and option names. */
 export const guides: Record<

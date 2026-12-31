@@ -1,0 +1,3055 @@
+{
+  "revision": "7e7c5a3761fa1e1f2e731d80ffb5a561765f8e92",
+  "visualizers_wasm_sha256": "1169bf997067280352c25b1123c8153888320bccec6b3a6b9db576d06adcabe8",
+  "context": {
+    "theme": "dark",
+    "palette": {
+      "ink": "#f5efe1",
+      "ink2": "#d6d1c4",
+      "ink3": "#c5c0b4",
+      "paper": "#14140f",
+      "surface": "#1f1e18",
+      "line": "#302f29",
+      "accent": "#7db6f5",
+      "changed": "#ecc266",
+      "good": "#7db6f5",
+      "bad": "#ff9a9e",
+      "series": [
+        "#7db6f5",
+        "#ff9965",
+        "#29ac68",
+        "#f7b83d",
+        "#c978ce",
+        "#00ccd6",
+        "#d1d351",
+        "#847ce3"
+      ],
+      "heat": [
+        "#3a2a20",
+        "#6b3725",
+        "#a04d30",
+        "#cf7046",
+        "#e99b6a",
+        "#f5c898",
+        "#fff0d6"
+      ]
+    },
+    "paths": {
+      "rows": "rows"
+    },
+    "previous": null,
+    "zones": []
+  },
+  "state": {
+    "controls": {},
+    "selected": null
+  },
+  "trees": {
+    "terrain": {
+      "frames": [
+        {
+          "depth": 0,
+          "inclusive": 1786299000.0,
+          "key": "0",
+          "name": "start",
+          "parent": null,
+          "self": 0.0
+        },
+        {
+          "depth": 1,
+          "inclusive": 1786299000.0,
+          "key": "1",
+          "name": "main",
+          "parent": 0,
+          "self": 0.0
+        },
+        {
+          "depth": 2,
+          "inclusive": 1786299000.0,
+          "key": "2",
+          "name": "render",
+          "parent": 1,
+          "self": 0.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 1376538000.0,
+          "key": "3",
+          "name": "generate_heightmap",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 1374581000.0,
+          "key": "4",
+          "name": "sample_row",
+          "parent": 3,
+          "self": 4832000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 1202582000.0,
+          "key": "5",
+          "name": "octave",
+          "parent": 4,
+          "self": 19646000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 1179153000.0,
+          "key": "6",
+          "name": "gradient",
+          "parent": 5,
+          "self": 76335000.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 954102000.0,
+          "key": "7",
+          "name": "sinf",
+          "parent": 6,
+          "self": 954102000.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 61108000.0,
+          "key": "8",
+          "name": "sinf@stub",
+          "parent": 6,
+          "self": 61108000.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 44255000.0,
+          "key": "9",
+          "name": "cosf",
+          "parent": 6,
+          "self": 44255000.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 43353000.0,
+          "key": "10",
+          "name": "cosf@stub",
+          "parent": 6,
+          "self": 43353000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 3783000.0,
+          "key": "11",
+          "name": "cosf@stub",
+          "parent": 5,
+          "self": 3783000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 152195000.0,
+          "key": "12",
+          "name": "ridge",
+          "parent": 4,
+          "self": 11744000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 112855000.0,
+          "key": "13",
+          "name": "sinf",
+          "parent": 12,
+          "self": 112855000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 11937000.0,
+          "key": "14",
+          "name": "cosf",
+          "parent": 12,
+          "self": 11937000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 8580000.0,
+          "key": "15",
+          "name": "cosf@stub",
+          "parent": 12,
+          "self": 8580000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 7079000.0,
+          "key": "16",
+          "name": "sinf@stub",
+          "parent": 12,
+          "self": 7079000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 14972000.0,
+          "key": "17",
+          "name": "gradient",
+          "parent": 4,
+          "self": 14972000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 1957000.0,
+          "key": "18",
+          "name": "ridge",
+          "parent": 3,
+          "self": 1957000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 214914000.0,
+          "key": "19",
+          "name": "composite",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 131173000.0,
+          "key": "20",
+          "name": "bloom",
+          "parent": 19,
+          "self": 0.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 131173000.0,
+          "key": "21",
+          "name": "kernel",
+          "parent": 20,
+          "self": 131173000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 83741000.0,
+          "key": "22",
+          "name": "tone_map",
+          "parent": 19,
+          "self": 4289000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 79452000.0,
+          "key": "23",
+          "name": "gamma_encode",
+          "parent": 22,
+          "self": 14923000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 60670000.0,
+          "key": "24",
+          "name": "powf",
+          "parent": 23,
+          "self": 60670000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 3859000.0,
+          "key": "25",
+          "name": "powf@stub",
+          "parent": 23,
+          "self": 3859000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 194847000.0,
+          "key": "26",
+          "name": "lighting",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 194847000.0,
+          "key": "27",
+          "name": "shade_row",
+          "parent": 26,
+          "self": 9839000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 146694000.0,
+          "key": "28",
+          "name": "shadow",
+          "parent": 27,
+          "self": 146694000.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 38314000.0,
+          "key": "29",
+          "name": "diffuse",
+          "parent": 27,
+          "self": 23620000.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 14694000.0,
+          "key": "30",
+          "name": "normalize",
+          "parent": 29,
+          "self": 14694000.0
+        }
+      ],
+      "kind": "tree",
+      "truncated": false,
+      "unit": "nanoseconds"
+    },
+    "shop-head": {
+      "frames": [
+        {
+          "depth": 0,
+          "inclusive": 4040000000.0,
+          "key": "0",
+          "name": "main",
+          "parent": null,
+          "self": 0.0
+        },
+        {
+          "depth": 1,
+          "inclusive": 4040000000.0,
+          "key": "1",
+          "name": "serve",
+          "parent": 0,
+          "self": 0.0
+        },
+        {
+          "depth": 2,
+          "inclusive": 4000000000.0,
+          "key": "2",
+          "name": "handle_request",
+          "parent": 1,
+          "self": 0.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 1970000000.0,
+          "key": "3",
+          "name": "render_page",
+          "parent": 2,
+          "self": 1145000000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 480000000.0,
+          "key": "4",
+          "name": "compress",
+          "parent": 3,
+          "self": 480000000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 345000000.0,
+          "key": "5",
+          "name": "alloc",
+          "parent": 3,
+          "self": 345000000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 1400000000.0,
+          "key": "6",
+          "name": "parse_json",
+          "parent": 2,
+          "self": 785000000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 495000000.0,
+          "key": "7",
+          "name": "decode_utf8",
+          "parent": 6,
+          "self": 495000000.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 120000000.0,
+          "key": "8",
+          "name": "alloc",
+          "parent": 6,
+          "self": 120000000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 260000000.0,
+          "key": "9",
+          "name": "write_response",
+          "parent": 2,
+          "self": 260000000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 200000000.0,
+          "key": "10",
+          "name": "hash_key",
+          "parent": 2,
+          "self": 200000000.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 170000000.0,
+          "key": "11",
+          "name": "shop::cache::Lru\u003cK,V>::get",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 170000000.0,
+          "key": "12",
+          "name": "hash_key",
+          "parent": 11,
+          "self": 170000000.0
+        },
+        {
+          "depth": 2,
+          "inclusive": 40000000.0,
+          "key": "13",
+          "name": "idle_wait",
+          "parent": 1,
+          "self": 40000000.0
+        }
+      ],
+      "kind": "tree",
+      "truncated": false,
+      "unit": "nanoseconds"
+    },
+    "shop-diff": {
+      "frames": [
+        {
+          "baseline": 4040000000.0,
+          "depth": 0,
+          "inclusive": 4040000000.0,
+          "key": "0",
+          "name": "main",
+          "parent": null,
+          "self": 0.0
+        },
+        {
+          "baseline": 4040000000.0,
+          "depth": 1,
+          "inclusive": 4040000000.0,
+          "key": "1",
+          "name": "serve",
+          "parent": 0,
+          "self": 0.0
+        },
+        {
+          "baseline": 4000000000.0,
+          "depth": 2,
+          "inclusive": 4000000000.0,
+          "key": "2",
+          "name": "handle_request",
+          "parent": 1,
+          "self": 0.0
+        },
+        {
+          "baseline": 1585000000.0,
+          "depth": 3,
+          "inclusive": 1970000000.0,
+          "key": "3",
+          "name": "render_page",
+          "parent": 2,
+          "self": 1145000000.0
+        },
+        {
+          "baseline": 405000000.0,
+          "depth": 4,
+          "inclusive": 480000000.0,
+          "key": "4",
+          "name": "compress",
+          "parent": 3,
+          "self": 480000000.0
+        },
+        {
+          "baseline": 330000000.0,
+          "depth": 4,
+          "inclusive": 345000000.0,
+          "key": "5",
+          "name": "alloc",
+          "parent": 3,
+          "self": 345000000.0
+        },
+        {
+          "baseline": 1560000000.0,
+          "depth": 3,
+          "inclusive": 1400000000.0,
+          "key": "6",
+          "name": "parse_json",
+          "parent": 2,
+          "self": 785000000.0
+        },
+        {
+          "baseline": 480000000.0,
+          "depth": 4,
+          "inclusive": 495000000.0,
+          "key": "7",
+          "name": "decode_utf8",
+          "parent": 6,
+          "self": 495000000.0
+        },
+        {
+          "baseline": 175000000.0,
+          "depth": 4,
+          "inclusive": 120000000.0,
+          "key": "8",
+          "name": "alloc",
+          "parent": 6,
+          "self": 120000000.0
+        },
+        {
+          "baseline": 260000000.0,
+          "depth": 3,
+          "inclusive": 260000000.0,
+          "key": "9",
+          "name": "write_response",
+          "parent": 2,
+          "self": 260000000.0
+        },
+        {
+          "baseline": 415000000.0,
+          "depth": 3,
+          "inclusive": 200000000.0,
+          "key": "10",
+          "name": "hash_key",
+          "parent": 2,
+          "self": 200000000.0
+        },
+        {
+          "baseline": 180000000.0,
+          "depth": 3,
+          "inclusive": 170000000.0,
+          "key": "11",
+          "name": "shop::cache::Lru\u003cK,V>::get",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "baseline": 180000000.0,
+          "depth": 4,
+          "inclusive": 170000000.0,
+          "key": "12",
+          "name": "hash_key",
+          "parent": 11,
+          "self": 170000000.0
+        },
+        {
+          "baseline": 40000000.0,
+          "depth": 2,
+          "inclusive": 40000000.0,
+          "key": "13",
+          "name": "idle_wait",
+          "parent": 1,
+          "self": 40000000.0
+        }
+      ],
+      "kind": "tree",
+      "truncated": false,
+      "unit": "nanoseconds"
+    },
+    "sh": {
+      "frames": [
+        {
+          "depth": 0,
+          "inclusive": 542348464.0,
+          "key": "0",
+          "name": "_start [bash]",
+          "parent": null,
+          "self": 0.0
+        },
+        {
+          "depth": 1,
+          "inclusive": 542348464.0,
+          "key": "1",
+          "name": "__libc_start_main",
+          "parent": 0,
+          "self": 0.0
+        },
+        {
+          "depth": 2,
+          "inclusive": 542348464.0,
+          "key": "2",
+          "name": "__libc_start_call_main",
+          "parent": 1,
+          "self": 0.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 542348464.0,
+          "key": "3",
+          "name": "main [bash]",
+          "parent": 2,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 542348464.0,
+          "key": "4",
+          "name": "run_one_command.isra.0",
+          "parent": 3,
+          "self": 0.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 542348464.0,
+          "key": "5",
+          "name": "parse_and_execute",
+          "parent": 4,
+          "self": 0.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 542348464.0,
+          "key": "6",
+          "name": "execute_command_internal",
+          "parent": 5,
+          "self": 0.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 542348464.0,
+          "key": "7",
+          "name": "execute_command",
+          "parent": 6,
+          "self": 0.0
+        },
+        {
+          "depth": 8,
+          "inclusive": 542348464.0,
+          "key": "8",
+          "name": "execute_command_internal",
+          "parent": 7,
+          "self": 0.0
+        },
+        {
+          "depth": 9,
+          "inclusive": 542348464.0,
+          "key": "9",
+          "name": "execute_command",
+          "parent": 8,
+          "self": 0.0
+        },
+        {
+          "depth": 10,
+          "inclusive": 542348464.0,
+          "key": "10",
+          "name": "execute_command_internal",
+          "parent": 9,
+          "self": 0.0
+        },
+        {
+          "depth": 11,
+          "inclusive": 542348464.0,
+          "key": "11",
+          "name": "execute_command_internal",
+          "parent": 10,
+          "self": 0.0
+        },
+        {
+          "depth": 12,
+          "inclusive": 542348464.0,
+          "key": "12",
+          "name": "execute_while_or_until",
+          "parent": 11,
+          "self": 2038904.0
+        },
+        {
+          "depth": 13,
+          "inclusive": 540309560.0,
+          "key": "13",
+          "name": "execute_command",
+          "parent": 12,
+          "self": 7136164.0
+        },
+        {
+          "depth": 14,
+          "inclusive": 521959424.0,
+          "key": "14",
+          "name": "execute_command_internal",
+          "parent": 13,
+          "self": 7136164.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 497492576.0,
+          "key": "15",
+          "name": "execute_simple_command.lto_priv.0",
+          "parent": 14,
+          "self": 10194520.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 302777244.0,
+          "key": "16",
+          "name": "expand_word_list_internal.lto_priv.0",
+          "parent": 15,
+          "self": 2038904.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 139664924.0,
+          "key": "17",
+          "name": "do_assignment_statements.isra.0",
+          "parent": 16,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 138645472.0,
+          "key": "18",
+          "name": "do_assignment_internal.lto_priv.0",
+          "parent": 17,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 113159172.0,
+          "key": "19",
+          "name": "expand_string_if_necessary.lto_priv.0",
+          "parent": 18,
+          "self": 0.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 102964652.0,
+          "key": "20",
+          "name": "expand_string_assignment",
+          "parent": 19,
+          "self": 0.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 94809036.0,
+          "key": "21",
+          "name": "expand_word_internal.lto_priv.0",
+          "parent": 20,
+          "self": 4077808.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 76458900.0,
+          "key": "22",
+          "name": "param_expand.lto_priv.0",
+          "parent": 21,
+          "self": 5097260.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 46894792.0,
+          "key": "23",
+          "name": "evalexp",
+          "parent": 22,
+          "self": 2038904.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 43836436.0,
+          "key": "24",
+          "name": "subexpr",
+          "parent": 23,
+          "self": 6116712.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 19369588.0,
+          "key": "25",
+          "name": "readtok",
+          "parent": 24,
+          "self": 2038904.0
+        },
+        {
+          "depth": 26,
+          "inclusive": 12233424.0,
+          "key": "26",
+          "name": "subexpr",
+          "parent": 25,
+          "self": 0.0
+        },
+        {
+          "depth": 27,
+          "inclusive": 6116712.0,
+          "key": "27",
+          "name": "readtok",
+          "parent": 26,
+          "self": 6116712.0
+        },
+        {
+          "depth": 27,
+          "inclusive": 5097260.0,
+          "key": "28",
+          "name": "expassign",
+          "parent": 26,
+          "self": 0.0
+        },
+        {
+          "depth": 28,
+          "inclusive": 5097260.0,
+          "key": "29",
+          "name": "expcond",
+          "parent": 28,
+          "self": 1019452.0
+        },
+        {
+          "depth": 29,
+          "inclusive": 4077808.0,
+          "key": "30",
+          "name": "expland",
+          "parent": 29,
+          "self": 0.0
+        },
+        {
+          "depth": 30,
+          "inclusive": 4077808.0,
+          "key": "31",
+          "name": "expbxor",
+          "parent": 30,
+          "self": 0.0
+        },
+        {
+          "depth": 31,
+          "inclusive": 4077808.0,
+          "key": "32",
+          "name": "expcompare",
+          "parent": 31,
+          "self": 2038904.0
+        },
+        {
+          "depth": 32,
+          "inclusive": 2038904.0,
+          "key": "33",
+          "name": "expmuldiv",
+          "parent": 32,
+          "self": 1019452.0
+        },
+        {
+          "depth": 33,
+          "inclusive": 1019452.0,
+          "key": "34",
+          "name": "exppower",
+          "parent": 33,
+          "self": 0.0
+        },
+        {
+          "depth": 34,
+          "inclusive": 1019452.0,
+          "key": "35",
+          "name": "expunary",
+          "parent": 34,
+          "self": 0.0
+        },
+        {
+          "depth": 35,
+          "inclusive": 1019452.0,
+          "key": "36",
+          "name": "readtok",
+          "parent": 35,
+          "self": 1019452.0
+        },
+        {
+          "depth": 27,
+          "inclusive": 1019452.0,
+          "key": "37",
+          "name": "__strcpy_chk",
+          "parent": 26,
+          "self": 0.0
+        },
+        {
+          "depth": 28,
+          "inclusive": 1019452.0,
+          "key": "38",
+          "name": "__strlen_evex",
+          "parent": 37,
+          "self": 1019452.0
+        },
+        {
+          "depth": 26,
+          "inclusive": 4077808.0,
+          "key": "39",
+          "name": "find_variable",
+          "parent": 25,
+          "self": 0.0
+        },
+        {
+          "depth": 27,
+          "inclusive": 4077808.0,
+          "key": "40",
+          "name": "find_variable_internal.lto_priv.0",
+          "parent": 39,
+          "self": 1019452.0
+        },
+        {
+          "depth": 28,
+          "inclusive": 3058356.0,
+          "key": "41",
+          "name": "hash_search",
+          "parent": 40,
+          "self": 2038904.0
+        },
+        {
+          "depth": 29,
+          "inclusive": 1019452.0,
+          "key": "42",
+          "name": "__strcmp_evex",
+          "parent": 41,
+          "self": 1019452.0
+        },
+        {
+          "depth": 26,
+          "inclusive": 1019452.0,
+          "key": "43",
+          "name": "readtok",
+          "parent": 25,
+          "self": 1019452.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 12233424.0,
+          "key": "44",
+          "name": "expassign",
+          "parent": 24,
+          "self": 0.0
+        },
+        {
+          "depth": 26,
+          "inclusive": 12233424.0,
+          "key": "45",
+          "name": "expcond",
+          "parent": 44,
+          "self": 3058356.0
+        },
+        {
+          "depth": 27,
+          "inclusive": 9175068.0,
+          "key": "46",
+          "name": "expland",
+          "parent": 45,
+          "self": 0.0
+        },
+        {
+          "depth": 28,
+          "inclusive": 9175068.0,
+          "key": "47",
+          "name": "expbxor",
+          "parent": 46,
+          "self": 0.0
+        },
+        {
+          "depth": 29,
+          "inclusive": 9175068.0,
+          "key": "48",
+          "name": "expcompare",
+          "parent": 47,
+          "self": 0.0
+        },
+        {
+          "depth": 30,
+          "inclusive": 9175068.0,
+          "key": "49",
+          "name": "expmuldiv",
+          "parent": 48,
+          "self": 2038904.0
+        },
+        {
+          "depth": 31,
+          "inclusive": 7136164.0,
+          "key": "50",
+          "name": "exppower",
+          "parent": 49,
+          "self": 0.0
+        },
+        {
+          "depth": 32,
+          "inclusive": 7136164.0,
+          "key": "51",
+          "name": "expunary",
+          "parent": 50,
+          "self": 1019452.0
+        },
+        {
+          "depth": 33,
+          "inclusive": 6116712.0,
+          "key": "52",
+          "name": "readtok",
+          "parent": 51,
+          "self": 5097260.0
+        },
+        {
+          "depth": 34,
+          "inclusive": 1019452.0,
+          "key": "53",
+          "name": "__ctype_b_loc@plt",
+          "parent": 52,
+          "self": 1019452.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 3058356.0,
+          "key": "54",
+          "name": "malloc [libc.so.6]",
+          "parent": 24,
+          "self": 3058356.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 1019452.0,
+          "key": "55",
+          "name": "cfree",
+          "parent": 24,
+          "self": 1019452.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 1019452.0,
+          "key": "56",
+          "name": "strlen@plt [bash]",
+          "parent": 24,
+          "self": 1019452.0
+        },
+        {
+          "depth": 25,
+          "inclusive": 1019452.0,
+          "key": "57",
+          "name": "__strcpy_chk",
+          "parent": 24,
+          "self": 1019452.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 1019452.0,
+          "key": "58",
+          "name": "__sigjmp_save",
+          "parent": 23,
+          "self": 1019452.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 6116712.0,
+          "key": "59",
+          "name": "itos",
+          "parent": 22,
+          "self": 0.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 4077808.0,
+          "key": "60",
+          "name": "fmtulong",
+          "parent": 59,
+          "self": 4077808.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 1019452.0,
+          "key": "61",
+          "name": "__strlen_evex",
+          "parent": 59,
+          "self": 1019452.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 1019452.0,
+          "key": "62",
+          "name": "__strcpy_chk",
+          "parent": 59,
+          "self": 1019452.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 6116712.0,
+          "key": "63",
+          "name": "extract_delimited_string.lto_priv.0",
+          "parent": 22,
+          "self": 3058356.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 3058356.0,
+          "key": "64",
+          "name": "extract_delimited_string.lto_priv.0",
+          "parent": 63,
+          "self": 3058356.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 3058356.0,
+          "key": "65",
+          "name": "cfree",
+          "parent": 22,
+          "self": 3058356.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 2038904.0,
+          "key": "66",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 22,
+          "self": 2038904.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 2038904.0,
+          "key": "67",
+          "name": "alloc_word_desc",
+          "parent": 22,
+          "self": 2038904.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 2038904.0,
+          "key": "68",
+          "name": "expand_arith_string",
+          "parent": 22,
+          "self": 1019452.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 1019452.0,
+          "key": "69",
+          "name": "__strlen_evex",
+          "parent": 68,
+          "self": 1019452.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 1019452.0,
+          "key": "70",
+          "name": "__strlen_evex",
+          "parent": 22,
+          "self": 1019452.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 1019452.0,
+          "key": "71",
+          "name": "__strcpy_chk",
+          "parent": 22,
+          "self": 0.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 1019452.0,
+          "key": "72",
+          "name": "strlen@plt [libc.so.6]",
+          "parent": 71,
+          "self": 1019452.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 1019452.0,
+          "key": "73",
+          "name": "free@plt",
+          "parent": 22,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 8155616.0,
+          "key": "74",
+          "name": "list_string",
+          "parent": 21,
+          "self": 4077808.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 3058356.0,
+          "key": "75",
+          "name": "remove_quoted_nulls",
+          "parent": 74,
+          "self": 0.0
+        },
+        {
+          "depth": 24,
+          "inclusive": 3058356.0,
+          "key": "76",
+          "name": "__strchr_evex",
+          "parent": 75,
+          "self": 3058356.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 1019452.0,
+          "key": "77",
+          "name": "string_extract_verbatim.lto_priv.0",
+          "parent": 74,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 2038904.0,
+          "key": "78",
+          "name": "__strlen_evex",
+          "parent": 21,
+          "self": 2038904.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 2038904.0,
+          "key": "79",
+          "name": "cfree",
+          "parent": 21,
+          "self": 2038904.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 2038904.0,
+          "key": "80",
+          "name": "make_word_list",
+          "parent": 21,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 4077808.0,
+          "key": "81",
+          "name": "dequote_list",
+          "parent": 20,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 1019452.0,
+          "key": "82",
+          "name": "dequote_string",
+          "parent": 81,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 1019452.0,
+          "key": "83",
+          "name": "cfree",
+          "parent": 81,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 1019452.0,
+          "key": "84",
+          "name": "__strcpy_chk",
+          "parent": 81,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "85",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 20,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "86",
+          "name": "cfree",
+          "parent": 20,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "87",
+          "name": "malloc [libc.so.6]",
+          "parent": 20,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "88",
+          "name": "remove_quoted_nulls",
+          "parent": 20,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 4077808.0,
+          "key": "89",
+          "name": "dispose_words",
+          "parent": 19,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 2038904.0,
+          "key": "90",
+          "name": "cfree",
+          "parent": 89,
+          "self": 2038904.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 3058356.0,
+          "key": "91",
+          "name": "__strlen_evex",
+          "parent": 19,
+          "self": 3058356.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 2038904.0,
+          "key": "92",
+          "name": "string_list_internal",
+          "parent": 19,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "93",
+          "name": "__strlen_evex",
+          "parent": 92,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "94",
+          "name": "__strcpy_chk",
+          "parent": 19,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 14272328.0,
+          "key": "95",
+          "name": "stupidly_hack_special_variables",
+          "parent": 18,
+          "self": 14272328.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 6116712.0,
+          "key": "96",
+          "name": "bind_variable_internal.lto_priv.0",
+          "parent": 18,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 3058356.0,
+          "key": "97",
+          "name": "hash_search",
+          "parent": 96,
+          "self": 0.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 3058356.0,
+          "key": "98",
+          "name": "__strcmp_evex",
+          "parent": 97,
+          "self": 3058356.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "99",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 96,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "100",
+          "name": "cfree",
+          "parent": 96,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 2038904.0,
+          "key": "101",
+          "name": "assignment",
+          "parent": 18,
+          "self": 0.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 2038904.0,
+          "key": "102",
+          "name": "__ctype_b_loc@plt",
+          "parent": 101,
+          "self": 2038904.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 2038904.0,
+          "key": "103",
+          "name": "cfree",
+          "parent": 18,
+          "self": 2038904.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 103984104.0,
+          "key": "104",
+          "name": "shell_expand_word_list.isra.0",
+          "parent": 16,
+          "self": 6116712.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 70342188.0,
+          "key": "105",
+          "name": "expand_word_internal.lto_priv.0",
+          "parent": 104,
+          "self": 24466848.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 20389040.0,
+          "key": "106",
+          "name": "param_expand.lto_priv.0",
+          "parent": 105,
+          "self": 3058356.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 9175068.0,
+          "key": "107",
+          "name": "find_variable",
+          "parent": 106,
+          "self": 0.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 9175068.0,
+          "key": "108",
+          "name": "find_variable_internal.lto_priv.0",
+          "parent": 107,
+          "self": 1019452.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 8155616.0,
+          "key": "109",
+          "name": "hash_search",
+          "parent": 108,
+          "self": 4077808.0
+        },
+        {
+          "depth": 23,
+          "inclusive": 4077808.0,
+          "key": "110",
+          "name": "__strcmp_evex",
+          "parent": 109,
+          "self": 4077808.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 6116712.0,
+          "key": "111",
+          "name": "quote_escapes_internal.lto_priv.0",
+          "parent": 106,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 2038904.0,
+          "key": "112",
+          "name": "malloc [libc.so.6]",
+          "parent": 111,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "113",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 111,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "114",
+          "name": "memcpy@plt",
+          "parent": 111,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "115",
+          "name": "cfree",
+          "parent": 106,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "116",
+          "name": "substring",
+          "parent": 106,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 9175068.0,
+          "key": "117",
+          "name": "malloc [libc.so.6]",
+          "parent": 105,
+          "self": 9175068.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 5097260.0,
+          "key": "118",
+          "name": "alloc_word_desc",
+          "parent": 105,
+          "self": 5097260.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "119",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 105,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "120",
+          "name": "__strlen_evex",
+          "parent": 105,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "121",
+          "name": "cfree",
+          "parent": 105,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "122",
+          "name": "make_word_list",
+          "parent": 105,
+          "self": 0.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "123",
+          "name": "malloc [libc.so.6]",
+          "parent": 122,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "124",
+          "name": "malloc@plt",
+          "parent": 105,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 15291780.0,
+          "key": "125",
+          "name": "word_list_split.lto_priv.0",
+          "parent": 104,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 12233424.0,
+          "key": "126",
+          "name": "list_string",
+          "parent": 125,
+          "self": 3058356.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 6116712.0,
+          "key": "127",
+          "name": "string_extract_verbatim.lto_priv.0",
+          "parent": 126,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 2038904.0,
+          "key": "128",
+          "name": "__strchr_evex",
+          "parent": 127,
+          "self": 2038904.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 2038904.0,
+          "key": "129",
+          "name": "mbschr",
+          "parent": 127,
+          "self": 2038904.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 2038904.0,
+          "key": "130",
+          "name": "__strlen_evex",
+          "parent": 126,
+          "self": 2038904.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "131",
+          "name": "remove_quoted_nulls",
+          "parent": 126,
+          "self": 0.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 1019452.0,
+          "key": "132",
+          "name": "__strchr_evex",
+          "parent": 131,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 7136164.0,
+          "key": "133",
+          "name": "dispose_words",
+          "parent": 104,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 5097260.0,
+          "key": "134",
+          "name": "cfree",
+          "parent": 133,
+          "self": 5097260.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "135",
+          "name": "dispose_word.part.0",
+          "parent": 133,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 5097260.0,
+          "key": "136",
+          "name": "remove_quoted_nulls",
+          "parent": 104,
+          "self": 2038904.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "137",
+          "name": "__strchr_evex",
+          "parent": 136,
+          "self": 3058356.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 24466848.0,
+          "key": "138",
+          "name": "glob_expand_word_list.isra.0",
+          "parent": 16,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 11213972.0,
+          "key": "139",
+          "name": "dequote_string",
+          "parent": 138,
+          "self": 4077808.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "140",
+          "name": "__strchr_evex",
+          "parent": 139,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "141",
+          "name": "malloc [libc.so.6]",
+          "parent": 139,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "142",
+          "name": "__strlen_evex",
+          "parent": 139,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 8155616.0,
+          "key": "143",
+          "name": "unquoted_glob_pattern_p",
+          "parent": 138,
+          "self": 4077808.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 3058356.0,
+          "key": "144",
+          "name": "__strlen_evex",
+          "parent": 143,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "145",
+          "name": "strlen@plt [bash]",
+          "parent": 143,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 2038904.0,
+          "key": "146",
+          "name": "__strcpy_chk",
+          "parent": 138,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "147",
+          "name": "__strlen_evex",
+          "parent": 146,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 1019452.0,
+          "key": "148",
+          "name": "cfree",
+          "parent": 138,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 1019452.0,
+          "key": "149",
+          "name": "free@plt",
+          "parent": 138,
+          "self": 1019452.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 20389040.0,
+          "key": "150",
+          "name": "copy_word_list",
+          "parent": 16,
+          "self": 5097260.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 15291780.0,
+          "key": "151",
+          "name": "make_bare_word",
+          "parent": 150,
+          "self": 6116712.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 5097260.0,
+          "key": "152",
+          "name": "__strcpy_chk",
+          "parent": 151,
+          "self": 1019452.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 3058356.0,
+          "key": "153",
+          "name": "__strlen_evex",
+          "parent": 152,
+          "self": 3058356.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "154",
+          "name": "strlen@plt [libc.so.6]",
+          "parent": 152,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 2038904.0,
+          "key": "155",
+          "name": "__strlen_evex",
+          "parent": 151,
+          "self": 2038904.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "156",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 151,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "157",
+          "name": "malloc [libc.so.6]",
+          "parent": 151,
+          "self": 1019452.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 11213972.0,
+          "key": "158",
+          "name": "brace_expand_word_list.isra.0",
+          "parent": 16,
+          "self": 5097260.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 3058356.0,
+          "key": "159",
+          "name": "__strchr_evex",
+          "parent": 158,
+          "self": 3058356.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 3058356.0,
+          "key": "160",
+          "name": "mbschr",
+          "parent": 158,
+          "self": 3058356.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 1019452.0,
+          "key": "161",
+          "name": "dispose_words",
+          "parent": 16,
+          "self": 0.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 1019452.0,
+          "key": "162",
+          "name": "cfree",
+          "parent": 161,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 37719724.0,
+          "key": "163",
+          "name": "set_pipestatus_array",
+          "parent": 15,
+          "self": 4077808.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 22427944.0,
+          "key": "164",
+          "name": "find_variable",
+          "parent": 163,
+          "self": 0.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 22427944.0,
+          "key": "165",
+          "name": "find_variable_internal.lto_priv.0",
+          "parent": 164,
+          "self": 1019452.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 21408492.0,
+          "key": "166",
+          "name": "hash_search",
+          "parent": 165,
+          "self": 20389040.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "167",
+          "name": "__strcmp_evex",
+          "parent": 166,
+          "self": 1019452.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 7136164.0,
+          "key": "168",
+          "name": "itos",
+          "parent": 163,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 5097260.0,
+          "key": "169",
+          "name": "__strlen_evex",
+          "parent": 168,
+          "self": 5097260.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 1019452.0,
+          "key": "170",
+          "name": "__strcpy_chk",
+          "parent": 168,
+          "self": 1019452.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 4077808.0,
+          "key": "171",
+          "name": "cfree",
+          "parent": 163,
+          "self": 4077808.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 36700272.0,
+          "key": "172",
+          "name": "print_simple_command",
+          "parent": 15,
+          "self": 1019452.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 35680820.0,
+          "key": "173",
+          "name": "command_print_word_list.lto_priv.0",
+          "parent": 172,
+          "self": 3058356.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 32622464.0,
+          "key": "174",
+          "name": "cprintf.lto_priv.0",
+          "parent": 173,
+          "self": 9175068.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 11213972.0,
+          "key": "175",
+          "name": "__strlen_evex",
+          "parent": 174,
+          "self": 11213972.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 5097260.0,
+          "key": "176",
+          "name": "the_printed_command_resize",
+          "parent": 174,
+          "self": 5097260.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 4077808.0,
+          "key": "177",
+          "name": "strlen@plt [bash]",
+          "parent": 174,
+          "self": 4077808.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 2038904.0,
+          "key": "178",
+          "name": "__memcpy_avx512_unaligned_erms",
+          "parent": 174,
+          "self": 2038904.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "179",
+          "name": "memcpy@plt",
+          "parent": 174,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 34661368.0,
+          "key": "180",
+          "name": "execute_builtin",
+          "parent": 15,
+          "self": 5097260.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 29564108.0,
+          "key": "181",
+          "name": "test_builtin",
+          "parent": 180,
+          "self": 3058356.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 23447396.0,
+          "key": "182",
+          "name": "test_command",
+          "parent": 181,
+          "self": 3058356.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 17330684.0,
+          "key": "183",
+          "name": "binary_operator",
+          "parent": 182,
+          "self": 2038904.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 15291780.0,
+          "key": "184",
+          "name": "arithcomp",
+          "parent": 183,
+          "self": 1019452.0
+        },
+        {
+          "depth": 21,
+          "inclusive": 14272328.0,
+          "key": "185",
+          "name": "valid_number.part.0",
+          "parent": 184,
+          "self": 4077808.0
+        },
+        {
+          "depth": 22,
+          "inclusive": 10194520.0,
+          "key": "186",
+          "name": "__GI_____strtol_l_internal",
+          "parent": 185,
+          "self": 10194520.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 2038904.0,
+          "key": "187",
+          "name": "__sigsetjmp",
+          "parent": 182,
+          "self": 2038904.0
+        },
+        {
+          "depth": 19,
+          "inclusive": 1019452.0,
+          "key": "188",
+          "name": "__longjmp_chk",
+          "parent": 182,
+          "self": 0.0
+        },
+        {
+          "depth": 20,
+          "inclusive": 1019452.0,
+          "key": "189",
+          "name": "__GI___pthread_cleanup_upto",
+          "parent": 188,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 2038904.0,
+          "key": "190",
+          "name": "malloc [libc.so.6]",
+          "parent": 181,
+          "self": 2038904.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 1019452.0,
+          "key": "191",
+          "name": "cfree",
+          "parent": 181,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 17330684.0,
+          "key": "192",
+          "name": "builtin_address_internal",
+          "parent": 15,
+          "self": 13252876.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 4077808.0,
+          "key": "193",
+          "name": "__strcmp_evex",
+          "parent": 192,
+          "self": 4077808.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 15291780.0,
+          "key": "194",
+          "name": "bind_variable_internal.lto_priv.0",
+          "parent": 15,
+          "self": 3058356.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 8155616.0,
+          "key": "195",
+          "name": "hash_search",
+          "parent": 194,
+          "self": 2038904.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 6116712.0,
+          "key": "196",
+          "name": "__strcmp_evex",
+          "parent": 195,
+          "self": 6116712.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 3058356.0,
+          "key": "197",
+          "name": "make_variable_value",
+          "parent": 194,
+          "self": 1019452.0
+        },
+        {
+          "depth": 18,
+          "inclusive": 2038904.0,
+          "key": "198",
+          "name": "strlen@plt [bash]",
+          "parent": 197,
+          "self": 2038904.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 1019452.0,
+          "key": "199",
+          "name": "free@plt",
+          "parent": 194,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 11213972.0,
+          "key": "200",
+          "name": "unwind_frame_discard_internal.lto_priv.0",
+          "parent": 15,
+          "self": 6116712.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 5097260.0,
+          "key": "201",
+          "name": "__strcmp_evex",
+          "parent": 200,
+          "self": 5097260.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 6116712.0,
+          "key": "202",
+          "name": "dispose_words",
+          "parent": 15,
+          "self": 3058356.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 3058356.0,
+          "key": "203",
+          "name": "cfree",
+          "parent": 202,
+          "self": 3058356.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 5097260.0,
+          "key": "204",
+          "name": "malloc [libc.so.6]",
+          "parent": 15,
+          "self": 5097260.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 5097260.0,
+          "key": "205",
+          "name": "begin_unwind_frame",
+          "parent": 15,
+          "self": 5097260.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 5097260.0,
+          "key": "206",
+          "name": "tokenize_array_reference",
+          "parent": 15,
+          "self": 0.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 5097260.0,
+          "key": "207",
+          "name": "__strchr_evex",
+          "parent": 206,
+          "self": 5097260.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 3058356.0,
+          "key": "208",
+          "name": "execute_null_command.lto_priv.0",
+          "parent": 15,
+          "self": 2038904.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 1019452.0,
+          "key": "209",
+          "name": "do_redirections",
+          "parent": 208,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 3058356.0,
+          "key": "210",
+          "name": "bind_variable",
+          "parent": 15,
+          "self": 3058356.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 1019452.0,
+          "key": "211",
+          "name": "cfree",
+          "parent": 15,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 1019452.0,
+          "key": "212",
+          "name": "hash_search",
+          "parent": 15,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 1019452.0,
+          "key": "213",
+          "name": "fflush_unlocked",
+          "parent": 15,
+          "self": 0.0
+        },
+        {
+          "depth": 17,
+          "inclusive": 1019452.0,
+          "key": "214",
+          "name": "_IO_file_sync",
+          "parent": 213,
+          "self": 1019452.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 1019452.0,
+          "key": "215",
+          "name": "do_redirections",
+          "parent": 15,
+          "self": 1019452.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 8155616.0,
+          "key": "216",
+          "name": "unwind_frame_discard_internal.lto_priv.0",
+          "parent": 14,
+          "self": 6116712.0
+        },
+        {
+          "depth": 16,
+          "inclusive": 2038904.0,
+          "key": "217",
+          "name": "__strcmp_evex",
+          "parent": 216,
+          "self": 2038904.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 4077808.0,
+          "key": "218",
+          "name": "begin_unwind_frame",
+          "parent": 14,
+          "self": 4077808.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 2038904.0,
+          "key": "219",
+          "name": "add_unwind_protect_internal.lto_priv.0",
+          "parent": 14,
+          "self": 2038904.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 1019452.0,
+          "key": "220",
+          "name": "run_pending_traps",
+          "parent": 14,
+          "self": 1019452.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 1019452.0,
+          "key": "221",
+          "name": "do_redirections",
+          "parent": 14,
+          "self": 1019452.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 1019452.0,
+          "key": "222",
+          "name": "free@plt",
+          "parent": 14,
+          "self": 1019452.0
+        },
+        {
+          "depth": 14,
+          "inclusive": 7136164.0,
+          "key": "223",
+          "name": "cfree",
+          "parent": 13,
+          "self": 7136164.0
+        },
+        {
+          "depth": 14,
+          "inclusive": 3058356.0,
+          "key": "224",
+          "name": "unwind_frame_discard_internal.lto_priv.0",
+          "parent": 13,
+          "self": 1019452.0
+        },
+        {
+          "depth": 15,
+          "inclusive": 2038904.0,
+          "key": "225",
+          "name": "__strcmp_evex",
+          "parent": 224,
+          "self": 2038904.0
+        },
+        {
+          "depth": 14,
+          "inclusive": 1019452.0,
+          "key": "226",
+          "name": "malloc [libc.so.6]",
+          "parent": 13,
+          "self": 1019452.0
+        },
+        {
+          "depth": 0,
+          "inclusive": 2038904.0,
+          "key": "227",
+          "name": "_start [ld-linux-x86-64.so.2]",
+          "parent": null,
+          "self": 0.0
+        },
+        {
+          "depth": 1,
+          "inclusive": 2038904.0,
+          "key": "228",
+          "name": "_dl_start",
+          "parent": 227,
+          "self": 0.0
+        },
+        {
+          "depth": 2,
+          "inclusive": 2038904.0,
+          "key": "229",
+          "name": "_dl_start_final",
+          "parent": 228,
+          "self": 0.0
+        },
+        {
+          "depth": 3,
+          "inclusive": 2038904.0,
+          "key": "230",
+          "name": "_dl_sysdep_start",
+          "parent": 229,
+          "self": 0.0
+        },
+        {
+          "depth": 4,
+          "inclusive": 2038904.0,
+          "key": "231",
+          "name": "dl_main",
+          "parent": 230,
+          "self": 0.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 1019452.0,
+          "key": "232",
+          "name": "_dl_relocate_object",
+          "parent": 231,
+          "self": 0.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 1019452.0,
+          "key": "233",
+          "name": "_dl_relocate_object_no_relro",
+          "parent": 232,
+          "self": 0.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 1019452.0,
+          "key": "234",
+          "name": "elf_dynamic_do_Rela",
+          "parent": 233,
+          "self": 0.0
+        },
+        {
+          "depth": 8,
+          "inclusive": 1019452.0,
+          "key": "235",
+          "name": "elf_machine_rela",
+          "parent": 234,
+          "self": 0.0
+        },
+        {
+          "depth": 9,
+          "inclusive": 1019452.0,
+          "key": "236",
+          "name": "resolve_map",
+          "parent": 235,
+          "self": 0.0
+        },
+        {
+          "depth": 10,
+          "inclusive": 1019452.0,
+          "key": "237",
+          "name": "_dl_lookup_symbol_x",
+          "parent": 236,
+          "self": 0.0
+        },
+        {
+          "depth": 11,
+          "inclusive": 1019452.0,
+          "key": "238",
+          "name": "do_lookup_x",
+          "parent": 237,
+          "self": 0.0
+        },
+        {
+          "depth": 12,
+          "inclusive": 1019452.0,
+          "key": "239",
+          "name": "check_match",
+          "parent": 238,
+          "self": 1019452.0
+        },
+        {
+          "depth": 5,
+          "inclusive": 1019452.0,
+          "key": "240",
+          "name": "_dl_map_object_deps",
+          "parent": 231,
+          "self": 0.0
+        },
+        {
+          "depth": 6,
+          "inclusive": 1019452.0,
+          "key": "241",
+          "name": "_dl_catch_exception",
+          "parent": 240,
+          "self": 0.0
+        },
+        {
+          "depth": 7,
+          "inclusive": 1019452.0,
+          "key": "242",
+          "name": "openaux",
+          "parent": 241,
+          "self": 0.0
+        },
+        {
+          "depth": 8,
+          "inclusive": 1019452.0,
+          "key": "243",
+          "name": "_dl_map_new_object",
+          "parent": 242,
+          "self": 0.0
+        },
+        {
+          "depth": 9,
+          "inclusive": 1019452.0,
+          "key": "244",
+          "name": "_dl_map_object_from_fd",
+          "parent": 243,
+          "self": 0.0
+        },
+        {
+          "depth": 10,
+          "inclusive": 1019452.0,
+          "key": "245",
+          "name": "_dl_process_pt_gnu_property",
+          "parent": 244,
+          "self": 1019452.0
+        }
+      ],
+      "kind": "tree",
+      "truncated": false,
+      "unit": "nanoseconds"
+    }
+  },
+  "dense": {
+    "order": "preorder, left first",
+    "root": 1,
+    "name": "node_ followed by the heap index i",
+    "children": "2i and 2i+1 for i \u003c 4096",
+    "key": "preorder position as decimal string, zero-based",
+    "parent": "preorder position of parent, null for root",
+    "unit": "nanoseconds",
+    "depth": "root = 0",
+    "self": "1000 at leaves, 0 otherwise",
+    "inclusive": "1000 * 2^(12 - depth)"
+  },
+  "cases": [
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 3,
+      "answer_sha256": "ac217a846a892fb62e20091689a76dc3321c5dd279bb07b6d72d8a6fb3605cbe"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 3,
+      "answer_sha256": "ac217a846a892fb62e20091689a76dc3321c5dd279bb07b6d72d8a6fb3605cbe"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 15,
+      "visible": 1,
+      "answer_sha256": "e4573a4b5ea9a72f6fcb1b8052ee4e848c8e56df06ad3e57a0a96721e966dcd0"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 31,
+      "answer_sha256": "be28c2ebb40e2c9055382e1758bfbbd8ad97c8ee3a82acac82740f5ab7ce044a"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 31,
+      "answer_sha256": "be28c2ebb40e2c9055382e1758bfbbd8ad97c8ee3a82acac82740f5ab7ce044a"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 15,
+      "visible": 1,
+      "answer_sha256": "5910b79154c9739d13f4905b5152b16cc11cf0f217664404eb0ac5a4587a40f3"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": null,
+      "visible": 5,
+      "answer_sha256": "3beb7136aaf63b789560551b00a869aafd3b28a3fbcadb960f9ab715bae38ef2"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 0,
+      "visible": 5,
+      "answer_sha256": "3beb7136aaf63b789560551b00a869aafd3b28a3fbcadb960f9ab715bae38ef2"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 15,
+      "visible": 0,
+      "answer_sha256": "147610306a8f63af25d6c6f0117e1d0f677f31da917e6459f2d1290251252c94"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": null,
+      "visible": 29,
+      "answer_sha256": "1579d77a4a7de2211c5fdc4fbec18d5fa6f798caf1d4845ad7c7a9ae1248e196"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 0,
+      "visible": 29,
+      "answer_sha256": "1579d77a4a7de2211c5fdc4fbec18d5fa6f798caf1d4845ad7c7a9ae1248e196"
+    },
+    {
+      "input": "terrain",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 15,
+      "visible": 0,
+      "answer_sha256": "c67e0c95ecc2a54ddc6ebe56b976223702de2e809adca043bd4e61412cc9a5ea"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 4,
+      "answer_sha256": "8df47cc5df1d87c1b4abd37e19b3e983f1bd8fa6bf8e997183dc7e5741e1078f"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 4,
+      "answer_sha256": "8df47cc5df1d87c1b4abd37e19b3e983f1bd8fa6bf8e997183dc7e5741e1078f"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 7,
+      "visible": 1,
+      "answer_sha256": "b43f379c30ca4ad18e33c28ab87301d06ab5e90192b328bd40807b045965d15a"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 14,
+      "answer_sha256": "6d5c54e708dd3895eddc371c452ee1680c5649055a66bb2181acea056130b9e1"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 14,
+      "answer_sha256": "6d5c54e708dd3895eddc371c452ee1680c5649055a66bb2181acea056130b9e1"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 7,
+      "visible": 1,
+      "answer_sha256": "ac0560e680a50963dbd317b7c6e364577c413545c45a2f8268fcdb9fbe6737c1"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": null,
+      "visible": 8,
+      "answer_sha256": "a30e3a5ad081ac4d428f12529f33c44671a08bacefed4bbce7a79a7cd87cbd84"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 0,
+      "visible": 8,
+      "answer_sha256": "a30e3a5ad081ac4d428f12529f33c44671a08bacefed4bbce7a79a7cd87cbd84"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 7,
+      "visible": 0,
+      "answer_sha256": "147610306a8f63af25d6c6f0117e1d0f677f31da917e6459f2d1290251252c94"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": null,
+      "visible": 12,
+      "answer_sha256": "53de44d9d68e1cb4a2301fbab27ca15678acb1bef2805c1298c6e90d62663249"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 0,
+      "visible": 12,
+      "answer_sha256": "53de44d9d68e1cb4a2301fbab27ca15678acb1bef2805c1298c6e90d62663249"
+    },
+    {
+      "input": "shop-head",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 7,
+      "visible": 0,
+      "answer_sha256": "c67e0c95ecc2a54ddc6ebe56b976223702de2e809adca043bd4e61412cc9a5ea"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 4,
+      "answer_sha256": "e2eabfb3baa86cfc6d0be6c5fb9f3b014348c43db44a7521ca8f98a345e7a2d0"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 4,
+      "answer_sha256": "e2eabfb3baa86cfc6d0be6c5fb9f3b014348c43db44a7521ca8f98a345e7a2d0"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 7,
+      "visible": 1,
+      "answer_sha256": "52b0c758c042dd5270cd3e71bbe823fa49084f5f4ac73709259ddf56e4521133"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 14,
+      "answer_sha256": "cb87c79e15816bc1b537eb2b4de7a17b50b459795c9b4576e43da34eb06ad83c"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 14,
+      "answer_sha256": "cb87c79e15816bc1b537eb2b4de7a17b50b459795c9b4576e43da34eb06ad83c"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 7,
+      "visible": 1,
+      "answer_sha256": "b2a90fa3dd213428d19166174fbe7ad92c7dc6f2aa0f5861f6b3be661120c544"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": null,
+      "visible": 8,
+      "answer_sha256": "95634934986ef0291f81d0e3f443ed3075803174b34714402fa38309253af3ce"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 0,
+      "visible": 8,
+      "answer_sha256": "95634934986ef0291f81d0e3f443ed3075803174b34714402fa38309253af3ce"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 7,
+      "visible": 0,
+      "answer_sha256": "147610306a8f63af25d6c6f0117e1d0f677f31da917e6459f2d1290251252c94"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": null,
+      "visible": 12,
+      "answer_sha256": "ae9d8f6060d4683cd5911c8b2cbdbf8ff0e161c1b1612d24a0f5d05977a92716"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 0,
+      "visible": 12,
+      "answer_sha256": "ae9d8f6060d4683cd5911c8b2cbdbf8ff0e161c1b1612d24a0f5d05977a92716"
+    },
+    {
+      "input": "shop-diff",
+      "mark": "differential",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 7,
+      "visible": 0,
+      "answer_sha256": "c67e0c95ecc2a54ddc6ebe56b976223702de2e809adca043bd4e61412cc9a5ea"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 6,
+      "answer_sha256": "a8654620bbbee7bb261a73cc8abf0486f89fbe5e2a86ebc30cb6230250ec283e"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 3,
+      "answer_sha256": "60770c7b13ee7dda7d1006959967ab936dac1efd72540d710ab0c30e2f93d559"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 321,
+      "height": 66,
+      "offset_px": 0,
+      "focus_index": 123,
+      "visible": 1,
+      "answer_sha256": "83df4831598d6ccc623f3b94b9336f216caf600d39caf5bef0e6739fe13b54ec"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 19,
+      "answer_sha256": "feb6879af4cf6d66acfbdc44c98b0f2bd206744c9a96ae55289098f6fd3e5e50"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 8,
+      "answer_sha256": "a00854badf139c287f96332e9ce05950c80fd2d162130a242b6c2d198ab2880e"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 937,
+      "height": 176,
+      "offset_px": 0,
+      "focus_index": 123,
+      "visible": 1,
+      "answer_sha256": "ec4f7a471affcf9be13277b7a5aa8fa530d166bc10522661182772470f0cdc10"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": null,
+      "visible": 6,
+      "answer_sha256": "a4933a6dda7b3d21f4f98f76d3ffd871514922adb3d70471349e9828ce5473e0"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 0,
+      "visible": 3,
+      "answer_sha256": "e5ae653e7bf38fdbe4b2b5d7f7a906afdfe22fff495b92665848001778df11b6"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 811,
+      "height": 66,
+      "offset_px": 22,
+      "focus_index": 123,
+      "visible": 0,
+      "answer_sha256": "147610306a8f63af25d6c6f0117e1d0f677f31da917e6459f2d1290251252c94"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": null,
+      "visible": 15,
+      "answer_sha256": "f13a9eea9bec237182d33662ac0d344d6e92c418c5edddf057b0c711c7ec8cd3"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 0,
+      "visible": 6,
+      "answer_sha256": "8fd187309354b5a0e5d4c72f1ebf2b90e20fb1670dae8766de20c48b71d607ed"
+    },
+    {
+      "input": "sh",
+      "mark": "flame",
+      "width": 1501,
+      "height": 132,
+      "offset_px": 44,
+      "focus_index": 123,
+      "visible": 0,
+      "answer_sha256": "c67e0c95ecc2a54ddc6ebe56b976223702de2e809adca043bd4e61412cc9a5ea"
+    },
+    {
+      "input": "dense",
+      "mark": "flame",
+      "width": 1056,
+      "height": 286,
+      "offset_px": 0,
+      "focus_index": null,
+      "visible": 4159,
+      "answer_sha256": "d39c528feec394cc25d782b2a3e01b74aefa7903e68f8927161d3d204ca8b51e"
+    },
+    {
+      "input": "dense",
+      "mark": "flame",
+      "width": 1056,
+      "height": 286,
+      "offset_px": 0,
+      "focus_index": 0,
+      "visible": 4159,
+      "answer_sha256": "d39c528feec394cc25d782b2a3e01b74aefa7903e68f8927161d3d204ca8b51e"
+    },
+    {
+      "input": "dense",
+      "mark": "flame",
+      "width": 1056,
+      "height": 286,
+      "offset_px": 0,
+      "focus_index": 4095,
+      "visible": 1,
+      "answer_sha256": "bb9a0a9efc10b16f28204ea53adf5a472731be33e8b18e8d12647f7e82312b3e"
+    }
+  ]
+}

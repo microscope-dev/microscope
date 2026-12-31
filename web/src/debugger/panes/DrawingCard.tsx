@@ -1,6 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
-import { themeVersion } from "../../charts/theme";
 import type { Column } from "../../table/rows";
 import { Table } from "../../table/Table";
 import { Button } from "../../ui/Button";
@@ -14,6 +13,7 @@ import type { Control } from "../../visualize/protocol";
 import type { Outcome, VisualModule } from "../../visualize/sandbox";
 import { type createSharedVisualState, enrichTooltips } from "../../visualize/shared";
 import { type InputRows, inputRows } from "../../visualize/table";
+import { themeVersion } from "../../visualize/theme";
 import type { DebugSession } from "../session";
 import {
   type At,

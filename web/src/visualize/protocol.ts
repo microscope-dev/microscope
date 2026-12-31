@@ -6,6 +6,19 @@
 //! and host-managed `Control`s.
 
 import {
+  type ColumnarColumn,
+  type ColumnarTable,
+  columnarTable,
+  type RawVisualValue,
+  rawVisualValue,
+  type VisualEnum,
+  visualEnum,
+  visualHost,
+  type VisualMap,
+  visualMap,
+  type VisualTypedArray,
+} from "./host";
+import {
   isPathData,
   MOST_PIXELS,
   MOST_SHAPES,
@@ -16,6 +29,18 @@ import {
   VisualizationError,
 } from "./visualization";
 
+export {
+  type ColumnarColumn,
+  type ColumnarTable,
+  columnarTable,
+  type RawVisualValue,
+  rawVisualValue,
+  type VisualEnum,
+  visualEnum,
+  type VisualMap,
+  visualMap,
+  type VisualTypedArray,
+};
 export { isVisualizerName, SECTION_NAME, visualizerNames } from "./section";
 
 export const MAX_MODULE_BYTES = 4 * 1024 * 1024;
@@ -29,24 +54,6 @@ const MAX_CHOICES = 32;
 const MAX_CONTROL_NAME = 128;
 const MAX_SELECT_PATH = 1_024;
 
-const TABLE_TAG = Symbol("visualTable");
-const ENUM_TAG = Symbol("visualEnum");
-const MAP_TAG = Symbol("visualMap");
-const RAW_TAG = Symbol("visualRaw");
-
-export type VisualTypedArray =
-  | Int8Array
-  | Uint8Array
-  | Uint8ClampedArray
-  | Int16Array
-  | Uint16Array
-  | Int32Array
-  | Uint32Array
-  | BigInt64Array
-  | BigUint64Array
-  | Float32Array
-  | Float64Array;
-
 export type VisualValue =
   | null
   | boolean
@@ -57,16 +64,6 @@ export type VisualValue =
   | VisualTypedArray
   | { [member: string]: VisualValue };
 
-/** Pre-encoded `microscope_visual_v1` value bytes spliced verbatim by `encodeValue`. */
-export interface RawVisualValue {
-  readonly [RAW_TAG]: true;
-  readonly bytes: Uint8Array;
-}
-
-export function rawVisualValue(bytes: Uint8Array): RawVisualValue {
-  return { [RAW_TAG]: true, bytes };
-}
-
 export type Control =
   | { kind: "slider"; name: string; least: number; most: number; now: number }
   | { kind: "toggle"; name: string; now: boolean }
@@ -75,46 +72,6 @@ export type Control =
 export type VisualAnswer =
   | { kind: "drawing"; controls: Control[]; visualization: Visualization }
   | { kind: "error"; controls: Control[]; message: string };
-
-/** Explicit marker for a columnar table passed to `encodeValue`. */
-export interface ColumnarTable {
-  readonly [TABLE_TAG]: true;
-  readonly rowCount: number;
-  readonly columns: readonly ColumnarColumn[];
-}
-
-export type ColumnarColumn =
-  | { name: string; kind: "nulls" }
-  | { name: string; kind: "f64"; values: Float64Array; valid?: readonly boolean[] }
-  | { name: string; kind: "i128"; values: readonly bigint[]; valid?: readonly boolean[] }
-  | { name: string; kind: "bool"; values: readonly boolean[]; valid?: readonly boolean[] }
-  | { name: string; kind: "str"; values: readonly string[]; valid?: readonly boolean[] }
-  | { name: string; kind: "any"; values: readonly unknown[] };
-
-/** Explicit marker for a first-class enum passed to `encodeValue`. */
-export interface VisualEnum {
-  readonly [ENUM_TAG]: true;
-  readonly name: string | null;
-  readonly value: unknown;
-}
-
-/** Explicit marker for a first-class map passed to `encodeValue`. */
-export interface VisualMap {
-  readonly [MAP_TAG]: true;
-  readonly entries: readonly (readonly [unknown, unknown])[];
-}
-
-export function columnarTable(rowCount: number, columns: readonly ColumnarColumn[]): ColumnarTable {
-  return { [TABLE_TAG]: true, rowCount, columns };
-}
-
-export function visualEnum(name: string | null, value: unknown): VisualEnum {
-  return { [ENUM_TAG]: true, name, value };
-}
-
-export function visualMap(entries: readonly (readonly [unknown, unknown])[]): VisualMap {
-  return { [MAP_TAG]: true, entries };
-}
 
 const KINDS = [
   Uint8Array,
@@ -130,8 +87,6 @@ const KINDS = [
   Float64Array,
 ] as const;
 
-const MOST_I128 = (1n << 127n) - 1n;
-const UTF8_ENCODE = new TextEncoder();
 const UTF8_DECODE = new TextDecoder("utf-8", { fatal: true });
 
 export function isSelectPath(value: string): boolean {
@@ -142,193 +97,9 @@ export function isSelectPath(value: string): boolean {
   );
 }
 
-/** Encodes a host message into `microscope_visual_v1` binary input bytes. */
+/** Encodes a host message into `microscope_visual_v1` binary input bytes via `visual-host.wasm`. */
 export function encodeValue(value: unknown): Uint8Array {
-  let bytes = new Uint8Array(1024);
-  let view = new DataView(bytes.buffer);
-  let at = 0;
-
-  const room = (n: number) => {
-    if (at + n <= bytes.length) return;
-    const grown = new Uint8Array(Math.max(bytes.length * 2, at + n));
-    grown.set(bytes);
-    bytes = grown;
-    view = new DataView(bytes.buffer);
-  };
-  const byte = (b: number) => {
-    room(1);
-    bytes[at++] = b;
-  };
-  const u32 = (n: number) => {
-    room(4);
-    view.setUint32(at, n >>> 0, true);
-    at += 4;
-  };
-  const f64 = (v: number) => {
-    room(8);
-    view.setFloat64(at, v, true);
-    at += 8;
-  };
-  const i128 = (v: bigint) => {
-    room(16);
-    view.setBigUint64(at, BigInt.asUintN(64, v), true);
-    view.setBigUint64(at + 8, BigInt.asUintN(64, v >> 64n), true);
-    at += 16;
-  };
-  const str = (s: string) => {
-    room(4 + s.length * 3);
-    const { written } = UTF8_ENCODE.encodeInto(s, bytes.subarray(at + 4));
-    view.setUint32(at, written, true);
-    at += 4 + written;
-  };
-  const bitmap = (bits: readonly boolean[]) => {
-    const byteLen = Math.ceil(bits.length / 8);
-    room(byteLen);
-    bytes.fill(0, at, at + byteLen);
-    for (let i = 0; i < bits.length; i++) {
-      if (bits[i]) {
-        const idx = at + (i >> 3);
-        bytes[idx] = (bytes[idx] ?? 0) | (1 << (i & 7));
-      }
-    }
-    at += byteLen;
-  };
-  const validity = (valid: readonly boolean[] | undefined) => {
-    if (valid) {
-      byte(1);
-      bitmap(valid);
-    } else {
-      byte(0);
-    }
-  };
-
-  const writeTable = (table: ColumnarTable) => {
-    byte(10);
-    u32(table.rowCount);
-    u32(table.columns.length);
-    for (const col of table.columns) {
-      str(col.name);
-      switch (col.kind) {
-        case "nulls":
-          byte(0);
-          break;
-        case "f64":
-          byte(1);
-          validity(col.valid);
-          for (let i = 0; i < col.values.length; i++) f64(col.values[i] ?? 0);
-          break;
-        case "i128":
-          byte(2);
-          validity(col.valid);
-          for (const v of col.values) i128(v);
-          break;
-        case "bool":
-          byte(3);
-          validity(col.valid);
-          bitmap(col.values);
-          break;
-        case "str": {
-          byte(4);
-          validity(col.valid);
-          const encoded = col.values.map((s) => UTF8_ENCODE.encode(s));
-          let offset = 0;
-          u32(0);
-          for (const chunk of encoded) {
-            offset += chunk.length;
-            u32(offset);
-          }
-          room(offset);
-          for (const chunk of encoded) {
-            bytes.set(chunk, at);
-            at += chunk.length;
-          }
-          break;
-        }
-        case "any":
-          byte(5);
-          for (const item of col.values) write(item);
-          break;
-      }
-    }
-  };
-
-  const write = (v: unknown) => {
-    if (v === null || v === undefined) {
-      byte(0);
-    } else if (typeof v === "boolean") {
-      byte(v ? 2 : 1);
-    } else if (typeof v === "number") {
-      byte(3);
-      f64(v);
-    } else if (typeof v === "bigint") {
-      byte(v > MOST_I128 ? 5 : 4);
-      i128(v);
-    } else if (typeof v === "string") {
-      byte(6);
-      str(v);
-    } else if (Array.isArray(v)) {
-      byte(7);
-      u32(v.length);
-      for (const item of v) write(item);
-    } else if (ArrayBuffer.isView(v)) {
-      const kindIdx = KINDS.findIndex((ctor) => v instanceof ctor);
-      if (kindIdx < 0) throw new TypeError("unsupported typed array");
-      byte(9);
-      byte(kindIdx);
-      u32(v.byteLength);
-      room(v.byteLength);
-      bytes.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at);
-      at += v.byteLength;
-    } else if (typeof v === "object") {
-      if (RAW_TAG in v) {
-        const raw = (v as RawVisualValue).bytes;
-        room(raw.byteLength);
-        bytes.set(raw, at);
-        at += raw.byteLength;
-        return;
-      }
-      if (TABLE_TAG in v) {
-        writeTable(v as ColumnarTable);
-        return;
-      }
-      if (ENUM_TAG in v) {
-        const e = v as VisualEnum;
-        byte(11);
-        if (e.name === null) {
-          byte(0);
-        } else {
-          byte(1);
-          str(e.name);
-        }
-        write(e.value);
-        return;
-      }
-      if (MAP_TAG in v) {
-        const m = v as VisualMap;
-        byte(12);
-        u32(m.entries.length);
-        for (const [k, val] of m.entries) {
-          write(k);
-          write(val);
-        }
-        return;
-      }
-      const members = Object.entries(v as Record<string, unknown>).filter(
-        ([, member]) => member !== undefined,
-      );
-      byte(8);
-      u32(members.length);
-      for (const [name, member] of members) {
-        str(name);
-        write(member);
-      }
-    } else {
-      byte(0);
-    }
-  };
-
-  write(value);
-  return bytes.slice(0, at);
+  return visualHost().encodeValue(value);
 }
 
 const MAX_VALUE_DEPTH = 64;
@@ -390,6 +161,119 @@ export function decodeValue(bytes: Uint8Array): VisualValue {
         }
         // Copy into a dedicated aligned buffer so it neither misaligns nor retains the frame.
         return new Kind(r.take(byteLen).slice().buffer);
+      }
+      case 10: {
+        const rowCount = r.u32();
+        const colCount = r.u32();
+        if (colCount > 4_096 || rowCount > 1_000_000) {
+          throw new VisualizationError(`table dimensions ${rowCount}x${colCount} exceed limit`);
+        }
+        if (colCount > 0 && rowCount > 0 && r.remaining < colCount) {
+          throw new VisualizationError("the answer ends early");
+        }
+        const readBitmap = (bits: number): boolean[] => {
+          const raw = r.take(Math.ceil(bits / 8));
+          const out: boolean[] = [];
+          for (let i = 0; i < bits; i++) {
+            out.push((((raw[i >> 3] ?? 0) >> (i & 7)) & 1) === 1);
+          }
+          return out;
+        };
+        const readValidity = (): boolean[] | null =>
+          r.flag("column validity") ? readBitmap(rowCount) : null;
+        const setCell = (
+          row: { [member: string]: VisualValue },
+          name: string,
+          val: VisualValue,
+        ) => {
+          Object.defineProperty(row, name, {
+            value: val,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        };
+        const rows: { [member: string]: VisualValue }[] = Array.from(
+          { length: rowCount },
+          () => ({}),
+        );
+        for (let c = 0; c < colCount; c++) {
+          const name = r.text(Number.POSITIVE_INFINITY, "column name");
+          const kind = r.byte();
+          switch (kind) {
+            case 0:
+              for (let i = 0; i < rowCount; i++)
+                setCell(rows[i] as Record<string, VisualValue>, name, null);
+              break;
+            case 1: {
+              const valid = readValidity();
+              for (let i = 0; i < rowCount; i++) {
+                const v = r.f64();
+                setCell(
+                  rows[i] as Record<string, VisualValue>,
+                  name,
+                  valid && !valid[i] ? null : v,
+                );
+              }
+              break;
+            }
+            case 2: {
+              const valid = readValidity();
+              for (let i = 0; i < rowCount; i++) {
+                const v = r.i128();
+                setCell(
+                  rows[i] as Record<string, VisualValue>,
+                  name,
+                  valid && !valid[i] ? null : v,
+                );
+              }
+              break;
+            }
+            case 3: {
+              const valid = readValidity();
+              const vals = readBitmap(rowCount);
+              for (let i = 0; i < rowCount; i++) {
+                setCell(
+                  rows[i] as Record<string, VisualValue>,
+                  name,
+                  valid && !valid[i] ? null : (vals[i] ?? false),
+                );
+              }
+              break;
+            }
+            case 4: {
+              const valid = readValidity();
+              const offsets: number[] = [];
+              let prev = 0;
+              const readOffset = (i: number) => {
+                const off = r.u32();
+                if ((i === 0 && off !== 0) || off < prev) {
+                  throw new VisualizationError("string offsets are not monotonic");
+                }
+                prev = off;
+                return off;
+              };
+              for (let i = 0; i <= rowCount; i++) offsets.push(readOffset(i));
+              const raw = r.take(prev);
+              for (let i = 0; i < rowCount; i++) {
+                const cell =
+                  valid && !valid[i]
+                    ? null
+                    : UTF8_DECODE.decode(raw.subarray(offsets[i] ?? 0, offsets[i + 1] ?? 0));
+                setCell(rows[i] as Record<string, VisualValue>, name, cell);
+              }
+              break;
+            }
+            case 5:
+              for (let i = 0; i < rowCount; i++) {
+                setCell(rows[i] as Record<string, VisualValue>, name, read(depth + 1));
+              }
+              break;
+            default:
+              throw new VisualizationError(`unknown column kind ${kind}`);
+          }
+        }
+        return rows;
       }
       case 11: {
         const name = r.flag("enum name flag")

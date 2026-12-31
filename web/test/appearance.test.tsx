@@ -4,8 +4,8 @@ import { page, userEvent } from "vitest/browser";
 
 import { parsePreferences } from "../src/account/api";
 import { PreferenceSections } from "../src/account/Preferences";
-import { chartColors } from "../src/charts/theme";
 import { applyPrefs, parsePrefs, prefs, setPrefs } from "../src/prefs";
+import { chartColors } from "../src/visualize/theme";
 import { act, expectAccessible, render } from "./render";
 
 const DEFAULTS = parsePrefs(null);

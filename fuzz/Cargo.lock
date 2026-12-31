@@ -2499,6 +2499,11 @@ dependencies = [
 name = "microscope-visual"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
  "thiserror",
  "wasmi",
 ]

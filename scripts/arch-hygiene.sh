@@ -201,7 +201,8 @@ FORBIDDEN_EDGES: dict[str, tuple[str, ...]] = {
         "microscope-lang-python",
     ),
     "microscope-expr": ("wasmi", "microscope-view-dsl"),
-    "microscope-wasm": ("microscope-sql",),
+    "microscope-wasm": ("microscope-sql", "microscope-visual", "wasmi"),
+    "microscope-visual-wasm": ("microscope-sql", "microscope-data"),
     "microscope-telemetry": ("microscope-engine",),
     "microscope-cli": ("microscope-agent", "kube", "k8s-openapi"),
 }

@@ -1,8 +1,8 @@
 /**
  * The shapes CaptureView answers with (crates/microscope-capture/src/view/protocol.rs), and the
- * decoding of a call tree's binary columns into the flamegraph's typed arrays.
+ * decoding of a call tree's binary columns into dashboard profile trees.
  */
-import type { FlameData } from "../charts/flame/data";
+import type { Frame, Tree } from "../dashboards/model";
 import { formatValue } from "../time/format";
 
 export interface ProfileKey {
@@ -123,66 +123,38 @@ export function decodeTree(answer: TreeAnswer, payload: Uint8Array): CallTree {
   return tree;
 }
 
-/** The deepest flamegraph the renderer's Uint16 depths can hold. */
-const MOST_DEPTH = 0xff_ff;
-
-/**
- * The flamegraph of a call tree, under a root that holds every sample. Frames keep the tree's
- * preorder, so frame i + 1 is tree node i.
- */
-export function toFlame(tree: CallTree, rootName: string): FlameData {
-  const count = tree.count + 1;
-  const names = [rootName, ...tree.keys.map((key) => key.name)];
-  const name = new Uint32Array(count);
-  const depth = new Uint16Array(count);
-  const parent = new Int32Array(count);
-  const start = new Float64Array(count);
-  const total = new Float64Array(count);
-  const self = new Float64Array(count);
-  const base = tree.baseTotal ? new Float64Array(count) : null;
-  // Where the next child of each frame starts.
-  const cursor = new Float64Array(count);
-  const levels: number[][] = [[0]];
-  parent[0] = -1;
-  const open = [0];
+/** Converts a preorder `CallTree` into a dashboard `Tree` for `<Visualization />`. */
+export function callTreeToResult(tree: CallTree, unit: string): Tree {
+  const frames: Frame[] = [];
+  const open: number[] = [];
+  const keys = tree.keys.map(({ name, kind, module, file, line }) =>
+    JSON.stringify([name, kind, module, file, line]),
+  );
   for (let node = 0; node < tree.count; node += 1) {
-    const at = (tree.depth[node] ?? 0) + 1;
-    if (at > open.length || at > MOST_DEPTH) {
-      throw new Error(`tree node ${node} is ${at - 1} deep under ${open.length - 1} ancestors`);
+    const at = tree.depth[node] ?? 0;
+    if (at > open.length) {
+      throw new Error(`tree node ${node} is ${at} deep under ${open.length} ancestors`);
     }
     open.length = at;
-    const up = open[at - 1] ?? 0;
-    const frame = node + 1;
-    name[frame] = (tree.key[node] ?? 0) + 1;
-    depth[frame] = at;
-    parent[frame] = up;
-    start[frame] = cursor[up] ?? 0;
-    total[frame] = tree.total[node] ?? 0;
-    self[frame] = tree.own[node] ?? 0;
-    cursor[up] = (cursor[up] ?? 0) + (total[frame] ?? 0);
-    cursor[frame] = start[frame] ?? 0;
-    if (base) {
-      base[frame] = tree.baseTotal?.[node] ?? 0;
+    const parent = at === 0 ? null : (open[at - 1] ?? null);
+    const keyIdx = tree.key[node] ?? 0;
+    const name = tree.keys[keyIdx]?.name ?? "?";
+    const prefix = parent === null ? "" : (frames[parent]?.key ?? "");
+    const frame: Frame = {
+      key: `${prefix}${keys[keyIdx] ?? JSON.stringify([name])}`,
+      name,
+      parent,
+      depth: at,
+      self: tree.own[node] ?? 0,
+      inclusive: tree.total[node] ?? 0,
+    };
+    if (tree.baseTotal !== null) {
+      frame.baseline = tree.baseTotal[node] ?? 0;
     }
-    (levels[at] ??= []).push(frame);
-    open.push(frame);
+    frames.push(frame);
+    open.push(node);
   }
-  total[0] = cursor[0] ?? 0;
-  if (base) {
-    base[0] = tree.baseWeight ?? 0;
-  }
-  return {
-    names,
-    name,
-    depth,
-    parent,
-    start,
-    total,
-    self,
-    base,
-    levels: levels.map((each) => Int32Array.from(each)),
-    count,
-  };
+  return { kind: "tree", frames, unit, truncated: false };
 }
 
 /** A share of a whole as a short percentage, such as 12.5%. */
