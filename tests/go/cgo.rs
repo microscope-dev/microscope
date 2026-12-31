@@ -280,10 +280,17 @@ async fn cgo_thread_trampoline_and_plt_header_are_named() {
             assert_eq!(sym.name.as_ref(), ".plt", "{fixture}");
         }
 
-        // `crosscall1` is an untyped global assembly trampoline in `.text`
-        // executed by every cgo-created Go OS thread; stopping inside it must
-        // name frame 0 `crosscall1` and satisfy the frame-naming invariant.
-        scenario.add_breakpoint("crosscall1").await;
+        // Go <=1.27 starts cgo-created OS threads through the untyped global
+        // assembly trampoline `crosscall1`; Go 1.28+ (`runtimecgopurego`)
+        // enters through `runtime/cgo.x_cgo_threadentry`. Stopping inside the
+        // active trampoline must name frame 0 and satisfy the frame-naming
+        // invariant.
+        let trampoline = if image.symbols_named("crosscall1").next().is_some() {
+            "crosscall1"
+        } else {
+            "runtime/cgo.x_cgo_threadentry"
+        };
+        scenario.add_breakpoint(trampoline).await;
         let reason = scenario
             .run_with_to_stop(LaunchOptions {
                 stdout: Some(Stdio::null()),
@@ -304,7 +311,7 @@ async fn cgo_thread_trampoline_and_plt_header_are_named() {
             .or_else(|| trace.frames[0].symbol.as_ref().map(|s| s.name.as_ref()));
         assert_eq!(
             frame0_name,
-            Some("crosscall1"),
+            Some(trampoline),
             "{fixture}: frame 0: {:?}",
             trace.frames[0]
         );
