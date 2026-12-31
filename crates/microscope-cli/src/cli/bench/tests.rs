@@ -56,6 +56,31 @@ fn make_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// Runs `path` once to clear cold OS/dyld/AMFI script-launch overhead (macOS)
+/// and returns the wall-clock duration in milliseconds of a second warm run.
+fn probe_warm_wall_ms(path: &Path) -> u64 {
+    let run_once = || {
+        measure_side(
+            &TargetExec::Direct(path.to_path_buf()),
+            &ShellSpec::None,
+            "probe",
+            1,
+            &[],
+            None,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+    };
+    let _cold = run_once();
+    run_once().wall_ns / 1_000_000
+}
+
 fn synthetic_candidate(
     index: usize,
     name: &str,
@@ -342,26 +367,33 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
     }
 
     // End-to-end with calibrated batch (work_count >= 2):
-    // Each invocation sleeps >= 15ms targeting 80ms, so calibration finishes in 2 rounds
-    // (work_count in 2..=6, total calibration calls in 3..=7). With 6 pairs (>= 12 calls),
-    // call #11 is guaranteed to occur inside a measured pair rather than calibration.
+    // Use pure POSIX shell state (no extra `cat` subprocess), warm each script once to
+    // clear macOS first-exec AMFI/dyld overhead, and target ~2.5x the warm 25ms
+    // invocation time so calibration reliably finishes in 2 rounds with work_count in
+    // 2..=4 (total calibration calls <= 5). With 6 pairs (>= 12 measured calls, >= 15
+    // total calls), call #11 always lands inside a measured pair rather than calibration.
     let counter_e2e = dir.join("e2e-cnt");
     let base_e2e = make_script(
         &dir,
         "base-e2e.sh",
-        // sleep-ok: workload (controlled 15ms duration so calibration chooses work_count in 2..=6)
-        "sleep 0.015; printf 'ok-payload\\n'",
+        // sleep-ok: workload (controlled 25ms duration for calibrated batch test)
+        "sleep 0.025; printf 'ok-payload\\n'",
     );
     let cand_e2e = make_script(
         &dir,
         "cand-e2e.sh",
         &format!(
-            // sleep-ok: workload (matches baseline duration so calibration finishes in <= 7 calls)
-            "sleep 0.015; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+            // sleep-ok: workload (matches baseline duration so calibration finishes in <= 5 calls)
+            "sleep 0.025; f=\"{}\"; n=0; [ -f \"$f\" ] && read -r n < \"$f\"; n=$((n+1)); echo $n > \"$f\"; \
              if [ \"$n\" -eq 11 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
             counter_e2e.display()
         ),
     );
+    let warm_ms = probe_warm_wall_ms(&base_e2e)
+        .max(probe_warm_wall_ms(&cand_e2e))
+        .max(25);
+    let target_ms = (warm_ms * 2 + 15).clamp(70, 250);
+    let min_dur_arg = format!("{target_ms}ms");
     for order in ["AB,BA,AB,BA,AB,BA", "BA,AB,BA,AB,BA,AB"] {
         let _ = std::fs::remove_file(&counter_e2e);
         let rep = execute_bench(&parse_bench(&[
@@ -375,7 +407,7 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             "--order",
             order,
             "--min-duration",
-            "80ms",
+            &min_dur_arg,
             "--check-output",
             "--json",
         ]))
@@ -690,6 +722,10 @@ fn round2_f_bench_large_work_preserves_sub_nanosecond_functions_in_explanation()
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers deterministic and live multi-build calibration"
+)]
 fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
     let ok_with_wall = |wall_ns: u64| SideMeasurement {
         wall_ns,
@@ -761,12 +797,25 @@ fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
             .is_some_and(|n| n.contains("cap"))
     );
 
-    // Live fast/slow pair: slow baseline (~60ms) already meets 50ms at work=1,
-    // while fast candidate (~2ms) forces multi-build calibration to raise work_count >= 2.
+    // Live fast/slow pair: slow baseline already meets target at work=1,
+    // while fast candidate forces multi-build calibration to raise work_count >= 2.
+    // Give fast.sh a 15ms floor and warm both scripts once to clear macOS cold-start
+    // latency so calibration reliably picks work_count in 2..=4 and finishes in <1s.
     let dir = temp_dir("cal-live");
-    // sleep-ok: workload (controlled slow baseline for live multi-build calibration test)
-    let slow = make_script(&dir, "slow.sh", "sleep 0.06; printf 'ok\\n'");
-    let fast = make_script(&dir, "fast.sh", "printf 'ok\\n'");
+    // sleep-ok: workload (controlled 15ms floor so warm work_count stays in 2..=4)
+    let fast = make_script(&dir, "fast.sh", "sleep 0.015; printf 'ok\\n'");
+    let fast_ms = probe_warm_wall_ms(&fast).max(15);
+    let cal_target_ms = (fast_ms * 2 + 15).clamp(50, 250);
+    let slow_ms = u32::try_from(cal_target_ms + 25).unwrap_or(275);
+    let slow_secs = format!("{:.3}", f64::from(slow_ms) / 1000.0);
+    let slow = make_script(
+        &dir,
+        "slow.sh",
+        // sleep-ok: workload (controlled slow baseline exceeding cal_target_ms at work=1)
+        &format!("sleep {slow_secs}; printf 'ok\\n'"),
+    );
+    let _ = probe_warm_wall_ms(&slow);
+    let cal_target_arg = format!("{cal_target_ms}ms");
     let rep = execute_bench(&parse_bench(&[
         "microscope",
         "--baseline",
@@ -778,7 +827,7 @@ fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
         "--repeat",
         "1",
         "--min-duration",
-        "50ms",
+        &cal_target_arg,
     ]))
     .unwrap();
     let cal = rep
