@@ -873,6 +873,34 @@ mod tests {
         assert_eq!(touch_above_stats.verdict.exit_code(), 5);
     }
 
+    #[test]
+    fn exact_binomial_ci_log_space_branch_and_120_to_121_continuity() {
+        for n in [101u32, 119, 120, 121, 150, 250, 500] {
+            let values: Vec<f64> = (1..=n).map(f64::from).collect();
+            let ci = median_confidence_interval_95(&values).expect("CI present for n >= 6");
+            assert!(ci.low_pct <= ci.high_pct, "n={n}: {ci:?}");
+            assert!(
+                ci.achieved_coverage >= 0.95 && ci.achieved_coverage <= 1.0,
+                "n={n}: coverage={}",
+                ci.achieved_coverage
+            );
+            let med = summarize_metric(&values, "percent").unwrap().median;
+            assert!(
+                ci.low_pct <= med && med <= ci.high_pct,
+                "n={n}: median {med} outside [{}, {}]",
+                ci.low_pct,
+                ci.high_pct
+            );
+        }
+        // Check smooth transition across the exact u128 (<= 120) -> log-space (> 120) boundary.
+        let v120: Vec<f64> = (1..=120u32).map(f64::from).collect();
+        let v121: Vec<f64> = (1..=121u32).map(f64::from).collect();
+        let ci120 = median_confidence_interval_95(&v120).unwrap();
+        let ci121 = median_confidence_interval_95(&v121).unwrap();
+        assert!((ci121.low_pct - ci120.low_pct).abs() <= 2.0);
+        assert!((ci121.high_pct - ci120.high_pct).abs() <= 2.0);
+    }
+
     proptest! {
         #[test]
         fn balanced_order_always_balances_ab_and_ba(repeat in 1u32..200, seed in prop::option::of(any::<u64>())) {
@@ -889,6 +917,35 @@ mod tests {
             let rev = paired_pct_change(b, a).unwrap();
             let product = (1.0 + fwd / 100.0) * (1.0 + rev / 100.0);
             prop_assert!((product - 1.0).abs() < 1e-9);
+        }
+
+        #[test]
+        fn summarize_metric_orders_quantiles_and_is_permutation_invariant(
+            mut xs in prop::collection::vec(-1e6f64..1e6f64, 1..80)
+        ) {
+            let s1 = summarize_metric(&xs, "ns").unwrap();
+            prop_assert!(s1.min <= s1.q25 + 1e-9);
+            prop_assert!(s1.q25 <= s1.median + 1e-9);
+            prop_assert!(s1.median <= s1.q75 + 1e-9);
+            prop_assert!(s1.q75 <= s1.max + 1e-9);
+            prop_assert!(s1.iqr >= -1e-9);
+            prop_assert!(s1.mad >= -1e-9);
+            xs.reverse();
+            let s2 = summarize_metric(&xs, "ns").unwrap();
+            prop_assert!((s1.median - s2.median).abs() < 1e-9);
+            prop_assert!((s1.iqr - s2.iqr).abs() < 1e-9);
+        }
+
+        #[test]
+        fn median_ci_brackets_median_with_nominal_coverage(
+            xs in prop::collection::vec(-1e4f64..1e4f64, 6..160)
+        ) {
+            let ci = median_confidence_interval_95(&xs).unwrap();
+            let med = summarize_metric(&xs, "percent").unwrap().median;
+            prop_assert!(ci.low_pct <= med + 1e-9);
+            prop_assert!(med <= ci.high_pct + 1e-9);
+            prop_assert!(ci.achieved_coverage >= 0.95);
+            prop_assert!(ci.achieved_coverage <= 1.0 + 1e-12);
         }
     }
 }

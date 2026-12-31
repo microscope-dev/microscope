@@ -394,3 +394,88 @@ pub(super) fn format_eta(rem_secs: f64) -> String {
         format!("ETA {rem_secs:.1}s")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_title_trims_paths_and_long_names() {
+        assert_eq!(
+            Progress::short_title("/tmp/work_o0", ["/tmp/work_o2"]),
+            "work_o0 vs work_o2"
+        );
+        let long = "a_very_long_binary_name_exceeding_twenty_four_chars";
+        let title = Progress::short_title(long, ["fast"]);
+        assert!(
+            title.starts_with("a_very_long_binary_na... vs fast"),
+            "{title}"
+        );
+    }
+
+    #[test]
+    fn format_eta_avoids_60s_rollover_and_handles_non_finite() {
+        assert_eq!(format_eta(f64::NAN), "ETA 0.0s");
+        assert_eq!(format_eta(-3.0), "ETA 0.0s");
+        assert_eq!(format_eta(12.34), "ETA 12.3s");
+        assert_eq!(format_eta(59.96), "ETA 1m0s");
+        assert_eq!(format_eta(119.6), "ETA 2m0s");
+        assert_eq!(format_eta(125.2), "ETA 2m5s");
+    }
+
+    #[test]
+    fn format_progress_line_renders_all_phases() {
+        let renderer = Renderer::new(false);
+        let base_state = |phase: Phase| SharedState {
+            phase,
+            title: "O0 vs O2".to_owned(),
+            prefix: Some("1/2 n=10".to_owned()),
+            phase_started: Instant::now(),
+            stopped: false,
+        };
+
+        let idle = format_progress_line(&base_state(Phase::Idle), '⠋', &renderer);
+        assert!(idle.is_empty(), "{idle}");
+
+        let cal = format_progress_line(
+            &base_state(Phase::Calibrating {
+                builds: 2,
+                work: 4,
+                target_ns: 20_000_000,
+            }),
+            '⠋',
+            &renderer,
+        );
+        assert!(cal.contains("Calibrating 2 builds"), "{cal}");
+        assert!(cal.contains("[1/2 n=10]"), "{cal}");
+
+        let warm = format_progress_line(
+            &base_state(Phase::Warmup { round: 2, total: 3 }),
+            '⠙',
+            &renderer,
+        );
+        assert!(warm.contains("Warmup 2/3"), "{warm}");
+
+        let pairs = format_progress_line(
+            &base_state(Phase::Pairs {
+                done: 5,
+                total: 10,
+                order: PairOrder::BA,
+                running_median_pct: Some(-33.3),
+            }),
+            '⠹',
+            &renderer,
+        );
+        assert!(pairs.contains("5/10 (50%) [BA]"), "{pairs}");
+        assert!(pairs.contains("median -33.3% (1.50x)"), "{pairs}");
+
+        let prof = format_progress_line(
+            &base_state(Phase::Profiling {
+                label: "O2".to_owned(),
+            }),
+            '⠸',
+            &renderer,
+        );
+        assert!(prof.contains("Profiling O2"), "{prof}");
+    }
+}

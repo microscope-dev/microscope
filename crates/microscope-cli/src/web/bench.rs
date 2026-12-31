@@ -260,3 +260,54 @@ async fn get_disassembly(State(app): State<Arc<App>>, headers: HeaderMap, uri: U
         Err(err) => plain(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_handles_symbols_plus_utf8_and_malformed() {
+        let cases = [
+            ("parse_json", "parse_json"),
+            ("a+b%20c", "a b c"),
+            ("std%3A%3Avec%3A%3AVec%3Cu8%3E", "std::vec::Vec<u8>"),
+            ("caf%C3%A9", "café"),
+            ("bad%ZZhex", "bad%ZZhex"),
+            ("trailing%", "trailing%"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(percent_decode(input), expected, "input={input}");
+        }
+    }
+
+    #[test]
+    fn parse_disasm_query_validates_indices_and_decodes_keys() {
+        let ok: Uri =
+            "/api/bench/disassemble?case=2&candidate=3&symbol=std%3A%3Asort&base_symbol=old%2Bfn"
+                .parse()
+                .unwrap();
+        let p = parse_disasm_query(&ok).unwrap();
+        assert_eq!(p.case, 2);
+        assert_eq!(p.candidate, 3);
+        assert_eq!(p.symbol, "std::sort");
+        assert_eq!(p.base_symbol.as_deref(), Some("old+fn"));
+
+        // Defaults when case/candidate omitted.
+        let def: Uri = "/api/bench/disassemble?symbol=work".parse().unwrap();
+        let p_def = parse_disasm_query(&def).unwrap();
+        assert_eq!(p_def.case, 0);
+        assert_eq!(p_def.candidate, 1);
+        assert_eq!(p_def.base_symbol, None);
+
+        // Malformed numeric indices fail with a descriptive error (400 Bad Request).
+        let bad_case: Uri = "/api/bench/disassemble?case=abc&symbol=work"
+            .parse()
+            .unwrap();
+        assert!(parse_disasm_query(&bad_case).is_err());
+
+        let bad_cand: Uri = "/api/bench/disassemble?candidate=-1&symbol=work"
+            .parse()
+            .unwrap();
+        assert!(parse_disasm_query(&bad_cand).is_err());
+    }
+}

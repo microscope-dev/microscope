@@ -823,3 +823,136 @@ fn bench_tree_and_disassemble_render_and_json_enrichment() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn formatters_and_disassembly_serializer_edge_cases() {
+    use microscope_engine::disassembly::{InstructionToken, InstructionTokenKind};
+    use microscope_engine::profiler::{
+        CodeBlock, CodeLine, Disassembly, InstructionCost, InstructionWeights,
+    };
+
+    use super::export::{fmt_si, shell_quote};
+    use super::inspect::serialize_disassembly;
+    use super::report::fmt_ns;
+
+    assert_eq!(shell_quote(""), "''");
+    assert_eq!(shell_quote("simple/path-1.json"), "simple/path-1.json");
+    assert_eq!(shell_quote("has space"), "'has space'");
+    assert_eq!(shell_quote("it's"), "'it'\\''s'");
+
+    assert_eq!(fmt_si(0.0), "0");
+    assert_eq!(fmt_si(-0.0), "0");
+    assert_eq!(fmt_si(f64::NAN), "n/a");
+    assert_eq!(fmt_si(f64::INFINITY), "n/a");
+    assert_eq!(fmt_si(-1_500_000.0), "-1.5M");
+
+    assert_eq!(fmt_ns(f64::NAN), "n/a");
+    assert_eq!(fmt_ns(f64::NEG_INFINITY), "n/a");
+    assert_eq!(fmt_ns(0.0), "0 ns");
+
+    let dis = Disassembly {
+        module: "/tmp/work_o2".to_owned(),
+        inlined_into: None,
+        weight: 200,
+        weights: InstructionWeights::Sampled,
+        unplaced: Vec::new(),
+        unlined: None,
+        blocks: vec![CodeBlock {
+            symbol: "work".to_owned(),
+            start_address: 0x1000,
+            code_hash: [0; 16],
+            stopped: None,
+            instructions: vec![InstructionCost {
+                address: 0x1000,
+                tokens: vec![InstructionToken {
+                    kind: InstructionTokenKind::Mnemonic,
+                    text: std::sync::Arc::from("add rax, 1"),
+                }],
+                target: None,
+                own: 50,
+                total: 100,
+                lines: vec![CodeLine {
+                    function: "work".to_owned(),
+                    file: Some("/tmp/work.c".to_owned()),
+                    line: 4,
+                }],
+            }],
+        }],
+    };
+    let serialized = serialize_disassembly(&dis);
+    assert_eq!(serialized.module, "/tmp/work_o2");
+    assert_eq!(serialized.weight, 200);
+    assert_eq!(serialized.instructions.len(), 1);
+    assert_eq!(serialized.instructions[0].address, "0x1000");
+    assert_eq!(serialized.instructions[0].text, "add rax, 1");
+    assert!((serialized.instructions[0].share_pct - 25.0).abs() < 1e-6);
+    assert_eq!(
+        serialized.instructions[0].file.as_deref(),
+        Some("/tmp/work.c")
+    );
+    assert_eq!(serialized.instructions[0].line, Some(4));
+}
+
+#[test]
+fn duplicate_sweep_param_rejected_and_show_web_threshold_writes_temp_file() {
+    let dir = temp_dir("dup-sweep");
+    let a = make_script(&dir, "a.sh", "printf 'ok\\n'");
+    let b = make_script(&dir, "b.sh", "printf 'ok\\n'");
+    let dup_args = parse_bench(&[
+        "bench",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-L",
+        "size=1,2",
+        "-L",
+        "size=3,4",
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+    ]);
+    let dup_err = super::sweep::execute_sweep_in_store(&dup_args, None).unwrap_err();
+    assert!(
+        format!("{dup_err:#}").contains("duplicate --param"),
+        "{dup_err:#}"
+    );
+
+    let report = execute_bench(&parse_bench(&[
+        "bench",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "6",
+    ]))
+    .unwrap();
+    let saved = dir.join("orig.json");
+    std::fs::write(&saved, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    let show_parsed = parse_bench(&[
+        "bench",
+        "show",
+        saved.to_str().unwrap(),
+        "--threshold",
+        "42.5",
+        "--web",
+    ]);
+    let Some(super::BenchCommand::Show(show_args)) = show_parsed.subcommand else {
+        panic!("expected Show");
+    };
+    let (_code, web_path) = super::show::run_show_with_path(&show_args, None);
+    let web_path = web_path.expect("web path returned");
+    assert_ne!(
+        web_path, saved,
+        "--threshold --web must serve a re-evaluated temp file, not the stale disk file"
+    );
+    let served = super::show::load_artifact(&web_path).unwrap();
+    let super::report::BenchArtifact::Single(served_rep) = served else {
+        panic!("expected single report");
+    };
+    assert!((served_rep.candidates[0].stats.threshold_pct - 42.5).abs() < 1e-6);
+    let _ = std::fs::remove_file(&web_path);
+    let _ = std::fs::remove_dir_all(&dir);
+}
