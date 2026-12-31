@@ -6,6 +6,7 @@ pub mod debug_information;
 pub mod disassembly;
 pub mod format;
 pub mod frames;
+pub mod kitty;
 pub mod ptype;
 pub mod syscalls;
 pub mod table;

@@ -1455,3 +1455,157 @@ proptest! {
         prop_assert!(img.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
     }
 }
+
+fn make_png_chunk(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(body.len()).expect("len").to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(body);
+    let mut h = crc32fast::Hasher::new();
+    h.update(&kind);
+    h.update(body);
+    out.extend_from_slice(&h.finalize().to_be_bytes());
+    out
+}
+
+fn build_png_with_filter(width: u32, height: u32, rgba: &[u8], filter: u8) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let stride = (width as usize) * 4;
+    let mut raw = Vec::with_capacity((stride + 1) * (height as usize));
+    for y in 0..(height as usize) {
+        raw.push(filter);
+        for x in 0..stride {
+            let cur = rgba[y * stride + x];
+            let a = if x >= 4 { rgba[y * stride + x - 4] } else { 0 };
+            let b = if y > 0 { rgba[(y - 1) * stride + x] } else { 0 };
+            let c = if x >= 4 && y > 0 {
+                rgba[(y - 1) * stride + x - 4]
+            } else {
+                0
+            };
+            let pred = match filter {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => u8::try_from(u16::midpoint(u16::from(a), u16::from(b))).unwrap_or(0),
+                4 => {
+                    let (ai, bi, ci) = (i16::from(a), i16::from(b), i16::from(c));
+                    let p = ai + bi - ci;
+                    let (pa, pb, pc) = ((p - ai).abs(), (p - bi).abs(), (p - ci).abs());
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                _ => unreachable!(),
+            };
+            raw.push(cur.wrapping_sub(pred));
+        }
+    }
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&raw).expect("zlib write");
+    let idat = enc.finish().expect("zlib finish");
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    png.extend_from_slice(&make_png_chunk(*b"IHDR", &ihdr));
+    png.extend_from_slice(&make_png_chunk(*b"IDAT", &idat));
+    png.extend_from_slice(&make_png_chunk(*b"IEND", &[]));
+    png
+}
+
+#[test]
+fn png_decoder_all_five_filters_and_error_table() {
+    // 1. Happy path across all 5 PNG scanline filters (None, Sub, Up, Average, Paeth)
+    let (w, h) = (5u32, 4u32);
+    let mut expected = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            expected.push(u8::try_from((x * 47 + y * 31) % 256).unwrap_or(0));
+            expected.push(u8::try_from((x * 13 + y * 83 + 50) % 256).unwrap_or(0));
+            expected.push(u8::try_from((x * 97 + y * 19 + 11) % 256).unwrap_or(0));
+            expected.push(255);
+        }
+    }
+    for filter in 0..=4u8 {
+        let png = build_png_with_filter(w, h, &expected, filter);
+        let (dw, dh, drgba) = crate::decode_rgba_png(&png)
+            .unwrap_or_else(|e| panic!("filter {filter} decode failed: {e}"));
+        assert_eq!((dw, dh), (w, h), "filter {filter} dims");
+        assert_eq!(drgba, expected, "filter {filter} pixels");
+    }
+
+    // 2. Sad paths table: bad sig, bad CRC, missing IEND, nonempty IEND, duplicate IHDR,
+    //    IDAT before IHDR, trailing truncated header, MAX_PIXELS cap, zlib cap.
+    let valid = encode_rgba_png(w, h, &expected).expect("encode valid");
+    let mut bad_crc = valid.clone();
+    let last = bad_crc.len() - 1;
+    bad_crc[last] ^= 0xFF;
+
+    let missing_iend = valid[..valid.len() - 12].to_vec();
+    let mut trailing_stub = missing_iend.clone();
+    trailing_stub.extend_from_slice(&[0, 0, 0, 0, b'I']);
+
+    let mut nonempty_iend = missing_iend.clone();
+    nonempty_iend.extend_from_slice(&make_png_chunk(*b"IEND", &[1]));
+
+    let mut ihdr_bytes = [0u8; 13];
+    ihdr_bytes[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr_bytes[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr_bytes[8] = 8;
+    ihdr_bytes[9] = 6;
+    let mut dup_ihdr = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    dup_ihdr.extend_from_slice(&make_png_chunk(*b"IHDR", &ihdr_bytes));
+    dup_ihdr.extend_from_slice(&make_png_chunk(*b"IHDR", &ihdr_bytes));
+    dup_ihdr.extend_from_slice(&make_png_chunk(*b"IEND", &[]));
+
+    let mut idat_before_ihdr = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    idat_before_ihdr.extend_from_slice(&make_png_chunk(*b"IDAT", &[]));
+    idat_before_ihdr.extend_from_slice(&make_png_chunk(*b"IHDR", &ihdr_bytes));
+    idat_before_ihdr.extend_from_slice(&make_png_chunk(*b"IEND", &[]));
+
+    let mut huge_ihdr = [0u8; 13];
+    huge_ihdr[0..4].copy_from_slice(&50_000u32.to_be_bytes());
+    huge_ihdr[4..8].copy_from_slice(&50_000u32.to_be_bytes());
+    huge_ihdr[8] = 8;
+    huge_ihdr[9] = 6;
+    let mut huge_png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    huge_png.extend_from_slice(&make_png_chunk(*b"IHDR", &huge_ihdr));
+    huge_png.extend_from_slice(&make_png_chunk(*b"IEND", &[]));
+
+    let bad_cases: &[(&str, &[u8])] = &[
+        ("bad signature", b"not a png"),
+        ("bad CRC", &bad_crc),
+        ("missing IEND", &missing_iend),
+        ("trailing stub", &trailing_stub),
+        ("nonempty IEND", &nonempty_iend),
+        ("duplicate IHDR", &dup_ihdr),
+        ("IDAT before IHDR", &idat_before_ihdr),
+        ("exceeds MAX_PIXELS", &huge_png),
+    ];
+    for &(label, bytes) in bad_cases {
+        assert!(
+            crate::decode_rgba_png(bytes).is_err(),
+            "expected decode error for {label}"
+        );
+    }
+
+    // 3. Zlib max_bytes cap and usize::MAX saturation check
+    let z = encode_rgba_zlib(&expected).expect("encode zlib");
+    assert_eq!(
+        crate::decode_rgba_zlib(&z, expected.len()).expect("exact cap"),
+        expected
+    );
+    assert!(crate::decode_rgba_zlib(&z, expected.len() - 1).is_err());
+    assert_eq!(
+        crate::decode_rgba_zlib(&z, usize::MAX).expect("usize::MAX cap"),
+        expected
+    );
+}

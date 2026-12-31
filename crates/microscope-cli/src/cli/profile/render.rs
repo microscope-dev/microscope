@@ -6,7 +6,7 @@ use microscope_engine::profiler::{
 
 use super::super::format::plural;
 use super::super::terminal::ColorChoice;
-use super::args::{ProfileArgs, ProfileCommand, ReportArgs};
+use super::args::{ProfileArgs, ProfileCommand, ReportArgs, VisualArg};
 use super::load::{
     LoadOptions, PreparedProfile, PreparedSide, ThreadSelection, configured_syntax,
     precision_for_event, resolve_profile_file, validate_report_args,
@@ -58,7 +58,7 @@ fn render_report_file(
 
     let options = if args.pprof.is_some() {
         LoadOptions::pprof()
-    } else if args.json {
+    } else if args.json || args.visual.is_some() {
         LoadOptions::full()
     } else if args.runs {
         LoadOptions::runs()
@@ -73,6 +73,22 @@ fn render_report_file(
     };
 
     let prepared = PreparedProfile::load(file, args, options)?;
+    if let Some(visual_mode) = args.visual {
+        match visual_mode {
+            VisualArg::Inline => {
+                if super::visual::try_render_inline(&prepared, args)? {
+                    prepared.write_text_notes(out)?;
+                    return Ok(());
+                }
+            }
+            VisualArg::Interactive => {
+                anyhow::bail!(
+                    "`--visual=interactive` is not yet implemented; use `--visual=inline`"
+                );
+            }
+        }
+    }
+
     let quiet_stdout = args.json || args.pprof.is_some();
     if !quiet_stdout {
         prepared.write_text_notes(out)?;

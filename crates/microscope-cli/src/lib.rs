@@ -15,6 +15,8 @@ mod args;
 mod cli;
 #[doc(hidden)]
 pub mod dap;
+#[doc(hidden)]
+pub use present::kitty as kitty_protocol;
 pub mod local_store;
 #[doc(hidden)]
 pub use microscope_telemetry;

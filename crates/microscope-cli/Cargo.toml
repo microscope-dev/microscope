@@ -41,6 +41,7 @@ nix = { workspace = true, features = ["personality"] }
 [dev-dependencies]
 microscope-sql = { workspace = true, features = ["querygen"] }
 proptest.workspace = true
+proptest-state-machine.workspace = true
 rustc_apfloat.workspace = true
 
 [lints]

@@ -191,6 +191,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kitty_input"
+path = "fuzz_targets/kitty_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bun-decode"
 path = "fuzz_targets/bun_decode.rs"
 test = false

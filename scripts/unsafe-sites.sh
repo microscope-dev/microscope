@@ -12,10 +12,12 @@ allowed=(
   crates/microscope-infra/tests/miri.rs                            # the tests of the files above
   crates/microscope-cli/src/cli/config/files.rs                    # remove_var before any thread starts
   crates/microscope-cli/src/lib.rs                                 # the same, and mimalloc option before threads start
+  crates/microscope-cli/src/sys.rs                                 # TIOCGWINSZ ioctl for TTY geometry
   src/bin/microscope-tools.rs                                      # mimalloc's option before any thread starts
   crates/microscope-debuginfo/src/image/backing.rs                 # mapping image cache entries
   crates/microscope-wasm/src/exports.rs                            # #[no_mangle] wasm exports; no unsafe operations
   crates/microscope-visual-wasm/src/exports.rs                     # #[no_mangle] wasm exports; no unsafe operations
+  tests/support/ghostty_vt.rs                                      # test-only libghostty-vt C FFI & PTY setup
   tests/support/memory_cap.rs                                      # the tests' capped allocator
   tests/support/mod.rs                                             # tgkill
 )

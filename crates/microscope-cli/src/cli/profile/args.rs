@@ -737,6 +737,18 @@ pub struct ReportArgs {
     )]
     pub(super) pprof: Option<PathBuf>,
 
+    /// Render the profile graphically in a Kitty-capable terminal (`inline`
+    /// scrollback flamegraph or `interactive` viewer). Falls back to text on
+    /// unsupported terminals, pipes, or `TERM=dumb`.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["json", "pprof", "runs", "syscalls", "syscall_filter", "summary", "disassemble"],
+        help_heading = "Output"
+    )]
+    pub(super) visual: Option<VisualArg>,
+
     #[command(flatten)]
     pub settings: crate::args::SettingsArgs,
 
@@ -748,6 +760,14 @@ impl ReportArgs {
     pub(super) const fn has_process_filter(&self) -> bool {
         !self.pid.is_empty() || !self.tid.is_empty() || self.command.is_some()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum VisualArg {
+    /// Emit a crisp flamegraph inline in terminal scrollback and exit.
+    Inline,
+    /// Open an interactive alt-screen terminal viewer.
+    Interactive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -933,6 +953,7 @@ impl ReportArgs {
             max_depth: None,
             json: false,
             pprof: None,
+            visual: None,
             settings: crate::args::SettingsArgs::default(),
             cache: crate::args::CacheArgs::default(),
         }

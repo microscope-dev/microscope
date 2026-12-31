@@ -222,6 +222,7 @@ base64.workspace = true
 expectrl.workspace = true
 getrandom.workspace = true
 jsonschema.workspace = true
+microscope-visual.workspace = true
 mimalloc.workspace = true
 nix = { workspace = true, features = ["feature", "fs", "net", "poll", "process", "resource", "signal", "term", "time"] }
 object = { workspace = true, features = ["write"] }

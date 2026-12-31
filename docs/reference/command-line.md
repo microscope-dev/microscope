@@ -837,6 +837,9 @@ microscope profile [OPTIONS] [FILE]
 - `--max-depth <N>`: Requires --tree. Limit call-tree output to at most N levels below each root (`0` shows only roots).
 - `--json`: Print the report as JSON.
 - `--pprof <FILE>`: Export the profile as a gzipped pprof protobuf (use `-` for stdout).
+- `--visual <MODE>`: Render the profile graphically in a Kitty-capable terminal (`inline` scrollback flamegraph or `interactive` viewer). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp flamegraph inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
 
 **Settings**
 

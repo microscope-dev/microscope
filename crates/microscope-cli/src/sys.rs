@@ -6,17 +6,19 @@
 
 use std::fs::{File, ReadDir};
 use std::io;
-#[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
 #[cfg(not(target_os = "linux"))]
 use nix::fcntl::{OFlag, openat};
+use nix::poll::{PollFd, PollFlags, PollTimeout};
 #[cfg(not(target_os = "linux"))]
 use nix::sys::stat::Mode;
+use nix::sys::termios::{self, SetArg, Termios};
 
 /// Whether the host kernel exposes `/proc/self/cwd` natively.
 pub const HAS_PROC_SELF_CWD: bool = cfg!(target_os = "linux");
@@ -264,6 +266,156 @@ pub fn socket_address(path: &Path) -> io::Result<(PathBuf, Option<SocketPathGuar
                 path.display()
             ),
         ))
+    }
+}
+
+/// Terminal window geometry returned by `TIOCGWINSZ`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TtyWindowSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub xpixel: u16,
+    pub ypixel: u16,
+}
+
+/// Returns `true` iff the current process group is the foreground process group
+/// of the controlling terminal `fd` (`tcgetpgrp(fd) == getpgrp()`).
+///
+/// Checking this *before* `tcsetattr` prevents backgrounded jobs from being
+/// stopped with `SIGTTOU`.
+#[must_use]
+pub fn is_foreground_tty(fd: BorrowedFd<'_>) -> bool {
+    let pgrp = nix::unistd::getpgrp();
+    nix::unistd::tcgetpgrp(fd).is_ok_and(|fg| fg == pgrp)
+}
+
+/// Queries terminal cell and pixel dimensions via `TIOCGWINSZ`.
+pub fn tty_window_size(fd: BorrowedFd<'_>) -> io::Result<TtyWindowSize> {
+    let mut ws = nix::libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "TIOCGWINSZ ioctl has no safe wrapper in nix without unsafe ioctl macros"
+    )]
+    // SAFETY: `fd` is a valid borrowed descriptor and `&raw mut ws` points to a
+    // properly aligned `libc::winsize` struct writable by the kernel.
+    let rc = unsafe { nix::libc::ioctl(fd.as_raw_fd(), nix::libc::TIOCGWINSZ, &raw mut ws) };
+    if rc == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(TtyWindowSize {
+        cols: ws.ws_col,
+        rows: ws.ws_row,
+        xpixel: ws.ws_xpixel,
+        ypixel: ws.ws_ypixel,
+    })
+}
+
+/// Opens the controlling terminal device read-write with `O_CLOEXEC | O_NOCTTY`
+/// for direct query/reply I/O.
+///
+/// Prefers the concrete slave device path (`ttyname(stdout)`, e.g. `/dev/ttysNNN` on
+/// macOS or `/dev/pts/N` on Linux) because macOS XNU `poll(2)` returns `POLLNVAL` on
+/// the cloning `/dev/tty` vnode, while still working when `stdin` is redirected.
+/// Falls back to `/dev/tty` if `ttyname` is unavailable.
+pub fn open_controlling_tty() -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let stdout = io::stdout();
+    if let Ok(path) = nix::unistd::ttyname(stdout.as_fd())
+        && let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open(&path)
+    {
+        return Ok(file);
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(nix::libc::O_NOCTTY)
+        .open("/dev/tty")
+}
+
+/// RAII guard switching a TTY descriptor to raw mode (`cfmakeraw`) and restoring
+/// the exact saved `termios` on drop or explicit [`restore`](Self::restore).
+pub struct RawModeGuard {
+    fd: OwnedFd,
+    saved: Termios,
+    restored: bool,
+}
+
+impl RawModeGuard {
+    /// Enters raw mode on `fd` (duplicating the fd so the guard remains self-contained).
+    pub fn enter(fd: BorrowedFd<'_>) -> io::Result<Self> {
+        let dup = fd.try_clone_to_owned()?;
+        let saved = termios::tcgetattr(dup.as_fd()).map_err(io::Error::from)?;
+        let mut raw = saved.clone();
+        termios::cfmakeraw(&mut raw);
+        termios::tcsetattr(dup.as_fd(), SetArg::TCSANOW, &raw).map_err(io::Error::from)?;
+        Ok(Self {
+            fd: dup,
+            saved,
+            restored: false,
+        })
+    }
+
+    /// Restores the saved `termios` immediately.
+    pub fn restore(&mut self) -> io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+        self.restored = true;
+        termios::tcsetattr(self.fd.as_fd(), SetArg::TCSANOW, &self.saved).map_err(io::Error::from)
+    }
+}
+
+impl Drop for RawModeGuard {
+    fn drop(&mut self) {
+        if !self.restored {
+            self.restored = true;
+            let _ = termios::tcsetattr(self.fd.as_fd(), SetArg::TCSANOW, &self.saved);
+        }
+    }
+}
+
+/// Polls `fd` for readability up to `timeout`, returning an error immediately on
+/// `POLLERR | POLLNVAL` so callers never busy-spin on unsupported vnodes.
+pub fn poll_readable(fd: BorrowedFd<'_>, timeout: Duration) -> io::Result<bool> {
+    let ms = if timeout.is_zero() {
+        0u16
+    } else {
+        u16::try_from(timeout.as_millis().max(1)).unwrap_or(u16::MAX)
+    };
+    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+    match nix::poll::poll(&mut fds, PollTimeout::from(ms)) {
+        Ok(0) | Err(nix::errno::Errno::EINTR) => Ok(false),
+        Ok(_) => {
+            let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+            if revents.intersects(PollFlags::POLLERR | PollFlags::POLLNVAL) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal fd reported poll error",
+                ));
+            }
+            Ok(revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP))
+        }
+        Err(e) => Err(io::Error::from(e)),
+    }
+}
+
+/// Reads available bytes from `fd` via `nix::unistd::read`.
+pub fn read_fd(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
+    match nix::unistd::read(fd, buf) {
+        Ok(n) => Ok(n),
+        Err(nix::errno::Errno::EINTR) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+        Err(nix::errno::Errno::EAGAIN) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        Err(e) => Err(io::Error::from(e)),
     }
 }
 

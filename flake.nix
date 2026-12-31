@@ -773,6 +773,7 @@
         MICROSCOPE_SDK_CHECKS = "1";
         MICROSCOPE_ADVISORY_DB = "${advisory-db}";
         MICROSCOPE_ADVISORY_DB_DATE = toString advisory-db.lastModified;
+        MICROSCOPE_LIBGHOSTTY_VT = "${pkgs.libghostty-vt}/lib/libghostty-vt.so";
       };
 
       corePackages = with pkgs; [
@@ -784,6 +785,7 @@
         gcc
         mold
         llvmPackages.bintools
+        libghostty-vt
         systemd
         git
         jq
@@ -1138,6 +1140,7 @@
         DUCKDB_INCLUDE_DIR = "${darwinDuckdb.dev}/include";
         MICROSCOPE_ADVISORY_DB = "${advisory-db}";
         MICROSCOPE_ADVISORY_DB_DATE = toString advisory-db.lastModified;
+        MICROSCOPE_LIBGHOSTTY_VT = "${darwinPkgs.libghostty-vt}/lib/libghostty-vt.dylib";
       };
 
       darwinCorePackages = with darwinPkgs; [
@@ -1158,6 +1161,7 @@
         pnpm_12
         python3
         darwinDuckdb
+        libghostty-vt
       ];
 
       darwinCore = darwinPkgs.mkShell (darwinCoreEnv // {

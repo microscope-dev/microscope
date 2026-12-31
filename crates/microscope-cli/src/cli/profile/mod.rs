@@ -10,6 +10,7 @@ mod render;
 mod repl;
 pub(super) mod report;
 mod summary;
+pub(super) mod visual;
 
 #[cfg(test)]
 pub use args::ReportArgs;
