@@ -276,6 +276,17 @@ pub struct RecordArgs {
     #[arg(long, conflicts_with = "continuous", help_heading = "Output")]
     pub(super) report: bool,
 
+    /// Render the recorded profile graphically in a Kitty-capable terminal
+    /// once the `.usprof` write completes (`inline` or `interactive`).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["continuous", "web", "report"],
+        help_heading = "Output"
+    )]
+    pub(super) visual: Option<VisualArg>,
+
     /// How much to record, and what it may cost the program.
     #[arg(long, value_enum, default_value = "dev", help_heading = "Sampling")]
     pub(super) preset: PresetArg,

@@ -78,7 +78,7 @@ impl SimTerminal {
 
     fn process_apc(&mut self, apc: &[u8]) -> Option<u32> {
         let text = std::str::from_utf8(apc).ok()?;
-        let (meta, payload) = text.split_once(';')?;
+        let (meta, payload) = text.split_once(';').unwrap_or((text, ""));
         let mut action = None;
         let mut id = None;
         let mut format = None;
@@ -782,4 +782,511 @@ fn report_args_visual_flag_conflict_table() {
             "expected clap conflict for argv {argv:?}"
         );
     }
+}
+
+#[test]
+fn record_args_visual_flag_conflict_table() {
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        record: crate::cli::profile::RecordArgs,
+    }
+
+    // Happy paths: --visual=inline / interactive with normal record flags
+    let ok_cases: &[&[&str]] = &[
+        &["prog", "--visual=inline", "--", "./app"],
+        &[
+            "prog",
+            "--visual=interactive",
+            "-o",
+            "out.usprof",
+            "--syscalls",
+            "off",
+            "--off-cpu",
+            "off",
+            "--hw-counters",
+            "off",
+            "--",
+            "./app",
+        ],
+    ];
+    for argv in ok_cases {
+        Wrapper::try_parse_from(*argv)
+            .unwrap_or_else(|e| panic!("expected valid record argv {argv:?}: {e}"));
+    }
+
+    // Sad paths: --visual conflicts with --continuous, --web, --report
+    let conflict_cases: &[&[&str]] = &[
+        &[
+            "prog",
+            "--visual=interactive",
+            "--continuous",
+            "dir/",
+            "--",
+            "./app",
+        ],
+        &["prog", "--visual=interactive", "--web", "--", "./app"],
+        &["prog", "--visual=inline", "--report", "--", "./app"],
+    ];
+    for argv in conflict_cases {
+        assert!(
+            Wrapper::try_parse_from(*argv).is_err(),
+            "expected clap conflict for record argv {argv:?}"
+        );
+    }
+}
+
+#[test]
+fn kitty_keyboard_and_legacy_csi_key_event_table() {
+    let cases: &[(&str, &[TermEvent])] = &[
+        // Kitty CSI u press (`:1` or omitted) and repeat (`:2`) accepted; release (`:3`) filtered
+        ("\x1b[113u", &[TermEvent::Key(KeyEvent::Char('q'))]),
+        ("\x1b[113;1:1u", &[TermEvent::Key(KeyEvent::Char('q'))]),
+        ("\x1b[113;1:2u", &[TermEvent::Key(KeyEvent::Char('q'))]),
+        ("\x1b[113;1:3u", &[]),
+        // Shifted Kitty CSI u (explicit shifted codepoint and fallback uppercase)
+        ("\x1b[97:65;2u", &[TermEvent::Key(KeyEvent::Char('A'))]),
+        ("\x1b[97;2u", &[TermEvent::Key(KeyEvent::Char('A'))]),
+        // Ctrl modifiers in Kitty CSI u
+        ("\x1b[99;5u", &[TermEvent::Key(KeyEvent::Ctrl('c'))]),
+        ("\x1b[122;5u", &[TermEvent::Key(KeyEvent::Ctrl('z'))]),
+        // Special keys in Kitty CSI u
+        ("\x1b[13u", &[TermEvent::Key(KeyEvent::Enter)]),
+        ("\x1b[57414u", &[TermEvent::Key(KeyEvent::Enter)]),
+        ("\x1b[27u", &[TermEvent::Key(KeyEvent::Esc)]),
+        ("\x1b[127u", &[TermEvent::Key(KeyEvent::Backspace)]),
+        ("\x1b[9u", &[TermEvent::Key(KeyEvent::Tab)]),
+        // Alt/Super-modified CSI u and unmapped Kitty PUA keycodes must not leak as text
+        ("\x1b[97;3u", &[]),
+        ("\x1b[97;9u", &[]),
+        ("\x1b[57344u", &[]),
+        // Vertical SGR wheel buttons accepted; horizontal wheel (66/67) ignored
+        (
+            "\x1b[<64;10;20M",
+            &[TermEvent::Mouse(MouseEvent {
+                kind: MouseKind::WheelUp,
+                x: 10,
+                y: 20,
+                modifiers: 0,
+            })],
+        ),
+        (
+            "\x1b[<65;10;20M",
+            &[TermEvent::Mouse(MouseEvent {
+                kind: MouseKind::WheelDown,
+                x: 10,
+                y: 20,
+                modifiers: 0,
+            })],
+        ),
+        ("\x1b[<66;10;20M", &[]),
+        ("\x1b[<67;10;20M", &[]),
+        // Legacy CSI + modified CSI + Kitty release filtering on nav keys
+        ("\x1b[A", &[TermEvent::Key(KeyEvent::Up)]),
+        ("\x1b[1;1:2B", &[TermEvent::Key(KeyEvent::Down)]),
+        ("\x1b[1;1:3B", &[]),
+        ("\x1b[1;2C", &[TermEvent::Key(KeyEvent::Right)]),
+        ("\x1b[D", &[TermEvent::Key(KeyEvent::Left)]),
+        ("\x1b[H", &[TermEvent::Key(KeyEvent::Home)]),
+        ("\x1b[5~", &[TermEvent::Key(KeyEvent::PageUp)]),
+        ("\x1b[5;1:3~", &[]),
+        ("\x1b[6~", &[TermEvent::Key(KeyEvent::PageDown)]),
+        // SS3 application-cursor keys
+        ("\x1bOA", &[TermEvent::Key(KeyEvent::Up)]),
+        ("\x1bOB", &[TermEvent::Key(KeyEvent::Down)]),
+        ("\x1bOC", &[TermEvent::Key(KeyEvent::Right)]),
+        ("\x1bOD", &[TermEvent::Key(KeyEvent::Left)]),
+        ("\x1bOH", &[TermEvent::Key(KeyEvent::Home)]),
+        ("\x1bOF", &[TermEvent::Key(KeyEvent::End)]),
+    ];
+
+    for &(seq, expected) in cases {
+        let mut parser = TerminalParser::new();
+        let mut got = Vec::new();
+        for &b in seq.as_bytes() {
+            parser.feed(&[b], &mut got);
+        }
+        assert_eq!(got, expected, "sequence {seq:?}");
+    }
+}
+
+#[test]
+fn mouse_coordinate_mapping_and_alt_mode_reverse_teardown_table() {
+    let key_2x = super::RenderKey {
+        data_rev: 1,
+        cols: 100,
+        chart_rows: 20,
+        cell_w_px: 18,
+        cell_h_px: 36,
+        scale_x10: 20,
+        theme: ThemeMode::Dark,
+    };
+    // 1. SGR-Pixel (?1016) at 2x Retina: (1, 1) -> (0, 0), midpoint -> (450, 180), status row rejected.
+    let ev = |x, y| MouseEvent {
+        kind: MouseKind::Move(0),
+        x,
+        y,
+        modifiers: 0,
+    };
+    assert_eq!(
+        super::map_mouse_to_logical(ev(1, 1), true, key_2x),
+        Some((0.0, 0.0))
+    );
+    let mid = super::map_mouse_to_logical(ev(901, 361), true, key_2x).expect("inside chart");
+    assert!((mid.0 - 450.0).abs() < 1e-6 && (mid.1 - 180.0).abs() < 1e-6);
+    assert_eq!(
+        super::map_mouse_to_logical(ev(100, 721), true, key_2x),
+        None,
+        "pointer on bottom status strip must return None"
+    );
+
+    // 2. Standard SGR cell coordinates (?1006) at 1x: cell (1, 1) maps to center of cell 0.
+    let key_1x = super::RenderKey {
+        data_rev: 1,
+        cols: 80,
+        chart_rows: 20,
+        cell_w_px: 9,
+        cell_h_px: 18,
+        scale_x10: 10,
+        theme: ThemeMode::Light,
+    };
+    assert_eq!(
+        super::map_mouse_to_logical(ev(1, 1), false, key_1x),
+        Some((4.5, 9.0))
+    );
+    assert_eq!(super::map_mouse_to_logical(ev(1, 21), false, key_1x), None);
+
+    // 3. Clamped ultra-wide viewport: dev_x at right edge must map proportionally into logical_w (4096).
+    let key_wide = super::RenderKey {
+        data_rev: 1,
+        cols: 600,
+        chart_rows: 20,
+        cell_w_px: 10,
+        cell_h_px: 20,
+        scale_x10: 10,
+        theme: ThemeMode::Dark,
+    };
+    let right = super::map_mouse_to_logical(ev(5999, 10), true, key_wide).expect("inside wide");
+    assert!(right.0 > 4090.0 && right.0 < 4096.0);
+
+    // 4. Alt-screen enter/leave must emit every mode and tear them down in exact reverse order.
+    let enter = String::from_utf8(super::encode_enter_alt_modes(true, true)).expect("utf8");
+    let leave =
+        String::from_utf8(super::encode_leave_alt_modes(true, true, &[0x0100_0005])).expect("utf8");
+    let enter_tokens = [
+        "\x1b[?1049h",
+        "\x1b[?25l",
+        "\x1b[?2004h",
+        "\x1b[?1004h",
+        "\x1b[?2031h",
+        "\x1b[?1003h",
+        "\x1b[?1006h",
+        "\x1b[?1016h",
+        "\x1b[>1u",
+    ];
+    let mut prev = 0;
+    for tok in enter_tokens {
+        let pos = enter.find(tok).unwrap_or_else(|| panic!("missing {tok:?}"));
+        assert!(pos >= prev, "enter token {tok:?} out of order");
+        prev = pos + tok.len();
+    }
+    let leave_tokens = [
+        "\x1b_Ga=d,d=I,i=16777221\x1b\\",
+        "\x1b[<u",
+        "\x1b[?1016l",
+        "\x1b[?1006l",
+        "\x1b[?1003l",
+        "\x1b[?2031l",
+        "\x1b[?1004l",
+        "\x1b[?2004l",
+        "\x1b[?25h",
+        "\x1b[?1049l",
+    ];
+    prev = 0;
+    for tok in leave_tokens {
+        let pos = leave.find(tok).unwrap_or_else(|| panic!("missing {tok:?}"));
+        assert!(pos >= prev, "leave token {tok:?} out of reverse order");
+        prev = pos + tok.len();
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PresenterTransition {
+    RequestRender {
+        data_rev: u64,
+        cols: u16,
+        rows: u16,
+        scale_2x: bool,
+    },
+    CompleteWorkerAndTransmit,
+    DeliverAck {
+        ok: bool,
+    },
+    SuspendAndResume,
+    RenderHostileStatus(String),
+}
+
+#[derive(Clone, Debug, Default)]
+struct PresenterRefState {
+    worker_busy: bool,
+    has_inflight: bool,
+    pending_key: Option<super::RenderKey>,
+    last_submitted_key: Option<super::RenderKey>,
+}
+
+fn presenter_key_for(data_rev: u64, cols: u16, rows: u16, scale_2x: bool) -> super::RenderKey {
+    super::RenderKey {
+        data_rev,
+        cols,
+        chart_rows: rows.saturating_sub(super::STATUS_ROWS).max(2),
+        cell_w_px: if scale_2x { 18 } else { 9 },
+        cell_h_px: if scale_2x { 36 } else { 18 },
+        scale_x10: if scale_2x { 20 } else { 10 },
+        theme: ThemeMode::Dark,
+    }
+}
+
+struct PresenterRefMachine;
+
+impl ReferenceStateMachine for PresenterRefMachine {
+    type State = PresenterRefState;
+    type Transition = PresenterTransition;
+
+    fn init_state() -> BoxedStrategy<Self::State> {
+        Just(PresenterRefState::default()).boxed()
+    }
+
+    fn preconditions(state: &Self::State, transition: &Self::Transition) -> bool {
+        match transition {
+            PresenterTransition::CompleteWorkerAndTransmit => state.worker_busy,
+            PresenterTransition::DeliverAck { .. } => state.has_inflight,
+            PresenterTransition::RequestRender { .. }
+            | PresenterTransition::SuspendAndResume
+            | PresenterTransition::RenderHostileStatus(_) => true,
+        }
+    }
+
+    fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
+        let hostile = prop_oneof![
+            Just("sym\x1b_Ga=d\x1b\\\x07\u{009B}31m_bad".to_owned()),
+            Just("normal_frame\x00\x1b[2J\x7f".to_owned()),
+            "[a-zA-Z0-9_:<>]{1,40}".prop_map(|s| format!("{s}\x1b_Gi=1;OK\x1b\\")),
+        ];
+        let mut choices: Vec<BoxedStrategy<PresenterTransition>> = vec![
+            (1u64..=8, 40u16..=120, 10u16..=40, any::<bool>())
+                .prop_map(
+                    |(data_rev, cols, rows, scale_2x)| PresenterTransition::RequestRender {
+                        data_rev,
+                        cols,
+                        rows,
+                        scale_2x,
+                    },
+                )
+                .boxed(),
+            Just(PresenterTransition::SuspendAndResume).boxed(),
+            hostile
+                .prop_map(PresenterTransition::RenderHostileStatus)
+                .boxed(),
+        ];
+        if state.worker_busy {
+            choices.push(Just(PresenterTransition::CompleteWorkerAndTransmit).boxed());
+        }
+        if state.has_inflight {
+            choices.push(
+                any::<bool>()
+                    .prop_map(|ok| PresenterTransition::DeliverAck { ok })
+                    .boxed(),
+            );
+        }
+        proptest::strategy::Union::new(choices).boxed()
+    }
+
+    fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
+        match *transition {
+            PresenterTransition::RequestRender {
+                data_rev,
+                cols,
+                rows,
+                scale_2x,
+            } => {
+                let key = presenter_key_for(data_rev, cols, rows, scale_2x);
+                if state.last_submitted_key == Some(key) && state.pending_key.is_none() {
+                    return state;
+                }
+                if !state.worker_busy && !state.has_inflight {
+                    state.worker_busy = true;
+                    state.last_submitted_key = Some(key);
+                } else {
+                    state.pending_key = Some(key);
+                }
+            }
+            PresenterTransition::CompleteWorkerAndTransmit => {
+                state.worker_busy = false;
+                state.has_inflight = true;
+            }
+            PresenterTransition::DeliverAck { .. } => {
+                state.has_inflight = false;
+                if let Some(next) = state.pending_key.take() {
+                    state.worker_busy = true;
+                    state.last_submitted_key = Some(next);
+                }
+            }
+            PresenterTransition::SuspendAndResume => {
+                state.worker_busy = false;
+                state.has_inflight = false;
+                state.pending_key = None;
+                state.last_submitted_key = None;
+            }
+            PresenterTransition::RenderHostileStatus(_) => {}
+        }
+        state
+    }
+}
+
+struct PresenterSut {
+    presenter: super::InteractivePresenter,
+    sim: SimTerminal,
+    pending_worker_key: Option<super::RenderKey>,
+    now_ms: u64,
+}
+
+impl StateMachineTest for PresenterSut {
+    type SystemUnderTest = Self;
+    type Reference = PresenterRefMachine;
+
+    fn init_test(_ref_state: &<Self::Reference as ReferenceStateMachine>::State) -> Self {
+        let mut engine = ProtocolEngine::with_deterministic_seed(0xCAFE_BABE);
+        let probe = engine.start_probe(0);
+        let mut sim = SimTerminal::new_with_foreign(vec![7, 77, 777]);
+        let ids = sim.feed_wire(&probe);
+        let reply = format!(
+            "\x1b_Gi={};OK\x1b\\\x1b_Gi={};OK\x1b\\\x1b[?1016;2$y\x1b[6;36;18t\x1b[?997;1n\x1b[?1u\x1b[?62;22c",
+            ids[0], ids[1]
+        );
+        let _ = engine.feed(reply.as_bytes(), 10);
+        let caps = engine.capabilities().expect("probed caps");
+        Self {
+            presenter: super::InteractivePresenter::new(engine, caps),
+            sim,
+            pending_worker_key: None,
+            now_ms: 10,
+        }
+    }
+
+    fn apply(
+        mut state: Self,
+        ref_state: &<Self::Reference as ReferenceStateMachine>::State,
+        transition: PresenterTransition,
+    ) -> Self {
+        match transition {
+            PresenterTransition::RequestRender {
+                data_rev,
+                cols,
+                rows,
+                scale_2x,
+            } => {
+                let key = presenter_key_for(data_rev, cols, rows, scale_2x);
+                if let Some(dispatch) = state.presenter.request_render(key) {
+                    state.pending_worker_key = Some(dispatch);
+                }
+            }
+            PresenterTransition::CompleteWorkerAndTransmit => {
+                if let Some(key) = state.pending_worker_key.take() {
+                    let rgba = vec![42u8; 4 * 4 * 4];
+                    let (_id, wire) = state
+                        .presenter
+                        .transmit_rgba_frame(key, 4, 4, &rgba)
+                        .expect("encode alt frame")
+                        .expect("worker completion must transmit when no frame is in flight");
+                    let _ = state.sim.feed_wire(&wire);
+                }
+            }
+            PresenterTransition::DeliverAck { ok } => {
+                if let Some(id) = state.presenter.inflight_id() {
+                    state.now_ms += 5;
+                    let ack = if ok {
+                        format!("\x1b_Gi={id};OK\x1b\\")
+                    } else {
+                        format!("\x1b_Gi={id};EINVAL:busy\x1b\\")
+                    };
+                    let (cleanup, next_job, _) =
+                        state.presenter.feed_pty(ack.as_bytes(), state.now_ms);
+                    let _ = state.sim.feed_wire(&cleanup);
+                    if let Some(next_key) = next_job {
+                        state.pending_worker_key = Some(next_key);
+                    }
+                }
+            }
+            PresenterTransition::SuspendAndResume => {
+                let leave = state.presenter.on_suspend();
+                let _ = state.sim.feed_wire(&leave);
+                state.pending_worker_key = None;
+                assert!(
+                    state.presenter.owned_ids().is_empty(),
+                    "suspend must retire all owned image IDs"
+                );
+                assert!(
+                    state.presenter.pending_key().is_none(),
+                    "suspend must clear stale pending render key"
+                );
+            }
+            PresenterTransition::RenderHostileStatus(sym) => {
+                let bytes =
+                    super::InteractivePresenter::status_strip_bytes(20, 80, &sym, Some("hint"));
+                let text = std::str::from_utf8(&bytes).expect("valid utf8 status strip");
+                // Status strip may contain ONLY our own CSI positioning/SGR/autowrap escapes,
+                // never injected APC (`\x1b_G`), clear-screen (`\x1b[2J`), BEL, NUL, DEL, or C1!
+                assert!(
+                    !text.contains("\x1b_G"),
+                    "injected APC leaked into status strip"
+                );
+                assert!(
+                    !text.contains("\x1b[2J"),
+                    "injected CSI 2J leaked into status strip"
+                );
+                assert!(!text.contains('\x07'), "BEL leaked into status strip");
+                assert!(!text.contains('\x00'), "NUL leaked into status strip");
+                assert!(!text.contains('\x7f'), "DEL leaked into status strip");
+                assert!(
+                    !text.chars().any(|c| (0x80..=0x9F).contains(&u32::from(c))),
+                    "C1 control leaked into status strip"
+                );
+            }
+        }
+
+        // Core invariants after EVERY transition:
+        // 1. State machine matches reference model (strictly <= 1 in-flight, <= 1 pending).
+        assert_eq!(state.presenter.is_worker_busy(), ref_state.worker_busy);
+        assert_eq!(
+            state.presenter.inflight_id().is_some(),
+            ref_state.has_inflight
+        );
+        assert_eq!(state.presenter.pending_key(), ref_state.pending_key);
+        // 2. At most 1 in-flight + 1 displayed owned ID (<= 2 owned, <= 5 total incl. 3 foreign).
+        assert!(
+            state.presenter.owned_ids().len() <= 2,
+            "leaked owned image IDs: {:?}",
+            state.presenter.owned_ids()
+        );
+        assert!(
+            state.sim.images.len() <= 5,
+            "terminal leaked un-deleted images: {:?}",
+            state.sim.images.keys().collect::<Vec<_>>()
+        );
+        // 3. Foreign IDs (7, 77, 777) are NEVER touched or deleted.
+        for &fid in &[7u32, 77, 777] {
+            assert!(
+                state.sim.images.contains_key(&fid),
+                "foreign image ID {fid} was deleted!"
+            );
+        }
+        state
+    }
+}
+
+prop_state_machine! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn prop_interactive_presenter_flow_control_and_sanitization(sequential 1..20 => PresenterSut);
 }

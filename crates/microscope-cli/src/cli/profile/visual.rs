@@ -12,11 +12,13 @@ use microscope_visual::{
 };
 
 use crate::present::kitty::{
-    INLINE_MAX_LEVELS, InlineGeometry, InlineOutcome, TerminalCaps, inline_tty_preflight,
-    render_inline_to_terminal, sanitize_terminal_text,
+    INLINE_MAX_LEVELS, InlineGeometry, InlineOutcome, InteractiveOutcome, TerminalCaps,
+    inline_tty_preflight, render_inline_to_terminal, run_interactive_viewer,
+    sanitize_terminal_text,
 };
 
 use super::args::ReportArgs;
+use super::interactive::ProfileInteractiveController;
 use super::load::PreparedProfile;
 
 /// Builds a [`ProfileTree`] from `prepared` (single or `--base` differential)
@@ -184,9 +186,15 @@ pub fn resolve_focus_key<'a>(tree: &'a ProfileTree, focus: &str) -> Option<&'a s
 
 /// Narrows `tree` to the subtree rooted at `focus_key` (used when `--tree --focus`
 /// are combined, since `Projection::Tree` displays rows in tree order).
-fn narrow_tree_to_focus(tree: &ProfileTree, focus_key: &str) -> ProfileTree {
+///
+/// Returns `(narrowed_tree, orig_indices)` where `orig_indices[new_idx]` gives the
+/// corresponding frame index inside `tree.frames`.
+pub(super) fn narrow_tree_to_focus(
+    tree: &ProfileTree,
+    focus_key: &str,
+) -> (ProfileTree, Vec<usize>) {
     let Some(root_idx) = tree.frames.iter().position(|f| f.key == focus_key) else {
-        return tree.clone();
+        return (tree.clone(), (0..tree.frames.len()).collect());
     };
     let root_depth = tree.frames.get(root_idx).map_or(0, |f| f.depth);
     let mut keep = vec![false; tree.frames.len()];
@@ -206,6 +214,7 @@ fn narrow_tree_to_focus(tree: &ProfileTree, focus_key: &str) -> ProfileTree {
     }
     let mut remap = vec![None; tree.frames.len()];
     let mut frames = Vec::new();
+    let mut orig_indices = Vec::new();
     for (i, frame) in tree.frames.iter().enumerate() {
         if !keep.get(i).copied().unwrap_or(false) {
             continue;
@@ -215,6 +224,7 @@ fn narrow_tree_to_focus(tree: &ProfileTree, focus_key: &str) -> ProfileTree {
             *slot = Some(new_idx);
         }
         let parent = frame.parent.and_then(|p| remap.get(p).copied().flatten());
+        orig_indices.push(i);
         frames.push(ProfileFrame {
             key: frame.key.clone(),
             name: frame.name.clone(),
@@ -225,14 +235,17 @@ fn narrow_tree_to_focus(tree: &ProfileTree, focus_key: &str) -> ProfileTree {
             baseline: frame.baseline,
         });
     }
-    ProfileTree {
-        frames,
-        unit: tree.unit.clone(),
-        from_ns: tree.from_ns.clone(),
-        to_ns: tree.to_ns.clone(),
-        resolution: tree.resolution.clone(),
-        truncated: tree.truncated,
-    }
+    (
+        ProfileTree {
+            frames,
+            unit: tree.unit.clone(),
+            from_ns: tree.from_ns.clone(),
+            to_ns: tree.to_ns.clone(),
+            resolution: tree.resolution.clone(),
+            truncated: tree.truncated,
+        },
+        orig_indices,
+    )
 }
 
 /// Rasterizes a [`ProfileTree`] through the built-in `profile` WASM visualizer
@@ -260,7 +273,7 @@ pub fn rasterize_profile_tree(
     let effective_tree = if projection == Projection::Tree
         && let Some(key) = focus_key
     {
-        narrow_tree_to_focus(tree, key)
+        narrow_tree_to_focus(tree, key).0
     } else {
         tree.clone()
     };
@@ -372,6 +385,33 @@ pub fn try_render_inline(prepared: &PreparedProfile, args: &ReportArgs) -> Resul
     )?;
 
     Ok(outcome == InlineOutcome::Rendered)
+}
+
+/// Attempts to open the interactive alt-screen Kitty terminal viewer over `prepared`.
+///
+/// Returns `Ok(true)` if the interactive session ran to completion, or `Ok(false)`
+/// when the terminal is non-interactive / unsupported so the caller may fall back.
+pub fn try_render_interactive(prepared: &PreparedProfile, args: &ReportArgs) -> Result<bool> {
+    let tree = build_profile_tree(prepared, args);
+    if let Some(focus) = args.focus.as_deref()
+        && !tree.frames.is_empty()
+        && resolve_focus_key(&tree, focus).is_none()
+    {
+        anyhow::bail!("no frame matching `{focus}`");
+    }
+
+    if !inline_tty_preflight() || tree.frames.is_empty() {
+        return Ok(false);
+    }
+
+    let mut controller = ProfileInteractiveController::new(
+        tree,
+        prepared.base.is_some(),
+        args.tree,
+        args.focus.as_deref(),
+    )?;
+    let outcome = run_interactive_viewer(&mut controller)?;
+    Ok(outcome == InteractiveOutcome::Completed)
 }
 
 #[cfg(test)]

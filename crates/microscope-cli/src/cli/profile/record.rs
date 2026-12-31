@@ -17,7 +17,7 @@ use super::super::format::plural;
 use super::super::terminal::ColorChoice;
 use super::args::{
     EventArg, HwCountersArg, OnOff, PresetArg, RecordArgs, Repeat, ReportArgs, SymbolizeArgs,
-    SymbolsArg,
+    SymbolsArg, VisualArg,
 };
 use super::calls;
 use super::load::{LoadOptions, PreparedProfile, symbolize_here_with};
@@ -381,7 +381,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
     let trigger = Arc::new(AtomicBool::new(false));
     let repeated = args.repeat.is_some_and(|repeat| repeat != Repeat::Times(1));
 
-    let _signals = handle_signals(
+    let signals = handle_signals(
         (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
         Arc::clone(&stop),
         Arc::clone(&trigger),
@@ -473,6 +473,8 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
             }
         );
     }
+    // Release recording signal handlers before opening an interactive terminal viewer.
+    drop(signals);
     write_record_output(args, profile, &debug_files, continuous, run_count)?;
     Ok(code)
 }
@@ -529,6 +531,25 @@ fn write_record_output(
         let prepared =
             PreparedProfile::from_loaded(profile, None, &default_args, LoadOptions::ordinary())?;
         ordinary_report_prepared(&prepared, &default_args, &mut out)?;
+    } else if let Some(visual_mode) = args.visual {
+        let mut default_args = ReportArgs::default_for(args.output.clone());
+        default_args.visual = Some(visual_mode);
+        if profile.symbols_later() {
+            let mut out = std::io::stdout().lock();
+            symbolize_here_with(&mut profile, debug_files, &mut out)?;
+        }
+        let prepared =
+            PreparedProfile::from_loaded(profile, None, &default_args, LoadOptions::full())?;
+        let rendered = match visual_mode {
+            VisualArg::Inline => super::visual::try_render_inline(&prepared, &default_args)?,
+            VisualArg::Interactive => {
+                super::visual::try_render_interactive(&prepared, &default_args)?
+            }
+        };
+        if !rendered {
+            let mut out = std::io::stdout().lock();
+            ordinary_report_prepared(&prepared, &default_args, &mut out)?;
+        }
     }
 
     Ok(())

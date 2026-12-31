@@ -521,3 +521,490 @@ fn default_profile_pipes_term_dumb_and_dap_emit_zero_probe_or_apc_bytes() {
     assert_contains_no_kitty_or_probe_escapes(&dap_out.stderr, "microscope dap stderr");
     let _ = Path::new(head_s);
 }
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "full zero-sleep interactive user journey covering record, mouse, keys, search, 2x->1x resize, exit, and reopen parity"
+)]
+#[test]
+fn record_interactive_full_user_journey_and_reopen_parity() {
+    let dir = temp_dir("phase3-record-interactive");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/c-profile-o2.c");
+    let target_bin = dir.join("c-profile-o2");
+    let cc_status = Command::new("cc")
+        .args(["-O2", "-g", "-fno-omit-frame-pointer"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&target_bin)
+        .status()
+        .expect("compile c-profile-o2.c");
+    assert!(cc_status.success(), "cc failed on c-profile-o2.c");
+
+    let usprof = dir.join("recorded.usprof");
+    let usprof_s = usprof.to_str().expect("utf8");
+    let target_s = target_bin.to_str().expect("utf8");
+    let bin = microscope_bin();
+
+    // Launch `microscope record --visual=interactive` on a 2x Retina (18x36) Kitty PTY.
+    let mut term = HeadlessTerm::new(100, 28, 18, 36, true);
+    let saved_termios = term.slave_termios();
+    let mut child = term
+        .spawn(
+            &bin,
+            &[
+                "record",
+                "--visual=interactive",
+                "--syscalls",
+                "off",
+                "--off-cpu",
+                "off",
+                "--hw-counters",
+                "off",
+                "-o",
+                usprof_s,
+                "--",
+                target_s,
+                "deep",
+                "80000000",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn record --visual=interactive");
+    let child_pid = child.id();
+
+    // 1. Wait (zero sleep) for alt-screen + initial Kitty graphics frame generation >= 1.
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen() && t.kitty_generation() >= 1 && !t.placements().is_empty(),
+            Duration::from_secs(15)
+        ),
+        "timed out waiting for interactive viewer initial frame; screen:\n{}",
+        term.screen_text()
+    );
+    assert!(
+        !term.is_cursor_visible(),
+        "cursor must be hidden inside alt-screen"
+    );
+    assert!(
+        term.mouse_tracking_active(),
+        "mouse tracking must be active inside alt-screen"
+    );
+    let gen_initial = term.kitty_generation();
+    let p_initial = term.placements();
+    assert_eq!(p_initial.len(), 1, "expected 1 active alt-screen placement");
+    assert_eq!(p_initial[0].cols, 100);
+    assert_eq!(p_initial[0].rows, 26, "chart should occupy ws_row - 2 = 26");
+    let init_w = p_initial[0].width;
+    let init_h = p_initial[0].height;
+
+    // 2. SGR-Pixel mouse hover + click on a frame inside the flamegraph.
+    //    (At 2x 18x36 cells, row 0 flame bar sits near y ~ 40..60 device pixels;
+    //    hovering a deeper child band updates the bottom status readout.)
+    term.send_mouse(300.0, 90.0, false).expect("mouse hover");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("total=") && t.screen_text().contains("self="),
+            Duration::from_secs(3)
+        ),
+        "expected frame readout after hover, got:\n{}",
+        term.screen_text()
+    );
+    term.send_mouse(300.0, 90.0, true).expect("mouse click");
+    assert!(
+        term.wait_until(
+            |t| t.kitty_generation() > gen_initial && t.screen_text().contains("[focus:"),
+            Duration::from_secs(5)
+        ),
+        "expected mouse click to zoom and update [focus: ...], got:\n{}",
+        term.screen_text()
+    );
+
+    // 3. Keyboard navigation (ArrowDown + Enter zoom) + PageDown scroll.
+    let gen_before_nav = term.kitty_generation();
+    let status_before_nav = term.screen_text();
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_ARROW_DOWN,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("ArrowDown");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text() != status_before_nav,
+            Duration::from_secs(3)
+        ),
+        "expected ArrowDown to move selection and update status readout"
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_ENTER,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("Enter");
+    assert!(
+        term.wait_until(
+            |t| t.kitty_generation() > gen_before_nav,
+            Duration::from_secs(5)
+        ),
+        "expected Enter to zoom and redraw Kitty placement"
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_PAGE_DOWN,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("PageDown");
+
+    // 4. Incremental `/` search via Ghostty key encoder + match count + `Enter` + `n` jump.
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_SLASH,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("/"),
+    )
+    .expect("slash");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("matches)"),
+            Duration::from_secs(3)
+        ),
+        "expected search prompt in status strip, got:\n{}",
+        term.screen_text()
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_A,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("a"),
+    )
+    .expect("type search char via key encoder");
+    assert!(
+        term.wait_until(|t| t.screen_text().contains("/a"), Duration::from_secs(3)),
+        "expected `/a` in search readout, got:\n{}",
+        term.screen_text()
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_ENTER,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("confirm search");
+    assert!(
+        term.wait_until(
+            |t| !t.screen_text().contains("matches)"),
+            Duration::from_secs(3)
+        ),
+        "expected Enter to exit search prompt, got:\n{}",
+        term.screen_text()
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_N,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("n"),
+    )
+    .expect("n next match");
+
+    // 5. Resize from 2x Retina (100x28 @ 18x36) to 1x (80x22 @ 9x18) via TIOCSWINSZ + SIGWINCH.
+    let gen_before_resize = term.kitty_generation();
+    term.resize(80, 22, 9, 18, child_pid);
+    assert!(
+        term.wait_until(
+            |t| {
+                let ps = t.placements();
+                t.kitty_generation() > gen_before_resize
+                    && ps.len() == 1
+                    && ps[0].cols == 80
+                    && ps[0].rows == 20
+                    && ps[0].width < init_w
+                    && ps[0].height < init_h
+            },
+            Duration::from_secs(5)
+        ),
+        "timed out waiting for single 1x resized frame (80x20, smaller than {init_w}x{init_h}); placements={:?}",
+        term.placements()
+            .iter()
+            .map(|p| (p.cols, p.rows, p.width, p.height))
+            .collect::<Vec<_>>()
+    );
+
+    // 6. Unzoom (`Esc`, `Home`) verifying `[focus:` clears, then quit (`q`).
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_ESCAPE,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("Esc");
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_HOME,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        None,
+    )
+    .expect("Home");
+    assert!(
+        term.wait_until(
+            |t| !t.screen_text().contains("[focus:"),
+            Duration::from_secs(5)
+        ),
+        "Home must return to root and clear [focus:], got:\n{}",
+        term.screen_text()
+    );
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_Q,
+        ghostty_vt::GHOSTTY_MODS_NONE,
+        Some("q"),
+    )
+    .expect("quit q");
+
+    let status = term.wait_for_exit(&mut child, Duration::from_secs(10));
+    assert!(
+        status.success(),
+        "record --visual=interactive must exit 0; status={status}"
+    );
+    assert!(term.is_primary_screen(), "must restore primary screen");
+    assert!(term.is_cursor_visible(), "must restore cursor visibility");
+    assert_eq!(
+        term.kitty_keyboard_flags(),
+        0,
+        "must pop Kitty keyboard flags"
+    );
+    assert!(
+        !term.mouse_tracking_active(),
+        "must disable mouse tracking on exit"
+    );
+    assert_eq!(
+        term.slave_termios(),
+        saved_termios,
+        "termios must be restored byte-for-byte after interactive session"
+    );
+    let saved_path_mentions = term
+        .screen_text()
+        .matches(
+            usprof
+                .file_name()
+                .expect("filename")
+                .to_str()
+                .expect("utf8"),
+        )
+        .count();
+    assert!(
+        saved_path_mentions <= 1,
+        "saved .usprof path must not be duplicated on exit, got {saved_path_mentions} mentions in:\n{}",
+        term.screen_text()
+    );
+
+    // 7. Reopen recorded `.usprof` via `microscope profile --json` and verify non-empty stacks/costs.
+    assert!(usprof.exists(), "recorded .usprof must exist");
+    let json_out = Command::new(&bin)
+        .args(["profile", usprof_s, "--json"])
+        .output()
+        .expect("run profile --json");
+    assert!(
+        json_out.status.success(),
+        "reopening recorded .usprof in --json failed: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("valid JSON profile output");
+    let has_nonempty_data = parsed.as_object().is_some_and(|obj| {
+        obj.values().any(|v| match v {
+            serde_json::Value::Array(arr) => !arr.is_empty(),
+            serde_json::Value::Number(n) => n.as_u64().is_some_and(|k| k > 0),
+            _ => false,
+        })
+    });
+    assert!(
+        has_nonempty_data,
+        "reopened .usprof JSON must contain non-empty profile samples/functions: {parsed}"
+    );
+
+    // 8. Verify nonzero target exit code survives `record --visual=interactive`.
+    let exit42_c = dir.join("exit42.c");
+    let exit42_bin = dir.join("exit42");
+    std::fs::write(
+        &exit42_c,
+        "volatile unsigned long sink; int main(void) { for (unsigned long i = 0; i < 40000000UL; ++i) sink += i; return 42; }\n",
+    )
+    .expect("write exit42.c");
+    let cc42 = Command::new("cc")
+        .args(["-O1", "-g"])
+        .arg(&exit42_c)
+        .arg("-o")
+        .arg(&exit42_bin)
+        .status()
+        .expect("compile exit42.c");
+    assert!(cc42.success(), "cc failed on exit42.c");
+
+    let nonzero_usprof = dir.join("nonzero.usprof");
+    let nonzero_s = nonzero_usprof.to_str().expect("utf8");
+    let exit42_s = exit42_bin.to_str().expect("utf8");
+    let mut nz_term = HeadlessTerm::new(90, 24, 9, 18, true);
+    let mut nz_child = nz_term
+        .spawn(
+            &bin,
+            &[
+                "record",
+                "--visual=interactive",
+                "--syscalls",
+                "off",
+                "--off-cpu",
+                "off",
+                "--hw-counters",
+                "off",
+                "-o",
+                nonzero_s,
+                "--",
+                exit42_s,
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn nonzero exit interactive record");
+    // If the fast target produced samples and opened alt-screen, quit cleanly with `q`.
+    if nz_term.wait_until(
+        |t| !t.is_primary_screen() && t.kitty_generation() >= 1,
+        Duration::from_secs(5),
+    ) {
+        nz_term
+            .send_key(
+                ghostty_vt::GHOSTTY_KEY_Q,
+                ghostty_vt::GHOSTTY_MODS_NONE,
+                Some("q"),
+            )
+            .expect("quit interactive nonzero viewer");
+    }
+    let nz_status = nz_term.wait_for_exit(&mut nz_child, Duration::from_secs(10));
+    assert_eq!(
+        nz_status.code(),
+        Some(42),
+        "child exit code 42 must propagate through record --visual=interactive"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_failed_usprof_write_never_enters_alt_screen() {
+    let bin = microscope_bin();
+    let mut term = HeadlessTerm::new(90, 24, 9, 18, true);
+    let saved_termios = term.slave_termios();
+
+    let mut child = term
+        .spawn(
+            &bin,
+            &[
+                "record",
+                "--visual=interactive",
+                "--syscalls",
+                "off",
+                "--off-cpu",
+                "off",
+                "--hw-counters",
+                "off",
+                "-o",
+                "/nonexistent-microscope-dir-xyz/fail.usprof",
+                "--",
+                "/bin/sh",
+                "-c",
+                "true",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn failing record write");
+    let status = term.wait_for_exit(&mut child, Duration::from_secs(10));
+    assert!(!status.success(), "failed .usprof write must exit nonzero");
+    assert!(
+        !term.raw_output().windows(8).any(|w| w == b"\x1b[?1049h"),
+        "failed .usprof write must NEVER enter alt-screen"
+    );
+    assert!(term.is_primary_screen());
+    assert_eq!(term.slave_termios(), saved_termios);
+}
+
+#[test]
+fn interactive_sigtstp_sigcont_restores_and_redraws_and_ctrl_c_exits() {
+    let head = fixture_capture("shop-head.usprof");
+    let head_s = head.to_str().expect("utf8");
+    let bin = microscope_bin();
+
+    let mut term = HeadlessTerm::new(90, 24, 9, 18, true);
+    let saved_termios = term.slave_termios();
+    let mut job = term
+        .spawn_job_controlled(
+            &bin,
+            &["profile", head_s, "--visual=interactive"],
+            &[("TERM", "xterm-ghostty")],
+        )
+        .expect("spawn job-controlled profile --visual=interactive");
+
+    // 1. Wait for alt-screen + initial Kitty frame.
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen() && t.kitty_generation() >= 1 && !t.placements().is_empty(),
+            Duration::from_secs(10)
+        ),
+        "timed out waiting for interactive initial frame"
+    );
+    let gen_before_stop = term.kitty_generation();
+
+    // 2. Press Ctrl-Z via Ghostty key encoder: viewer must leave alt-screen, restore
+    //    cooked termios, and actually stop on SIGTSTP in the kernel (`WIFSTOPPED`)!
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_Z,
+        ghostty_vt::GHOSTTY_MODS_CTRL,
+        Some("z"),
+    )
+    .expect("send Ctrl-Z");
+    assert!(
+        job.wait_stopped(&mut term, Duration::from_secs(5)),
+        "expected kernel WIFSTOPPED notification after Ctrl-Z"
+    );
+    let cooked_restored = |t: &HeadlessTerm| {
+        let cur = t.slave_termios();
+        // macOS XNU sets transient kernel flag `PENDIN` when transitioning !ICANON -> ICANON.
+        let pendin = nix::sys::termios::LocalFlags::PENDIN;
+        cur.input_flags == saved_termios.input_flags
+            && cur.output_flags == saved_termios.output_flags
+            && cur.control_flags == saved_termios.control_flags
+            && (cur.local_flags - pendin) == (saved_termios.local_flags - pendin)
+            && cur.control_chars == saved_termios.control_chars
+    };
+    assert!(
+        term.wait_until(
+            |t| t.is_primary_screen() && t.is_cursor_visible() && cooked_restored(t),
+            Duration::from_secs(5)
+        ),
+        "Ctrl-Z / SIGTSTP failed: primary={} cursor_vis={} termios_eq={} flags={} mouse={}",
+        term.is_primary_screen(),
+        term.is_cursor_visible(),
+        cooked_restored(&term),
+        term.kitty_keyboard_flags(),
+        term.mouse_tracking_active(),
+    );
+
+    // 3. Send SIGCONT (simulating `fg`): viewer must re-probe, re-enter alt-screen, and redraw!
+    HeadlessTerm::send_signal(job.pid, nix::libc::SIGCONT);
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen()
+                && t.kitty_generation() > gen_before_stop
+                && !t.placements().is_empty(),
+            Duration::from_secs(5)
+        ),
+        "SIGCONT must re-enter alt-screen and redraw placement"
+    );
+
+    // 4. Send Ctrl-C via Ghostty key encoder: viewer must exit cleanly with full mode restore.
+    term.send_key(
+        ghostty_vt::GHOSTTY_KEY_C,
+        ghostty_vt::GHOSTTY_MODS_CTRL,
+        Some("c"),
+    )
+    .expect("send Ctrl-C");
+    let status = term.wait_for_exit(&mut job.child, Duration::from_secs(5));
+    assert!(status.success(), "Ctrl-C in interactive viewer must exit 0");
+    assert!(term.is_primary_screen());
+    assert!(term.is_cursor_visible());
+    assert_eq!(term.kitty_keyboard_flags(), 0);
+    assert!(!term.mouse_tracking_active());
+    assert_eq!(term.slave_termios(), saved_termios);
+}

@@ -82,9 +82,9 @@ fn render_report_file(
                 }
             }
             VisualArg::Interactive => {
-                anyhow::bail!(
-                    "`--visual=interactive` is not yet implemented; use `--visual=inline`"
-                );
+                if super::visual::try_render_interactive(&prepared, args)? {
+                    return Ok(());
+                }
             }
         }
     }

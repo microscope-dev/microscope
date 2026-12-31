@@ -151,6 +151,9 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
   - `now`: From the debug information on this host, as the recording ends.
   - `later`: Wherever the profile is opened, from the modules' build ids: this host keeps only build ids and addresses.
 - `--report`: Print the summary report to standard output once the recording ends.
+- `--visual <MODE>`: Render the recorded profile graphically in a Kitty-capable terminal once the `.usprof` write completes (`inline` or `interactive`).
+  - `inline`: Emit a crisp flamegraph inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
 - `--self-contained`: Bundle machine code and line annotations for sampled functions inside the `.usprof` file so annotated disassembly works offline after this machine or temporary build disappears. Source file text is omitted unless `--include-source` is also passed.
 - `--include-source`: Requires `--self-contained`. Also embed referenced source file text alongside bundled disassembly metadata.
 

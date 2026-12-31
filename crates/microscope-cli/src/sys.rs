@@ -9,13 +9,16 @@ use std::io;
 use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use nix::fcntl::{AT_FDCWD, OFlag, OpenHow, ResolveFlag, openat2};
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 #[cfg(not(target_os = "linux"))]
 use nix::fcntl::{OFlag, openat};
 use nix::poll::{PollFd, PollFlags, PollTimeout};
+use nix::sys::signal::{self, SaFlags, SigAction, SigHandler, SigSet, Signal};
 #[cfg(not(target_os = "linux"))]
 use nix::sys::stat::Mode;
 use nix::sys::termios::{self, SetArg, Termios};
@@ -416,6 +419,245 @@ pub fn read_fd(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
         Err(nix::errno::Errno::EINTR) => Err(io::Error::from(io::ErrorKind::Interrupted)),
         Err(nix::errno::Errno::EAGAIN) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
         Err(e) => Err(io::Error::from(e)),
+    }
+}
+
+/// Polls up to 3 file descriptors simultaneously for readability (`POLLIN | POLLHUP`),
+/// returning a `[bool; 3]` readiness mask and propagating `POLLERR | POLLNVAL` on fd 0.
+pub fn poll_three_fds(
+    fd0: BorrowedFd<'_>,
+    fd1: BorrowedFd<'_>,
+    fd2: BorrowedFd<'_>,
+    timeout: Duration,
+) -> io::Result<[bool; 3]> {
+    let ms = if timeout.is_zero() {
+        0u16
+    } else {
+        u16::try_from(timeout.as_millis().max(1)).unwrap_or(u16::MAX)
+    };
+    let mut fds = [
+        PollFd::new(fd0, PollFlags::POLLIN),
+        PollFd::new(fd1, PollFlags::POLLIN),
+        PollFd::new(fd2, PollFlags::POLLIN),
+    ];
+    match nix::poll::poll(&mut fds, PollTimeout::from(ms)) {
+        Ok(0) | Err(nix::errno::Errno::EINTR) => Ok([false, false, false]),
+        Ok(_) => {
+            let r0 = fds[0].revents().unwrap_or(PollFlags::empty());
+            if r0.intersects(PollFlags::POLLERR | PollFlags::POLLNVAL) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal fd reported poll error",
+                ));
+            }
+            let r1 = fds[1].revents().unwrap_or(PollFlags::empty());
+            let r2 = fds[2].revents().unwrap_or(PollFlags::empty());
+            Ok([
+                r0.intersects(PollFlags::POLLIN | PollFlags::POLLHUP),
+                r1.intersects(PollFlags::POLLIN | PollFlags::POLLHUP),
+                r2.intersects(PollFlags::POLLIN | PollFlags::POLLHUP),
+            ])
+        }
+        Err(e) => Err(io::Error::from(e)),
+    }
+}
+
+fn make_nonblocking_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let (read_fd, write_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
+    for fd in [&read_fd, &write_fd] {
+        let _ = fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC));
+        let _ = fcntl(fd, FcntlArg::F_SETFL(OFlag::O_NONBLOCK));
+    }
+    Ok((read_fd, write_fd))
+}
+
+/// Non-blocking self-pipe allowing background worker threads to wake the main
+/// interactive `poll()` loop with zero sleeps.
+pub struct WakePipe {
+    read_fd: OwnedFd,
+    write_fd: OwnedFd,
+}
+
+impl WakePipe {
+    pub fn new() -> io::Result<Self> {
+        let (read_fd, write_fd) = make_nonblocking_cloexec_pipe()?;
+        Ok(Self { read_fd, write_fd })
+    }
+
+    #[must_use]
+    pub fn read_fd(&self) -> BorrowedFd<'_> {
+        self.read_fd.as_fd()
+    }
+
+    /// Clones the write end for a worker thread.
+    pub fn clone_writer(&self) -> io::Result<WakeWriter> {
+        Ok(WakeWriter {
+            write_fd: self.write_fd.try_clone()?,
+        })
+    }
+
+    /// Drains all coalesced wakeup bytes from the pipe.
+    pub fn drain(&self) {
+        let mut buf = [0u8; 64];
+        while matches!(nix::unistd::read(&self.read_fd, &mut buf), Ok(n) if n > 0) {}
+    }
+}
+
+/// Sendable wakeup handle used by worker threads to unblock `poll_three_fds`.
+pub struct WakeWriter {
+    write_fd: OwnedFd,
+}
+
+impl WakeWriter {
+    pub fn wake(&self) {
+        let _ = nix::unistd::write(&self.write_fd, &[1u8]);
+    }
+}
+
+/// Signals delivered to the interactive terminal viewer via [`SignalPipe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InteractiveSignal {
+    Winch,
+    Int,
+    Term,
+    Tstp,
+    Cont,
+}
+
+static SIGNAL_PIPE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn interactive_signal_handler(sig: nix::libc::c_int) {
+    let fd = SIGNAL_PIPE_WRITE_FD.load(Ordering::Relaxed);
+    if fd < 0 {
+        return;
+    }
+    let tag: u8 = match sig {
+        nix::libc::SIGWINCH => b'W',
+        nix::libc::SIGINT => b'I',
+        nix::libc::SIGTERM => b'T',
+        nix::libc::SIGTSTP => b'Z',
+        nix::libc::SIGCONT => b'C',
+        _ => return,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "async-signal-safe 1-byte write to nonblocking self-pipe inside signal handler"
+    )]
+    // SAFETY: `write(2)` is POSIX async-signal-safe, `fd` is an open nonblocking pipe fd,
+    // and `&raw const tag` points to 1 readable byte on the stack.
+    let _ = unsafe { nix::libc::write(fd, (&raw const tag).cast(), 1) };
+}
+
+/// RAII self-pipe receiving `SIGWINCH`, `SIGINT`, `SIGTERM`, `SIGTSTP`, and `SIGCONT`
+/// without spawning threads or blocking inside signal handlers.
+pub struct SignalPipe {
+    read_fd: OwnedFd,
+    _write_fd: OwnedFd,
+    prev: [(Signal, SigAction); 5],
+}
+
+impl SignalPipe {
+    pub fn install() -> io::Result<Self> {
+        let (read_fd, write_fd) = make_nonblocking_cloexec_pipe()?;
+        let write_raw = write_fd.as_raw_fd();
+        SIGNAL_PIPE_WRITE_FD.store(write_raw, Ordering::SeqCst);
+
+        let action = SigAction::new(
+            SigHandler::Handler(interactive_signal_handler),
+            SaFlags::SA_RESTART,
+            SigSet::empty(),
+        );
+        let sigs = [
+            Signal::SIGWINCH,
+            Signal::SIGINT,
+            Signal::SIGTERM,
+            Signal::SIGTSTP,
+            Signal::SIGCONT,
+        ];
+        let mut prev_list = Vec::with_capacity(5);
+        for sig in sigs {
+            #[expect(
+                unsafe_code,
+                reason = "sigaction installs an async-signal-safe self-pipe writer"
+            )]
+            // SAFETY: `interactive_signal_handler` performs only async-signal-safe atomic load + write(2).
+            let old = unsafe { signal::sigaction(sig, &action) }.map_err(io::Error::from)?;
+            prev_list.push((sig, old));
+        }
+        let Ok(prev) = <[_; 5]>::try_from(prev_list) else {
+            return Err(io::Error::other("unexpected signal table length"));
+        };
+        Ok(Self {
+            read_fd,
+            _write_fd: write_fd,
+            prev,
+        })
+    }
+
+    #[must_use]
+    pub fn read_fd(&self) -> BorrowedFd<'_> {
+        self.read_fd.as_fd()
+    }
+
+    /// Reads all queued signals from the self-pipe without blocking.
+    pub fn drain_signals(&self) -> Vec<InteractiveSignal> {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 64];
+        loop {
+            match nix::unistd::read(&self.read_fd, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    for &b in buf.get(..n).unwrap_or(&[]) {
+                        match b {
+                            b'W' => out.push(InteractiveSignal::Winch),
+                            b'I' => out.push(InteractiveSignal::Int),
+                            b'T' => out.push(InteractiveSignal::Term),
+                            b'Z' => out.push(InteractiveSignal::Tstp),
+                            b'C' => out.push(InteractiveSignal::Cont),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Suspends the process via default `SIGTSTP` after the caller has restored
+    /// cooked `termios` and left alt-screen, then re-arms our `SIGTSTP` handler
+    /// once resumed by `SIGCONT`.
+    pub fn suspend_self() -> io::Result<()> {
+        let dfl = SigAction::new(SigHandler::SigDfl, SaFlags::empty(), SigSet::empty());
+        let handler = SigAction::new(
+            SigHandler::Handler(interactive_signal_handler),
+            SaFlags::SA_RESTART,
+            SigSet::empty(),
+        );
+        #[expect(
+            unsafe_code,
+            reason = "temporarily reset SIGTSTP to SIG_DFL so raise(SIGTSTP) stops cleanly"
+        )]
+        // SAFETY: `SIG_DFL` and `interactive_signal_handler` are valid signal dispositions.
+        unsafe {
+            signal::sigaction(Signal::SIGTSTP, &dfl).map_err(io::Error::from)?;
+            signal::raise(Signal::SIGTSTP).map_err(io::Error::from)?;
+            signal::sigaction(Signal::SIGTSTP, &handler).map_err(io::Error::from)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SignalPipe {
+    fn drop(&mut self) {
+        SIGNAL_PIPE_WRITE_FD.store(-1, Ordering::SeqCst);
+        for &(sig, ref old) in &self.prev {
+            #[expect(
+                unsafe_code,
+                reason = "restores previous process signal dispositions on guard drop"
+            )]
+            // SAFETY: `old` was returned by `sigaction` during `install()`.
+            let _ = unsafe { signal::sigaction(sig, old) };
+        }
     }
 }
 

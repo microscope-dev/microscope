@@ -71,6 +71,56 @@ const GHOSTTY_FORMATTER_FORMAT_PLAIN: c_int = 0;
 const GHOSTTY_COLOR_SCHEME_LIGHT: c_int = 0;
 const GHOSTTY_COLOR_SCHEME_DARK: c_int = 1;
 
+// GhosttyKeyAction
+const GHOSTTY_KEY_ACTION_PRESS: c_int = 1;
+
+// GhosttyMods
+pub const GHOSTTY_MODS_NONE: u16 = 0;
+pub const GHOSTTY_MODS_CTRL: u16 = 1 << 1;
+
+// GhosttyKey constants (exact values from ghostty/vt/key/event.h)
+pub const GHOSTTY_KEY_A: c_int = 20;
+pub const GHOSTTY_KEY_C: c_int = 22;
+pub const GHOSTTY_KEY_N: c_int = 33;
+pub const GHOSTTY_KEY_Q: c_int = 36;
+pub const GHOSTTY_KEY_Z: c_int = 45;
+pub const GHOSTTY_KEY_SLASH: c_int = 50;
+pub const GHOSTTY_KEY_ENTER: c_int = 58;
+pub const GHOSTTY_KEY_HOME: c_int = 71;
+pub const GHOSTTY_KEY_PAGE_DOWN: c_int = 73;
+pub const GHOSTTY_KEY_PAGE_UP: c_int = 74;
+pub const GHOSTTY_KEY_ARROW_DOWN: c_int = 75;
+pub const GHOSTTY_KEY_ARROW_LEFT: c_int = 76;
+pub const GHOSTTY_KEY_ARROW_RIGHT: c_int = 77;
+pub const GHOSTTY_KEY_ARROW_UP: c_int = 78;
+pub const GHOSTTY_KEY_ESCAPE: c_int = 120;
+
+// GhosttyMouseAction / GhosttyMouseButton / GhosttyMouseEncoderOption
+const GHOSTTY_MOUSE_ACTION_PRESS: c_int = 0;
+const GHOSTTY_MOUSE_ACTION_RELEASE: c_int = 1;
+const GHOSTTY_MOUSE_ACTION_MOTION: c_int = 2;
+const GHOSTTY_MOUSE_BUTTON_LEFT: c_int = 1;
+const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: c_int = 2;
+
+#[repr(C)]
+struct GhosttyMousePosition {
+    x: f32,
+    y: f32,
+}
+
+#[repr(C)]
+struct GhosttyMouseEncoderSize {
+    size: usize,
+    screen_width: u32,
+    screen_height: u32,
+    cell_width: u32,
+    cell_height: u32,
+    padding_top: u32,
+    padding_bottom: u32,
+    padding_right: u32,
+    padding_left: u32,
+}
+
 #[repr(C)]
 struct GhosttySysImage {
     width: u32,
@@ -195,6 +245,30 @@ type GhosttyFormatterNewFn = unsafe extern "C" fn(
 type GhosttyFormatterFormatAllocFn =
     unsafe extern "C" fn(*mut c_void, *const c_void, *mut *mut u8, *mut usize) -> c_int;
 type GhosttyFormatterFreeFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyKeyEncoderNewFn = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> c_int;
+type GhosttyKeyEncoderFreeFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyKeyEncoderSetoptFromTerminalFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+type GhosttyKeyEncoderEncodeFn =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut u8, usize, *mut usize) -> c_int;
+type GhosttyKeyEventNewFn = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> c_int;
+type GhosttyKeyEventFreeFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyKeyEventSetActionFn = unsafe extern "C" fn(*mut c_void, c_int);
+type GhosttyKeyEventSetKeyFn = unsafe extern "C" fn(*mut c_void, c_int);
+type GhosttyKeyEventSetModsFn = unsafe extern "C" fn(*mut c_void, u16);
+type GhosttyKeyEventSetUtf8Fn = unsafe extern "C" fn(*mut c_void, *const u8, usize);
+type GhosttyKeyEventSetUnshiftedCpFn = unsafe extern "C" fn(*mut c_void, u32);
+type GhosttyMouseEncoderNewFn = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> c_int;
+type GhosttyMouseEncoderFreeFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyMouseEncoderSetoptFn = unsafe extern "C" fn(*mut c_void, c_int, *const c_void);
+type GhosttyMouseEncoderSetoptFromTerminalFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
+type GhosttyMouseEncoderEncodeFn =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut u8, usize, *mut usize) -> c_int;
+type GhosttyMouseEventNewFn = unsafe extern "C" fn(*const c_void, *mut *mut c_void) -> c_int;
+type GhosttyMouseEventFreeFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyMouseEventSetActionFn = unsafe extern "C" fn(*mut c_void, c_int);
+type GhosttyMouseEventSetButtonFn = unsafe extern "C" fn(*mut c_void, c_int);
+type GhosttyMouseEventClearButtonFn = unsafe extern "C" fn(*mut c_void);
+type GhosttyMouseEventSetPositionFn = unsafe extern "C" fn(*mut c_void, GhosttyMousePosition);
 
 struct GhosttyVtApi {
     sys_set: GhosttySysSetFn,
@@ -217,6 +291,28 @@ struct GhosttyVtApi {
     formatter_new: GhosttyFormatterNewFn,
     formatter_format_alloc: GhosttyFormatterFormatAllocFn,
     formatter_free: GhosttyFormatterFreeFn,
+    key_encoder_new: GhosttyKeyEncoderNewFn,
+    key_encoder_free: GhosttyKeyEncoderFreeFn,
+    key_encoder_setopt_from_terminal: GhosttyKeyEncoderSetoptFromTerminalFn,
+    key_encoder_encode: GhosttyKeyEncoderEncodeFn,
+    key_event_new: GhosttyKeyEventNewFn,
+    key_event_free: GhosttyKeyEventFreeFn,
+    key_event_set_action: GhosttyKeyEventSetActionFn,
+    key_event_set_key: GhosttyKeyEventSetKeyFn,
+    key_event_set_mods: GhosttyKeyEventSetModsFn,
+    key_event_set_utf8: GhosttyKeyEventSetUtf8Fn,
+    key_event_set_unshifted_cp: GhosttyKeyEventSetUnshiftedCpFn,
+    mouse_encoder_new: GhosttyMouseEncoderNewFn,
+    mouse_encoder_free: GhosttyMouseEncoderFreeFn,
+    mouse_encoder_setopt: GhosttyMouseEncoderSetoptFn,
+    mouse_encoder_setopt_from_terminal: GhosttyMouseEncoderSetoptFromTerminalFn,
+    mouse_encoder_encode: GhosttyMouseEncoderEncodeFn,
+    mouse_event_new: GhosttyMouseEventNewFn,
+    mouse_event_free: GhosttyMouseEventFreeFn,
+    mouse_event_set_action: GhosttyMouseEventSetActionFn,
+    mouse_event_set_button: GhosttyMouseEventSetButtonFn,
+    mouse_event_clear_button: GhosttyMouseEventClearButtonFn,
+    mouse_event_set_position: GhosttyMouseEventSetPositionFn,
 }
 
 // SAFETY: `GhosttyVtApi` holds only read-only dlsym function pointers resolved once at process init.
@@ -327,6 +423,37 @@ fn api() -> &'static GhosttyVtApi {
             formatter_new: load_symbol(handle, "ghostty_formatter_terminal_new"),
             formatter_format_alloc: load_symbol(handle, "ghostty_formatter_format_alloc"),
             formatter_free: load_symbol(handle, "ghostty_formatter_free"),
+            key_encoder_new: load_symbol(handle, "ghostty_key_encoder_new"),
+            key_encoder_free: load_symbol(handle, "ghostty_key_encoder_free"),
+            key_encoder_setopt_from_terminal: load_symbol(
+                handle,
+                "ghostty_key_encoder_setopt_from_terminal",
+            ),
+            key_encoder_encode: load_symbol(handle, "ghostty_key_encoder_encode"),
+            key_event_new: load_symbol(handle, "ghostty_key_event_new"),
+            key_event_free: load_symbol(handle, "ghostty_key_event_free"),
+            key_event_set_action: load_symbol(handle, "ghostty_key_event_set_action"),
+            key_event_set_key: load_symbol(handle, "ghostty_key_event_set_key"),
+            key_event_set_mods: load_symbol(handle, "ghostty_key_event_set_mods"),
+            key_event_set_utf8: load_symbol(handle, "ghostty_key_event_set_utf8"),
+            key_event_set_unshifted_cp: load_symbol(
+                handle,
+                "ghostty_key_event_set_unshifted_codepoint",
+            ),
+            mouse_encoder_new: load_symbol(handle, "ghostty_mouse_encoder_new"),
+            mouse_encoder_free: load_symbol(handle, "ghostty_mouse_encoder_free"),
+            mouse_encoder_setopt: load_symbol(handle, "ghostty_mouse_encoder_setopt"),
+            mouse_encoder_setopt_from_terminal: load_symbol(
+                handle,
+                "ghostty_mouse_encoder_setopt_from_terminal",
+            ),
+            mouse_encoder_encode: load_symbol(handle, "ghostty_mouse_encoder_encode"),
+            mouse_event_new: load_symbol(handle, "ghostty_mouse_event_new"),
+            mouse_event_free: load_symbol(handle, "ghostty_mouse_event_free"),
+            mouse_event_set_action: load_symbol(handle, "ghostty_mouse_event_set_action"),
+            mouse_event_set_button: load_symbol(handle, "ghostty_mouse_event_set_button"),
+            mouse_event_clear_button: load_symbol(handle, "ghostty_mouse_event_clear_button"),
+            mouse_event_set_position: load_symbol(handle, "ghostty_mouse_event_set_position"),
         };
 
         // SAFETY: installs our process-global PNG decoder callback once at init.
@@ -693,6 +820,88 @@ sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
         cmd.spawn()
     }
 
+    /// Spawns `program` as a foreground job inside a non-orphaned controlling PTY
+    /// session (mirroring an interactive shell so `SIGTSTP` / `Ctrl-Z` genuinely
+    /// stops the child in the kernel until `SIGCONT` resumes it).
+    ///
+    /// Returns a [`JobControlled`] handle exposing the child PID and a zero-sleep
+    /// `wait_stopped()` method backed by `waitpid(..., WUNTRACED)` notifications.
+    pub fn spawn_job_controlled(
+        &self,
+        program: &Path,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> io::Result<JobControlled> {
+        const JOB_SCRIPT: &str = r"
+import fcntl, os, signal, subprocess, sys, termios
+ctrl_fd = int(sys.argv[1])
+os.setsid()
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+signal.signal(signal.SIGTTIN, signal.SIG_IGN)
+p = subprocess.Popen(sys.argv[2:], preexec_fn=lambda: os.setpgid(0, 0), close_fds=True)
+try:
+    os.setpgid(p.pid, p.pid)
+except OSError:
+    pass
+os.tcsetpgrp(0, p.pid)
+os.write(ctrl_fd, f'{p.pid}\n'.encode())
+while True:
+    _, st = os.waitpid(p.pid, os.WUNTRACED)
+    if os.WIFSTOPPED(st):
+        try:
+            os.write(ctrl_fd, b'STOPPED\n')
+        except OSError:
+            pass
+        continue
+    try:
+        os.close(ctrl_fd)
+    except OSError:
+        pass
+    sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
+";
+        let (r_fd, w_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
+        let w_raw = w_fd.as_raw_fd();
+        let slave_in = self.slave_keepalive.try_clone()?;
+        let slave_out = self.slave_keepalive.try_clone()?;
+        let slave_err = self.slave_keepalive.try_clone()?;
+
+        let mut cmd = Command::new("python3");
+        cmd.arg("-c")
+            .arg(JOB_SCRIPT)
+            .arg(w_raw.to_string())
+            .arg(program)
+            .args(args)
+            .stdin(Stdio::from(slave_in))
+            .stdout(Stdio::from(slave_out))
+            .stderr(Stdio::from(slave_err));
+        for &(k, v) in envs {
+            cmd.env(k, v);
+        }
+        // SAFETY: clears FD_CLOEXEC on `w_raw` in the freshly forked child so python3 inherits it.
+        unsafe {
+            cmd.pre_exec(move || {
+                let _ = nix::libc::fcntl(w_raw, nix::libc::F_SETFD, 0);
+                Ok(())
+            });
+        }
+        let child = cmd.spawn()?;
+        drop(w_fd);
+
+        let line = read_line_polled(&r_fd, Duration::from_secs(5))?;
+        let target_pid: u32 = line.trim().parse().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected child pid line: {line:?}"),
+            )
+        })?;
+        Ok(JobControlled {
+            child,
+            pid: target_pid,
+            ctrl_rx: r_fd,
+        })
+    }
+
     /// Feeds raw bytes directly into the virtual terminal state (e.g., to position
     /// the cursor at the bottom row before spawning a child).
     pub fn feed_vt(&mut self, bytes: &[u8]) {
@@ -872,6 +1081,234 @@ sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
             );
         }
         screen == 0
+    }
+
+    /// Returns `true` if DEC cursor visibility (`?25`) is currently enabled.
+    pub fn is_cursor_visible(&self) -> bool {
+        let api = api();
+        let mut visible = false;
+        // SAFETY: reads bool cursor visibility from `self.term`.
+        unsafe {
+            let _ = (api.terminal_get)(
+                self.term,
+                GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE,
+                (&raw mut visible).cast::<c_void>(),
+            );
+        }
+        visible
+    }
+
+    /// Returns the active Kitty keyboard protocol flags (`0` when popped/disabled).
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        let api = api();
+        let mut flags: u8 = 0;
+        // SAFETY: reads u8 kitty keyboard flags from `self.term`.
+        unsafe {
+            let _ = (api.terminal_get)(
+                self.term,
+                GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS,
+                (&raw mut flags).cast::<c_void>(),
+            );
+        }
+        flags
+    }
+
+    /// Returns `true` if any mouse tracking mode (`?1000`/`?1002`/`?1003`) is active.
+    pub fn mouse_tracking_active(&self) -> bool {
+        let api = api();
+        let mut active = false;
+        // SAFETY: reads bool mouse tracking state from `self.term`.
+        unsafe {
+            let _ = (api.terminal_get)(
+                self.term,
+                GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                (&raw mut active).cast::<c_void>(),
+            );
+        }
+        active
+    }
+
+    /// Zero-sleep wait loop: pumps the PTY master fd via `poll()` until `pred(self)`
+    /// returns `true` or `deadline` expires.
+    pub fn wait_until<F>(&mut self, mut pred: F, deadline: Duration) -> bool
+    where
+        F: FnMut(&Self) -> bool,
+    {
+        let start = Instant::now();
+        loop {
+            if pred(self) {
+                return true;
+            }
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return false;
+            }
+            let _ = self.pump_once(remaining.min(Duration::from_millis(25)));
+        }
+    }
+
+    /// Encodes a key press via `ghostty_key_encoder` configured from this terminal's
+    /// live Kitty keyboard / application-cursor modes and writes it to the PTY master.
+    pub fn send_key(&self, key: c_int, mods: u16, utf8: Option<&str>) -> io::Result<()> {
+        let api = api();
+        let mut encoder: *mut c_void = ptr::null_mut();
+        let mut event: *mut c_void = ptr::null_mut();
+        let mut buf = [0u8; 64];
+        let mut written: usize = 0;
+        // SAFETY: creates, configures, encodes, and frees libghostty-vt key encoder/event.
+        unsafe {
+            assert_eq!(
+                (api.key_encoder_new)(ptr::null(), &raw mut encoder),
+                GHOSTTY_SUCCESS
+            );
+            (api.key_encoder_setopt_from_terminal)(encoder, self.term);
+            assert_eq!(
+                (api.key_event_new)(ptr::null(), &raw mut event),
+                GHOSTTY_SUCCESS
+            );
+            (api.key_event_set_action)(event, GHOSTTY_KEY_ACTION_PRESS);
+            (api.key_event_set_key)(event, key);
+            (api.key_event_set_mods)(event, mods);
+            if let Some(text) = utf8 {
+                if let Some(ch) = text.chars().next() {
+                    (api.key_event_set_unshifted_cp)(event, u32::from(ch));
+                }
+                if mods == 0 {
+                    (api.key_event_set_utf8)(event, text.as_ptr(), text.len());
+                }
+            }
+            let rc = (api.key_encoder_encode)(
+                encoder,
+                event,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &raw mut written,
+            );
+            (api.key_event_free)(event);
+            (api.key_encoder_free)(encoder);
+            assert_eq!(rc, GHOSTTY_SUCCESS, "ghostty_key_encoder_encode failed");
+        }
+        if written > 0 {
+            self.write_input(&buf[..written])?;
+        }
+        Ok(())
+    }
+
+    /// Encodes a mouse motion or left-click event via `ghostty_mouse_encoder` using
+    /// this terminal's live SGR / SGR-Pixel (`?1016`) mode and writes it to the PTY.
+    pub fn send_mouse(&self, x_px: f32, y_px: f32, click: bool) -> io::Result<()> {
+        let api = api();
+        let mut encoder: *mut c_void = ptr::null_mut();
+        let mut event: *mut c_void = ptr::null_mut();
+        let size_cfg = GhosttyMouseEncoderSize {
+            size: std::mem::size_of::<GhosttyMouseEncoderSize>(),
+            screen_width: u32::from(self.cb_state.cols) * self.cb_state.cell_w_px,
+            screen_height: u32::from(self.cb_state.rows) * self.cb_state.cell_h_px,
+            cell_width: self.cb_state.cell_w_px,
+            cell_height: self.cb_state.cell_h_px,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        };
+
+        let actions: &[(c_int, Option<c_int>)] = if click {
+            &[
+                (GHOSTTY_MOUSE_ACTION_PRESS, Some(GHOSTTY_MOUSE_BUTTON_LEFT)),
+                (
+                    GHOSTTY_MOUSE_ACTION_RELEASE,
+                    Some(GHOSTTY_MOUSE_BUTTON_LEFT),
+                ),
+            ]
+        } else {
+            &[(GHOSTTY_MOUSE_ACTION_MOTION, None)]
+        };
+
+        // SAFETY: creates, configures, encodes, and frees libghostty-vt mouse encoder/event.
+        unsafe {
+            assert_eq!(
+                (api.mouse_encoder_new)(ptr::null(), &raw mut encoder),
+                GHOSTTY_SUCCESS
+            );
+            (api.mouse_encoder_setopt_from_terminal)(encoder, self.term);
+            (api.mouse_encoder_setopt)(
+                encoder,
+                GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                (&raw const size_cfg).cast::<c_void>(),
+            );
+            assert_eq!(
+                (api.mouse_event_new)(ptr::null(), &raw mut event),
+                GHOSTTY_SUCCESS
+            );
+            (api.mouse_event_set_position)(event, GhosttyMousePosition { x: x_px, y: y_px });
+            for &(action, button) in actions {
+                (api.mouse_event_set_action)(event, action);
+                if let Some(btn) = button {
+                    (api.mouse_event_set_button)(event, btn);
+                } else {
+                    (api.mouse_event_clear_button)(event);
+                }
+                let mut buf = [0u8; 64];
+                let mut written: usize = 0;
+                let rc = (api.mouse_encoder_encode)(
+                    encoder,
+                    event,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &raw mut written,
+                );
+                assert_eq!(rc, GHOSTTY_SUCCESS, "ghostty_mouse_encoder_encode failed");
+                if written > 0 {
+                    self.write_input(&buf[..written])?;
+                }
+            }
+            (api.mouse_event_free)(event);
+            (api.mouse_encoder_free)(encoder);
+        }
+        Ok(())
+    }
+
+    /// Resizes both the kernel PTY (`TIOCSWINSZ`) and `libghostty-vt` state (including
+    /// cell pixel DPI, e.g. `2x -> 1x`) and delivers `SIGWINCH` to `child_pid`.
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_px_x: u32, cell_px_y: u32, child_pid: u32) {
+        self.cb_state.cols = cols;
+        self.cb_state.rows = rows;
+        self.cb_state.cell_w_px = cell_px_x;
+        self.cb_state.cell_h_px = cell_px_y;
+
+        let ws = nix::libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: u16::try_from(u32::from(cols).saturating_mul(cell_px_x)).unwrap_or(u16::MAX),
+            ws_ypixel: u16::try_from(u32::from(rows).saturating_mul(cell_px_y)).unwrap_or(u16::MAX),
+        };
+        // SAFETY: updates PTY winsize, virtual terminal geometry, and notifies child with SIGWINCH.
+        unsafe {
+            assert_eq!(
+                (api().terminal_resize)(self.term, cols, rows, cell_px_x, cell_px_y),
+                GHOSTTY_SUCCESS
+            );
+            let _ = nix::libc::ioctl(
+                self.master.as_raw_fd(),
+                nix::libc::TIOCSWINSZ,
+                &raw const ws,
+            );
+            let pid = i32::try_from(child_pid).unwrap_or(0);
+            if pid > 0 {
+                let _ = nix::libc::kill(pid, nix::libc::SIGWINCH);
+            }
+        }
+    }
+
+    /// Sends a POSIX signal (such as `SIGTSTP`, `SIGCONT`, or `SIGINT`) to `child_pid`.
+    pub fn send_signal(child_pid: u32, sig: c_int) {
+        let pid = i32::try_from(child_pid).unwrap_or(0);
+        if pid > 0 {
+            // SAFETY: sends POSIX signal to a spawned child process owned by this test.
+            unsafe {
+                let _ = nix::libc::kill(pid, sig);
+            }
+        }
     }
 
     /// Formats the active screen as plain UTF-8 text via `ghostty_formatter_format_alloc`.
@@ -1090,6 +1527,84 @@ unsafe fn read_placement(
             height,
             rgba,
         })
+    }
+}
+
+/// Foreground job handle returned by [`HeadlessTerm::spawn_job_controlled`].
+pub struct JobControlled {
+    pub child: Child,
+    pub pid: u32,
+    ctrl_rx: OwnedFd,
+}
+
+impl JobControlled {
+    /// Waits (zero sleep, via `poll()`) until the session leader observes
+    /// `WIFSTOPPED` from `waitpid(pid, WUNTRACED)`, while pumping `term`.
+    pub fn wait_stopped(&self, term: &mut HeadlessTerm, deadline: Duration) -> bool {
+        let start = Instant::now();
+        let mut buf = Vec::new();
+        loop {
+            let _ = term.pump_once(Duration::from_millis(10));
+            let remaining = deadline.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return false;
+            }
+            let ms = u16::try_from(remaining.min(Duration::from_millis(25)).as_millis())
+                .unwrap_or(u16::MAX);
+            let mut fds = [PollFd::new(self.ctrl_rx.as_fd(), PollFlags::POLLIN)];
+            if let Ok(n) = nix::poll::poll(&mut fds, PollTimeout::from(ms))
+                && n > 0
+            {
+                let mut byte = [0u8; 1];
+                match nix::unistd::read(self.ctrl_rx.as_fd(), &mut byte) {
+                    Ok(1) => {
+                        if byte[0] == b'\n' {
+                            if buf == b"STOPPED" {
+                                return true;
+                            }
+                            buf.clear();
+                        } else {
+                            buf.push(byte[0]);
+                        }
+                    }
+                    Ok(0) => return false,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn read_line_polled(fd: &OwnedFd, deadline: Duration) -> io::Result<String> {
+    let start = Instant::now();
+    let mut out = Vec::new();
+    loop {
+        let remaining = deadline.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for job controller line",
+            ));
+        }
+        let ms =
+            u16::try_from(remaining.min(Duration::from_millis(50)).as_millis()).unwrap_or(u16::MAX);
+        let mut fds = [PollFd::new(fd.as_fd(), PollFlags::POLLIN)];
+        if let Ok(n) = nix::poll::poll(&mut fds, PollTimeout::from(ms))
+            && n > 0
+        {
+            let mut b = [0u8; 1];
+            match nix::unistd::read(fd.as_fd(), &mut b) {
+                Ok(1) => {
+                    if b[0] == b'\n' {
+                        return Ok(String::from_utf8_lossy(&out).into_owned());
+                    }
+                    out.push(b[0]);
+                }
+                Ok(0) => return Ok(String::from_utf8_lossy(&out).into_owned()),
+                Err(nix::errno::Errno::EINTR | nix::errno::Errno::EAGAIN) | Ok(_) => {}
+                Err(e) => return Err(io::Error::from(e)),
+            }
+        }
     }
 }
 

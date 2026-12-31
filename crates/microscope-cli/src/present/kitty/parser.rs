@@ -78,6 +78,7 @@ pub enum TermEvent {
 enum State {
     Ground,
     Esc,
+    Ss3,
     Csi,
     Apc,
     ApcEsc,
@@ -139,6 +140,12 @@ impl TerminalParser {
         }
     }
 
+    /// Returns `true` iff the parser is currently buffering a solitary `ESC` byte.
+    #[must_use]
+    pub const fn has_pending_esc(&self) -> bool {
+        matches!(self.state, State::Esc)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "byte-level VT state machine handles Ground/Esc/Csi/Apc/Dcs/Osc cleanly"
@@ -147,6 +154,9 @@ impl TerminalParser {
         match self.state {
             State::Ground => self.step_ground(b, out),
             State::Esc => match b {
+                b'O' => {
+                    self.state = State::Ss3;
+                }
                 b'[' => {
                     self.buf.clear();
                     self.seq_overflowed = false;
@@ -178,6 +188,23 @@ impl TerminalParser {
                     self.state = State::Ground;
                 }
             },
+            State::Ss3 => {
+                self.state = State::Ground;
+                if !self.in_paste {
+                    let key = match b {
+                        b'A' => Some(KeyEvent::Up),
+                        b'B' => Some(KeyEvent::Down),
+                        b'C' => Some(KeyEvent::Right),
+                        b'D' => Some(KeyEvent::Left),
+                        b'H' => Some(KeyEvent::Home),
+                        b'F' => Some(KeyEvent::End),
+                        _ => None,
+                    };
+                    if let Some(k) = key {
+                        out.push(TermEvent::Key(k));
+                    }
+                }
+            }
             State::Csi => {
                 if b == 0x1B {
                     // Aborted CSI followed by new ESC.
@@ -288,6 +315,7 @@ impl TerminalParser {
                     if let Some(slice) = self.utf8_buf.get(..self.utf8_len)
                         && let Ok(s) = std::str::from_utf8(slice)
                         && let Some(ch) = s.chars().next()
+                        && !ch.is_control()
                     {
                         out.push(TermEvent::Key(KeyEvent::Char(ch)));
                     }
@@ -420,12 +448,20 @@ fn parse_csi_event(final_byte: u8, params: &str) -> Option<TermEvent> {
     parse_csi_nav_or_focus(final_byte, params)
 }
 
+fn is_kitty_release_event(params: &str) -> bool {
+    params.split(';').nth(1).and_then(|m| m.split(':').nth(1)) == Some("3")
+}
+
 fn parse_csi_nav_or_focus(final_byte: u8, params: &str) -> Option<TermEvent> {
     if params.is_empty() && final_byte == b'I' {
         return Some(TermEvent::Focus(true));
     }
     if params.is_empty() && final_byte == b'O' {
         return Some(TermEvent::Focus(false));
+    }
+    // Filter key-release events under Kitty keyboard protocol (`CSI 1;1:3A`, `CSI 5;1:3~`, etc.).
+    if is_kitty_release_event(params) {
+        return None;
     }
     let key = match final_byte {
         b'A' => KeyEvent::Up,
@@ -473,10 +509,10 @@ fn parse_sgr_mouse(rest: &str, pressed: bool) -> Option<MouseEvent> {
     let is_wheel = (btn & 64) != 0;
     let is_motion = (btn & 32) != 0;
     let kind = if is_wheel {
-        if button == 0 {
-            MouseKind::WheelUp
-        } else {
-            MouseKind::WheelDown
+        match button {
+            0 => MouseKind::WheelUp,
+            1 => MouseKind::WheelDown,
+            _ => return None,
         }
     } else if is_motion {
         MouseKind::Move(button)
@@ -494,30 +530,51 @@ fn parse_sgr_mouse(rest: &str, pressed: bool) -> Option<MouseEvent> {
 }
 
 fn parse_kitty_key_u(params: &str) -> Option<KeyEvent> {
+    // Ignore key-release events (`:3` event type in Kitty keyboard protocol);
+    // allow press (`:1` or omitted) and repeat (`:2`).
+    if is_kitty_release_event(params) {
+        return None;
+    }
     let mut parts = params.split(';');
     let key_part = parts.next()?;
-    let cp_str = key_part.split(':').next()?;
-    let cp: u32 = cp_str.parse().ok()?;
+    let mut key_sub = key_part.split(':');
+    let base_cp: u32 = key_sub.next()?.parse().ok()?;
+    let shifted_cp: Option<u32> = key_sub.next().and_then(|s| s.parse().ok());
+
     let mod_part = parts.next().and_then(|m| m.split(':').next());
     let mods: u32 = mod_part
         .and_then(|m| m.parse::<u32>().ok())
         .map_or(0, |m| m.saturating_sub(1));
-    // Ignore key-release events (`:3` event type in Kitty keyboard protocol).
-    if let Some(m) = params.split(';').nth(1)
-        && m.split(':').nth(1) == Some("3")
-    {
+
+    let shift = (mods & 1) != 0;
+    let alt = (mods & 2) != 0;
+    let ctrl = (mods & 4) != 0;
+    let super_key = (mods & 8) != 0;
+    if alt || super_key {
         return None;
     }
-    let ctrl = (mods & 4) != 0;
+    let cp = if shift && !ctrl {
+        shifted_cp.unwrap_or(base_cp)
+    } else {
+        base_cp
+    };
+
     match cp {
-        13 => Some(KeyEvent::Enter),
+        13 | 57_414 => Some(KeyEvent::Enter),
         27 => Some(KeyEvent::Esc),
         127 | 8 => Some(KeyEvent::Backspace),
         9 => Some(KeyEvent::Tab),
+        // Filter Kitty Private Use Area functional/modifier codepoints (U+E000..=U+F8FF).
+        0xE000..=0xF8FF => None,
         _ => {
             let ch = char::from_u32(cp)?;
+            if ch.is_control() {
+                return None;
+            }
             if ctrl && ch.is_ascii_alphabetic() {
                 Some(KeyEvent::Ctrl(ch.to_ascii_lowercase()))
+            } else if shift && !ctrl && shifted_cp.is_none() && ch.is_ascii_lowercase() {
+                Some(KeyEvent::Char(ch.to_ascii_uppercase()))
             } else {
                 Some(KeyEvent::Char(ch))
             }

@@ -125,6 +125,22 @@ impl ProtocolEngine {
         &self.owned_ids
     }
 
+    /// Allocates and tracks a new high-byte owned image ID for alt-screen rendering.
+    pub fn alloc_owned_id(&mut self) -> u32 {
+        self.alloc_id()
+    }
+
+    /// Marks `id` as the currently in-flight image awaiting a matching `FrameAck`.
+    pub const fn set_inflight_id(&mut self, id: Option<u32>) {
+        self.inflight_id = id;
+    }
+
+    /// Returns the currently negotiated theme (updated live by `?2031h` `CSI ? 997 n`).
+    #[must_use]
+    pub const fn theme(&self) -> ThemeMode {
+        self.theme
+    }
+
     /// Returns resolved capabilities once probing completes successfully.
     #[must_use]
     pub const fn capabilities(&self) -> Option<TerminalCaps> {
@@ -204,6 +220,12 @@ impl ProtocolEngine {
         parsed.into_iter().map(EngineEvent::Input).collect()
     }
 
+    /// Returns `true` iff the streaming parser is currently holding a solitary `ESC` byte.
+    #[must_use]
+    pub const fn has_pending_esc(&self) -> bool {
+        self.parser.has_pending_esc()
+    }
+
     /// Encodes an inline scrollback frame using the negotiated format (`f=100` PNG or
     /// `f=32,o=z` zlib RGBA8), clamping `desired_rows` to `ws_row.saturating_sub(1)`.
     ///
@@ -270,6 +292,9 @@ impl ProtocolEngine {
                 if width_px > 0 && height_px > 0 {
                     self.cell_px = Some((width_px, height_px));
                 }
+                if matches!(self.probe, ProbeState::Done(_)) {
+                    out.push(EngineEvent::Input(ev));
+                }
             }
             TermEvent::AreaPixelSize {
                 height_px,
@@ -277,6 +302,9 @@ impl ProtocolEngine {
             } => {
                 if width_px > 0 && height_px > 0 {
                     self.area_px = Some((width_px, height_px));
+                }
+                if matches!(self.probe, ProbeState::Done(_)) {
+                    out.push(EngineEvent::Input(ev));
                 }
             }
             TermEvent::Decrqm { mode: 1016, value } => {
@@ -288,6 +316,9 @@ impl ProtocolEngine {
                 } else {
                     ThemeMode::Light
                 };
+                if matches!(self.probe, ProbeState::Done(_)) {
+                    out.push(EngineEvent::Input(ev));
+                }
             }
             TermEvent::KittyKeyboardFlags(_) => {
                 self.kitty_keyboard = true;

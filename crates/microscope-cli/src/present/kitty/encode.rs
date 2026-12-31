@@ -200,6 +200,144 @@ pub fn encode_inline_park_below(rows: u16) -> Vec<u8> {
     format!("\x1b[{rows}B\r").into_bytes()
 }
 
+/// Anchors an alt-screen full-frame Kitty graphics placement at row 1, col 1 (`CSI 1;1H`).
+#[must_use]
+pub fn encode_alt_frame(
+    id: u32,
+    format: KittyFormat,
+    width: u32,
+    height: u32,
+    cols: u16,
+    rows: u16,
+    payload: &[u8],
+) -> Vec<u8> {
+    let apc = encode_transmit_apc(id, format, width, height, cols, rows, payload);
+    let mut out = Vec::with_capacity(8 + apc.len());
+    out.extend_from_slice(b"\x1b[1;1H");
+    out.extend_from_slice(&apc);
+    out
+}
+
+/// Encodes the interactive alt-screen entry sequence.
+///
+/// Enables `?1049h` (alt-screen), `?25l` (hide cursor), `?2004h` (bracketed paste),
+/// `?1004h` (focus), `?2031h` (theme notifications), `?1003h` + `?1006h`
+/// (+ `?1016h` when pixel mouse was probed), and `CSI > 1 u` (Kitty keyboard).
+#[must_use]
+pub fn encode_enter_alt_modes(pixel_mouse: bool, kitty_keyboard: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96);
+    out.extend_from_slice(
+        b"\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1004h\x1b[?2031h\x1b[?1003h\x1b[?1006h",
+    );
+    if pixel_mouse {
+        out.extend_from_slice(b"\x1b[?1016h");
+    }
+    if kitty_keyboard {
+        out.extend_from_slice(b"\x1b[>1u");
+    }
+    out.extend_from_slice(b"\x1b[2J\x1b[1;1H");
+    out
+}
+
+/// Encodes the strict reverse-order teardown sequence:
+/// deletes owned Kitty placements, pops Kitty keyboard, disables mouse/theme/focus/paste,
+/// restores cursor visibility, and leaves alt-screen.
+#[must_use]
+pub fn encode_leave_alt_modes(
+    pixel_mouse: bool,
+    kitty_keyboard: bool,
+    owned_ids: &[u32],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(owned_ids.len() * 24 + 96);
+    for &id in owned_ids {
+        out.extend_from_slice(&encode_delete_id(id));
+    }
+    if kitty_keyboard {
+        out.extend_from_slice(b"\x1b[<u");
+    }
+    if pixel_mouse {
+        out.extend_from_slice(b"\x1b[?1016l");
+    }
+    out.extend_from_slice(
+        b"\x1b[?1006l\x1b[?1003l\x1b[?2031l\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[?1049l",
+    );
+    out
+}
+
+/// Conservative display-cell width estimate for terminal status strip clamping
+/// (counts wide CJK / Emoji blocks as 2 cells; combined with `DECAWM` off).
+const fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    if cp < 0x1100 {
+        return 1;
+    }
+    if matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Truncates `text` safely to at most `max_cols` terminal display cells.
+fn truncate_cols(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    let clean = sanitize_terminal_text(text);
+    let mut out = String::with_capacity(clean.len().min(max_cols * 4));
+    let mut used = 0usize;
+    for ch in clean.chars() {
+        let w = char_display_width(ch);
+        if used + w > max_cols {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
+}
+
+/// Encodes 1–2 sanitized plain-text readout rows below the interactive chart.
+///
+/// Strips all C0/C1/ESC control bytes, disables `DECAWM` auto-wrap (`?7l`) while
+/// writing the bottom rows, and clamps display width to `cols` so the readout can
+/// never inject escape sequences or scroll the alt-screen viewport.
+#[must_use]
+pub fn encode_status_strip(
+    chart_rows: u16,
+    cols: u16,
+    line1: &str,
+    line2: Option<&str>,
+) -> Vec<u8> {
+    let max_cols = usize::from(cols);
+    let row1 = chart_rows.saturating_add(1);
+    let mut out = Vec::with_capacity(max_cols * 2 + 80);
+    let clean1 = truncate_cols(line1, max_cols);
+    out.extend_from_slice(b"\x1b[?7l");
+    out.extend_from_slice(format!("\x1b[{row1};1H\x1b[2K\x1b[0m{clean1}").as_bytes());
+    if let Some(l2) = line2 {
+        let row2 = row1.saturating_add(1);
+        let clean2 = truncate_cols(l2, max_cols);
+        out.extend_from_slice(format!("\x1b[{row2};1H\x1b[2K\x1b[2m{clean2}\x1b[0m").as_bytes());
+    }
+    out.extend_from_slice(b"\x1b[?7h");
+    out
+}
+
 /// Strips all C0 (`0x00..=0x1F`), DEL (`0x7F`), C1 (`U+0080..=U+009F`), and ESC (`0x1B`)
 /// control characters from untrusted symbols, logs, and captions before writing to a TTY.
 #[must_use]

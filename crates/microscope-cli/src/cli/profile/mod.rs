@@ -2,6 +2,7 @@ mod args;
 mod calls;
 pub(super) mod diagnostics;
 mod hw_counters;
+mod interactive;
 pub(super) mod json;
 pub mod load;
 mod notes;
