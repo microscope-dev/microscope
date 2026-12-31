@@ -368,6 +368,15 @@ build-static PROFILE="debug" *ARGS: web-build
     ! (readelf -lW "$binary" | grep -q INTERP || readelf -dW "$binary" | grep -q NEEDED) || { echo "error: $binary links dynamically" >&2; exit 1; }
     echo "$binary (static-PIE, musl $MICROSCOPE_MUSL_VERSION)"
 
+# Build a release `microscope` binary with the embedded web UI.
+[group('core')]
+[script]
+build-release *ARGS: web-build
+    cargo build --release --locked --bin microscope "$@"
+    if [[ "$(uname -s)" == Darwin ]]; then
+        ./scripts/sign.sh --debugger ./target/release/microscope >/dev/null
+    fi
+
 # Build a stripped, signed release binary on macOS arm64 and audit that only Apple system dylibs are linked.
 [group('core')]
 [script]

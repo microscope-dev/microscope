@@ -476,6 +476,10 @@ fn note_stack_move<P: LiveTraceOps>(
     }
 
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(unused_variables, reason = "only recorded")
+    )]
     if let Some(task) =
         inferior
             .traps
