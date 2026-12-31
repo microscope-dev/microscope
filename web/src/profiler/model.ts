@@ -64,6 +64,14 @@ export interface Summary {
   zoneSites: { name: string; label: boolean; count: number; total: number }[];
 }
 
+export interface ExactFunctions {
+  key: Uint32Array;
+  own: Float64Array;
+  total: Float64Array;
+  baseOwn: Float64Array | null;
+  baseTotal: Float64Array | null;
+}
+
 /**
  * A call tree in preorder, as profileTree's binary columns: own and total (f64), key and
  * depth (u32), and for a diff the base's own and total (f64): 24 or 40 bytes a node.
@@ -79,6 +87,8 @@ export interface CallTree {
   baseOwn: Float64Array | null;
   baseTotal: Float64Array | null;
   baseWeight: number | null;
+  /** Exact unpruned per-function totals emitted before `[other]` folding, when provided. */
+  functions?: ExactFunctions | null;
 }
 
 export function decodeTree(answer: TreeAnswer, payload: Uint8Array): CallTree {

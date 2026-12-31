@@ -99,9 +99,18 @@ export interface Frame {
   inclusive: number;
   baseline?: number;
 }
+export interface FunctionTotal {
+  index: number;
+  name: string;
+  self: number;
+  inclusive: number;
+  baseline?: number;
+}
 export interface Tree extends Coverage {
   kind: "tree";
   frames: Frame[];
+  /** Exact unpruned per-function totals from the server before `[other]` folding, when present. */
+  functions?: FunctionTotal[];
   unit: string;
 }
 export type Result = Rows | Tree;

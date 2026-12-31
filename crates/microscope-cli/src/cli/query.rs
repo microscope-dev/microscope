@@ -613,34 +613,65 @@ fn format_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) -> Str
     }
 
     // (own, total, base_own, base_total)
+    // Prefer exact unpruned per-function totals computed before `[other]` folding when provided.
     let mut by_fn: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
-    let mut stack: Vec<String> = Vec::new();
-    for i in 0..key_idx.len() {
-        let d = usize::try_from(depth.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-        stack.truncate(d);
-        let k = usize::try_from(key_idx.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-        let name = key_name(k);
-        let own_v = own.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-        let tot_v = total.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-        let b_own_v = base_own
-            .as_ref()
-            .and_then(|arr| arr.get(i))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let b_tot_v = base_total
-            .as_ref()
-            .and_then(|arr| arr.get(i))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let recursive = stack.iter().any(|ancestor| ancestor == &name);
-        let entry = by_fn.entry(name.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
-        entry.0 += own_v;
-        entry.2 += b_own_v;
-        if !recursive {
+    if let (Some(fn_keys), Some(fn_own), Some(fn_total)) = (
+        resp.get("fnKey").and_then(Value::as_array),
+        resp.get("fnOwn").and_then(Value::as_array),
+        resp.get("fnTotal").and_then(Value::as_array),
+    ) {
+        let fn_base_own = resp.get("fnBaseOwn").and_then(Value::as_array);
+        let fn_base_total = resp.get("fnBaseTotal").and_then(Value::as_array);
+        for i in 0..fn_keys.len().min(fn_own.len()).min(fn_total.len()) {
+            let k =
+                usize::try_from(fn_keys.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+            let name = key_name(k);
+            let own_v = fn_own.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let tot_v = fn_total.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let b_own_v = fn_base_own
+                .and_then(|arr| arr.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let b_tot_v = fn_base_total
+                .and_then(|arr| arr.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let entry = by_fn.entry(name).or_insert((0.0, 0.0, 0.0, 0.0));
+            entry.0 += own_v;
             entry.1 += tot_v;
+            entry.2 += b_own_v;
             entry.3 += b_tot_v;
         }
-        stack.push(name);
+    } else {
+        let mut stack: Vec<String> = Vec::new();
+        for i in 0..key_idx.len() {
+            let d = usize::try_from(depth.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+            stack.truncate(d);
+            let k =
+                usize::try_from(key_idx.get(i).and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+            let name = key_name(k);
+            let own_v = own.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let tot_v = total.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+            let b_own_v = base_own
+                .as_ref()
+                .and_then(|arr| arr.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let b_tot_v = base_total
+                .as_ref()
+                .and_then(|arr| arr.get(i))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let recursive = stack.iter().any(|ancestor| ancestor == &name);
+            let entry = by_fn.entry(name.clone()).or_insert((0.0, 0.0, 0.0, 0.0));
+            entry.0 += own_v;
+            entry.2 += b_own_v;
+            if !recursive {
+                entry.1 += tot_v;
+                entry.3 += b_tot_v;
+            }
+            stack.push(name);
+        }
     }
 
     let mut rows: Vec<(String, f64, f64, f64, f64)> = by_fn
@@ -1330,5 +1361,42 @@ mod tests {
         let msg = super::super::cloud::extract_error(body);
         assert!(msg.contains("unknown breakdown dimension"), "{msg}");
         assert!(msg.contains("nope.dim"), "{msg}");
+    }
+
+    #[test]
+    fn format_flame_prefers_exact_unpruned_function_totals_over_folded_tree() {
+        // Folded flame tree lost 60% of `hot_leaf` into `[other]`, but exact fn* arrays retain 100%.
+        let flame = json!({
+            "weight": 1_000_000_000.0,
+            "samples": 100,
+            "unit": "nanoseconds",
+            "keys": [
+                { "name": "main" },
+                { "name": "hot_leaf" },
+                { "name": "[other]" },
+                { "name": "folded_only" }
+            ],
+            "own": [0.0, 200_000_000.0, 800_000_000.0],
+            "total": [1_000_000_000.0, 200_000_000.0, 800_000_000.0],
+            "key": [0, 1, 2],
+            "depth": [0, 1, 1],
+            "fnKey": [1, 3, 0],
+            "fnOwn": [700_000_000.0, 300_000_000.0, 0.0],
+            "fnTotal": [700_000_000.0, 300_000_000.0, 1_000_000_000.0],
+            "blocks": 1,
+            "locked": false
+        });
+        let flat = format_flame(&flame, false, 10, 0.5);
+        assert!(flat.contains("70.00%   70.00%  hot_leaf"), "{flat}");
+        assert!(flat.contains("30.00%   30.00%  folded_only"), "{flat}");
+        assert!(!flat.contains("[other]"), "{flat}");
+
+        let mut agg = BTreeMap::new();
+        assert!(crate::telemetry_cli::commands::accumulate_flame_samples(
+            &flame, &mut agg
+        ));
+        assert_eq!(agg.get("hot_leaf").map(|v| v.1), Some(700_000_000.0));
+        assert_eq!(agg.get("folded_only").map(|v| v.1), Some(300_000_000.0));
+        assert!(!agg.contains_key("[other]"));
     }
 }

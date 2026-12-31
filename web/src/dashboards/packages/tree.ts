@@ -25,6 +25,18 @@ function functions(tree: Tree, compare: boolean) {
   const cached = cache.get(tree);
   if (cached) return cached;
   const change = (f: FunctionCost) => Math.abs(f.inclusive - f.baseline);
+  if (tree.functions) {
+    const exact: FunctionCost[] = tree.functions.map((f) => ({
+      index: f.index,
+      name: f.name,
+      self: f.self,
+      inclusive: f.inclusive,
+      baseline: f.baseline ?? 0,
+    }));
+    const sorted = exact.toSorted((a, b) => (compare ? change(b) - change(a) : b.self - a.self));
+    cache.set(tree, sorted);
+    return sorted;
+  }
   const score = (index: number) => {
     const f = tree.frames[index];
     if (!f) return 0;

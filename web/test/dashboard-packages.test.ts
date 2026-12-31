@@ -485,3 +485,59 @@ test("custom Wasm plugin files refuse imports, empty modules, and invalid names"
   });
   expect(ok.map((p) => p.id)).toEqual(["pool", "team/routes"]);
 });
+
+test("functions and comparison marks prefer exact unpruned totals over folded [other] frames", () => {
+  const tree = {
+    kind: "tree" as const,
+    unit: "nanoseconds",
+    truncated: false,
+    frames: [
+      {
+        key: "main",
+        name: "main",
+        parent: null,
+        depth: 0,
+        self: 0,
+        inclusive: 1000,
+        baseline: 1000,
+      },
+      {
+        key: "main/hot",
+        name: "hot",
+        parent: 0,
+        depth: 1,
+        self: 200,
+        inclusive: 200,
+        baseline: 100,
+      },
+      {
+        key: "main/[other]",
+        name: "[other]",
+        parent: 0,
+        depth: 1,
+        self: 800,
+        inclusive: 800,
+        baseline: 900,
+      },
+    ],
+    functions: [
+      { index: 1, name: "hot", self: 700, inclusive: 700, baseline: 200 },
+      { index: -1, name: "folded_only", self: 300, inclusive: 300, baseline: 800 },
+      { index: 0, name: "main", self: 0, inclusive: 1000, baseline: 1000 },
+    ],
+  };
+  const fnRows = prepare("functions", tree, 400, 0, 120);
+  expect(fnRows.input.rows).toEqual([
+    { name: "hot", self: 700, inclusive: 700 },
+    { name: "folded_only", self: 300, inclusive: 300 },
+    { name: "main", self: 0, inclusive: 1000 },
+  ]);
+  expect(fnRows.indices).toEqual([1, -1, 0]);
+
+  const cmpRows = prepare("comparison", tree, 400, 0, 120);
+  expect(cmpRows.input.rows).toEqual([
+    { name: "hot", self: 700, inclusive: 700, baseline: 200 },
+    { name: "folded_only", self: 300, inclusive: 300, baseline: 800 },
+    { name: "main", self: 0, inclusive: 1000, baseline: 1000 },
+  ]);
+});

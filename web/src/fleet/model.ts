@@ -266,6 +266,31 @@ function flameOf(body: Record<string, unknown>, numbers: Numbers): FleetFlame {
   // A baseline is optional, but when it is there it covers every node.
   const maybe = (value: Float64Array | null, name: string) =>
     value === null ? null : column(value, name);
+  const fnKey = numbers.ints("fnKey");
+  let functions: CallTree["functions"] = null;
+  if (fnKey !== null) {
+    const fnCount = fnKey.length;
+    const fnCol = <T extends { length: number }>(value: T | null, name: string): T => {
+      if (value === null || value.length !== fnCount) {
+        throw new Error(`the flame's ${name} does not hold ${fnCount} functions`);
+      }
+      return value;
+    };
+    const maybeFn = (value: Float64Array | null, name: string) =>
+      value === null ? null : fnCol(value, name);
+    for (const k of fnKey) {
+      if (k >= keys.length) {
+        throw new Error(`a flame function names key ${k} of ${keys.length}`);
+      }
+    }
+    functions = {
+      key: fnKey,
+      own: fnCol(numbers.floats("fnOwn"), "fnOwn"),
+      total: fnCol(numbers.floats("fnTotal"), "fnTotal"),
+      baseOwn: maybeFn(numbers.floats("fnBaseOwn"), "fnBaseOwn"),
+      baseTotal: maybeFn(numbers.floats("fnBaseTotal"), "fnBaseTotal"),
+    };
+  }
   const tree: CallTree = {
     count,
     own: column(numbers.floats("own"), "own"),
@@ -277,6 +302,7 @@ function flameOf(body: Record<string, unknown>, numbers: Numbers): FleetFlame {
     baseOwn: maybe(numbers.floats("baseOwn"), "baseOwn"),
     baseTotal: maybe(numbers.floats("baseTotal"), "baseTotal"),
     baseWeight: need(nullable(num), body.baseWeight ?? null, "baseWeight"),
+    functions,
   };
   for (const key of tree.key) {
     if (key >= keys.length) {

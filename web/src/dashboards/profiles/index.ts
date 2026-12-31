@@ -263,6 +263,8 @@ export function createProfiles() {
     const keys = tree.keys.map(({ name, kind, module, file, line }) =>
       JSON.stringify([name, kind, module, file, line]),
     );
+    const bestFrameForKey = new Int32Array(tree.keys.length).fill(-1);
+    const bestScoreForKey = new Float64Array(tree.keys.length).fill(-1);
     for (let i = 0; i < tree.count; i += 1) {
       const depth = tree.depth[i] ?? 0;
       if (depth > ancestors.length) throw new Error("Missing parent in profile tree.");
@@ -278,9 +280,27 @@ export function createProfiles() {
         inclusive: tree.total[i] ?? 0,
       };
       if (tree.baseTotal) frame.baseline = tree.baseTotal[i] ?? 0;
+      const score = tree.baseTotal ? Math.abs(frame.inclusive - (frame.baseline ?? 0)) : frame.self;
+      if (score > (bestScoreForKey[key] ?? -1)) {
+        bestScoreForKey[key] = score;
+        bestFrameForKey[key] = i;
+      }
       ancestors.push(i);
       result.frames.push(frame);
       current.set(frame, analysis);
+    }
+    if (tree.functions) {
+      const { key: fnKey, own: fnOwn, total: fnTotal, baseTotal: fnBaseTotal } = tree.functions;
+      result.functions = Array.from({ length: fnKey.length }, (_, i) => {
+        const k = fnKey[i] ?? 0;
+        const row = {
+          index: bestFrameForKey[k] ?? -1,
+          name: tree.keys[k]?.name ?? "Unknown",
+          self: fnOwn[i] ?? 0,
+          inclusive: fnTotal[i] ?? 0,
+        };
+        return fnBaseTotal ? { ...row, baseline: fnBaseTotal[i] ?? 0 } : row;
+      });
     }
     return result;
   }
