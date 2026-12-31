@@ -509,8 +509,9 @@ pub struct ReportArgs {
     )]
     pub(super) disassemble: Option<String>,
 
-    /// Symbol name to disassemble in the --base profile when a function was
-    /// renamed or changed template/namespace between before and after.
+    /// Requires --disassemble and --base. Symbol name to disassemble in the
+    /// --base profile when a function was renamed or changed template/namespace
+    /// between before and after.
     #[arg(
         long = "base-symbol",
         value_name = "SYMBOL",
@@ -535,7 +536,8 @@ pub struct ReportArgs {
     #[arg(long, value_name = "FILTER", help_heading = "View")]
     pub(super) syscall_filter: Option<String>,
 
-    /// With --syscalls, a table of the calls and their sites instead.
+    /// Requires --syscalls (or --syscall-filter). Print a table of system calls
+    /// and their sites instead of the call log.
     #[arg(long, help_heading = "View")]
     pub(super) summary: bool,
 
@@ -594,7 +596,7 @@ pub struct ReportArgs {
     #[arg(long, conflicts_with = "lines", help_heading = "Stack shaping")]
     pub(super) fold_inlines: bool,
 
-    /// With --tree, nest each function's callers under it, out to the
+    /// Requires --tree. Nest each function's callers under it, out to the
     /// outermost frame: with --focus, the callers of that function only.
     #[arg(
         long,
@@ -644,7 +646,7 @@ pub struct ReportArgs {
     )]
     pub(super) min_percent: f64,
 
-    /// Limit call-tree output to at most N levels below each root (`0` shows only roots).
+    /// Requires --tree. Limit call-tree output to at most N levels below each root (`0` shows only roots).
     #[arg(long, value_name = "N", requires = "tree", help_heading = "Output")]
     pub(super) max_depth: Option<usize>,
 

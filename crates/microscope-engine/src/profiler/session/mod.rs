@@ -1101,6 +1101,8 @@ fn settings(
         ),
         ("source", options.source.to_string()),
         ("recorder", microscope_debuginfo::SOURCES_DIGEST.to_owned()),
+        ("recorder version", crate::VERSION.to_owned()),
+        ("recorder build", crate::BUILD_ID.to_owned()),
         ("weight", options.source.unit().to_owned()),
         ("stack bytes", stack_bytes.to_string()),
         ("stack copy", stack_copy),

@@ -1067,3 +1067,53 @@ fn base_diff_single_run_warning_and_repeated_run_spread() {
             && !clean.contains("within run-to-run variance")
     );
 }
+
+#[test]
+fn build_id_separates_reader_and_recorder_and_reports_unknown_for_legacy() {
+    let dir = std::env::temp_dir().join(format!("microscope-build-id-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Legacy capture with no recorder version/build metadata.
+    let mut legacy = CaptureFixture::new();
+    legacy.sample_stack(&["work"], 1_000_000);
+    let legacy_path = write_profile_file(legacy, &dir, "legacy.usprof");
+
+    // Capture recorded by a distinct earlier build.
+    let mut recorded = CaptureFixture::new();
+    recorded.setting("recorder version", "0.0.9");
+    recorded.setting("recorder build", "deadbeefcafe");
+    recorded.sample_stack(&["work"], 1_000_000);
+    let recorded_path = write_profile_file(recorded, &dir, "recorded.usprof");
+
+    let run_json = |path: &std::path::Path| -> serde_json::Value {
+        let args = parse_report(&["microscope", path.to_str().unwrap(), "--json"]);
+        let mut out = Vec::new();
+        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
+            .unwrap();
+        serde_json::from_slice(&out).unwrap()
+    };
+
+    let legacy_doc = run_json(&legacy_path);
+    assert_eq!(legacy_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(legacy_doc["reader_build_id"], microscope_engine::BUILD_ID);
+    assert_eq!(legacy_doc["metadata"]["recorder_version"], "unknown");
+    assert_eq!(legacy_doc["metadata"]["recorder_build_id"], "unknown");
+
+    let recorded_doc = run_json(&recorded_path);
+    assert_eq!(recorded_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(recorded_doc["reader_build_id"], microscope_engine::BUILD_ID);
+    assert_eq!(recorded_doc["metadata"]["recorder_version"], "0.0.9");
+    assert_eq!(
+        recorded_doc["metadata"]["recorder_build_id"],
+        "deadbeefcafe"
+    );
+
+    // CLI --version includes both semantic version and build ID.
+    let cmd = crate::args::command(clap::ColorChoice::Never);
+    let ver = cmd.get_version().expect("CLI version");
+    assert!(ver.contains(microscope_engine::VERSION), "{ver}");
+    assert!(ver.contains(microscope_engine::BUILD_ID), "{ver}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

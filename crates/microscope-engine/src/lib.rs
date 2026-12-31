@@ -72,6 +72,20 @@ mod test_scratch;
 pub use backend::syscall_engines;
 #[doc(hidden)]
 pub use backend::unsafe_parts;
+
+/// Semantic release version of this Microscope build.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Reproducible build identifier (Git revision or `MICROSCOPE_BUILD_ID`, or `"unknown"`).
+pub const BUILD_ID: &str = env!("MICROSCOPE_RESOLVED_BUILD_ID");
+
+/// Human-readable version string including the build identifier.
+pub const VERSION_WITH_BUILD: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("MICROSCOPE_RESOLVED_BUILD_ID"),
+    ")"
+);
 pub use fuzz::*;
 pub use handle::DebuggerHandle;
 pub use protocol::RuntimeEvalResult;

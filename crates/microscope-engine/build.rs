@@ -6,10 +6,90 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
+    emit_build_id(&manifest);
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("linux") => bpf_programs(&manifest, &out),
         Ok("macos") => macos_preload(&manifest, &out),
         _ => {}
+    }
+}
+
+fn emit_build_id(manifest: &Path) {
+    println!("cargo::rerun-if-env-changed=MICROSCOPE_BUILD_ID");
+    if let Ok(explicit) = std::env::var("MICROSCOPE_BUILD_ID") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            println!("cargo::rustc-env=MICROSCOPE_RESOLVED_BUILD_ID={trimmed}");
+            return;
+        }
+    }
+
+    let repo_root = manifest.parent().and_then(Path::parent).unwrap_or(manifest);
+    let git_entry = repo_root.join(".git");
+    if let Some(git_dir) = resolve_git_dir(&git_entry) {
+        let head = git_dir.join("HEAD");
+        if head.exists() {
+            println!("cargo::rerun-if-changed={}", head.display());
+            if let Ok(contents) = std::fs::read_to_string(&head)
+                && let Some(reference) = contents.trim().strip_prefix("ref: ")
+            {
+                let ref_path = git_dir.join(reference);
+                if ref_path.exists() {
+                    println!("cargo::rerun-if-changed={}", ref_path.display());
+                }
+            }
+        }
+        let packed = git_dir.join("packed-refs");
+        if packed.exists() {
+            println!("cargo::rerun-if-changed={}", packed.display());
+        }
+        let index = git_dir.join("index");
+        if index.exists() {
+            println!("cargo::rerun-if-changed={}", index.display());
+        }
+    }
+
+    let build_id = git_build_id(repo_root).unwrap_or_else(|| "unknown".to_owned());
+    println!("cargo::rustc-env=MICROSCOPE_RESOLVED_BUILD_ID={build_id}");
+}
+
+fn resolve_git_dir(git_entry: &Path) -> Option<PathBuf> {
+    if git_entry.is_dir() {
+        return Some(git_entry.to_path_buf());
+    }
+    let text = std::fs::read_to_string(git_entry).ok()?;
+    let rel = text.trim().strip_prefix("gitdir:")?.trim();
+    let path = PathBuf::from(rel);
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        git_entry.parent().map(|parent| parent.join(path))
+    }
+}
+
+fn git_build_id(repo_root: &Path) -> Option<String> {
+    let rev = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let sha = String::from_utf8(rev.stdout).ok()?.trim().to_owned();
+    if sha.is_empty() {
+        return None;
+    }
+    let dirty = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["status", "--porcelain", "--untracked-files=no"])
+        .output()
+        .ok()
+        .is_some_and(|out| out.status.success() && !out.stdout.is_empty());
+    if dirty {
+        Some(format!("{sha}-dirty"))
+    } else {
+        Some(sha)
     }
 }
 

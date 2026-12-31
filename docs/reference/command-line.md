@@ -641,11 +641,11 @@ microscope profile [OPTIONS] [FILE]
 - `--tree`: Show the call tree instead of the most expensive functions.
 - `--focus <SYMBOL>`: Show this function's callers and callees; --tree shows its subtree. With --syscalls, only the calls whose stack passes through it.
 - `--disassemble <SYMBOL>`: Show profile-annotated disassembly for SYMBOL, in the syntax of [disassembly] syntax. Where the processor tags the instructions it samples, they divide SYMBOL's time by how long each stalled (AMD IBS), or with `--event cycles` by how often each was tagged.
-- `--base-symbol <SYMBOL>`: Symbol name to disassemble in the --base profile when a function was renamed or changed template/namespace between before and after.
+- `--base-symbol <SYMBOL>`: Requires --disassemble and --base. Symbol name to disassemble in the --base profile when a function was renamed or changed template/namespace between before and after.
 - `--waits`: Show where snapshots found tasks and threads, each weighted by the time it stands for, rather than the CPU samples.
 - `--syscalls`: Print the system calls the recording kept, in the order they returned.
 - `--syscall-filter <FILTER>`: Print only the system calls FILTER keeps: `trace=openat status=failed`, with expressions separated by spaces. Implies --syscalls.
-- `--summary`: With --syscalls, a table of the calls and their sites instead.
+- `--summary`: Requires --syscalls (or --syscall-filter). Print a table of system calls and their sites instead of the call log.
 
 **Filter**
 
@@ -663,7 +663,7 @@ microscope profile [OPTIONS] [FILE]
   - `native`: The native frames each thread ran.
 - `--lines`: Tell frames apart by their lines, not only their functions.
 - `--fold-inlines`: Count each inlined function as part of the function it was inlined into. On by default for code with line tables only, unless --focus is given.
-- `--invert`: With --tree, nest each function's callers under it, out to the outermost frame: with --focus, the callers of that function only.
+- `--invert`: Requires --tree. Nest each function's callers under it, out to the outermost frame: with --focus, the callers of that function only.
 - `--rewrite-symbol <FROM=TO>`: Rewrite symbol names with FROM=TO regex substitution before aggregating, focusing, disassembling, or diffing (repeatable; escape `=` in FROM as `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g. `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
 - `--exact-symbols`: Disable automatic pairing of compiler-generated anonymous symbol suffixes (Zig `__anon_*`/`__struct_*`, Rust `::h*`, LLVM `.llvm.*`) in `--base` diffs.
 - `--merge <SYMBOL>`: Remove this function from every stack and add its time to its caller.
@@ -675,7 +675,7 @@ microscope profile [OPTIONS] [FILE]
 
 - `--limit <N>`: Show this many functions, call sites of system calls, messages, and threads that ran zones. Default: `20`.
 - `--min-percent <PERCENT>`: Hide call-tree nodes (or --disassemble blocks) below this percentage of the total (or of the focused/disassembled symbol's total). Pass `0` with `--disassemble` to show every block and disable collapsing cold stretches. Default: `1`.
-- `--max-depth <N>`: Limit call-tree output to at most N levels below each root (`0` shows only roots).
+- `--max-depth <N>`: Requires --tree. Limit call-tree output to at most N levels below each root (`0` shows only roots).
 - `--json`: Print the report as JSON.
 - `--pprof <FILE>`: Export the profile as a gzipped pprof protobuf (use `-` for stdout).
 
@@ -1357,12 +1357,14 @@ microscope help [OPTIONS] [COMMAND]...
 **Options**
 
 - `--json`: Print the command, its options, and its subcommands as JSON.
+- `--depth <N>`: Limit JSON nesting depth (for example `--depth 1` prints a compact command index without nested option trees). Requires `--json`.
 
 Examples:
 
 ```text
 microscope help record
 microscope help auth login
+microscope help --json --depth 1
 microscope help --json
 microscope help record --json
 ```

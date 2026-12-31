@@ -29,7 +29,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 #[derive(Parser)]
 #[command(
     name = "microscope",
-    version,
+    version = microscope_engine::VERSION_WITH_BUILD,
     about = "Debug, profile, and query the telemetry of Linux and macOS programs",
     after_help = EXIT_CODES,
     subcommand_value_name = "COMMAND",
@@ -65,7 +65,7 @@ pub enum Tool {
     Web(crate::web::WebArgs),
 
     /// Serve the Debug Adapter Protocol to an editor.
-    #[command(version)]
+    #[command(version = microscope_engine::VERSION_WITH_BUILD)]
     Dap(dap::DapArgs),
 
     /// Query or follow logs and events.
@@ -564,6 +564,7 @@ const HELP_EXAMPLES: &str = "\
 Examples:
   microscope help record
   microscope help auth login
+  microscope help --json --depth 1
   microscope help --json
   microscope help record --json";
 
@@ -579,6 +580,11 @@ pub struct HelpArgs {
     /// Print the command, its options, and its subcommands as JSON.
     #[arg(long)]
     pub json: bool,
+
+    /// Limit JSON nesting depth (for example `--depth 1` prints a compact
+    /// command index without nested option trees). Requires `--json`.
+    #[arg(long, value_name = "N", requires = "json")]
+    pub depth: Option<usize>,
 }
 
 pub fn command(color: clap::ColorChoice) -> clap::Command {

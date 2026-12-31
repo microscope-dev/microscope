@@ -57,6 +57,8 @@ const fn is_zero(value: &u64) -> bool {
 #[derive(Debug, Serialize)]
 pub struct ProfileReportData {
     pub schema_version: u32,
+    pub reader_version: String,
+    pub reader_build_id: String,
     pub metadata: JsonMetadata,
     pub hardware_counters: HardwareCounters,
     pub functions: Vec<JsonFunction>,
@@ -185,6 +187,8 @@ pub struct TruncationCount {
 pub struct JsonMetadata {
     pub program: String,
     pub source: &'static str,
+    pub recorder_version: String,
+    pub recorder_build_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -729,6 +733,14 @@ fn metadata(profile: &Profile, ctx: MetadataContext<'_>) -> JsonMetadata {
             Source::Samples => "samples",
             Source::Waits => "waits",
         },
+        recorder_version: profile
+            .setting("recorder version")
+            .unwrap_or("unknown")
+            .to_owned(),
+        recorder_build_id: profile
+            .setting("recorder build")
+            .unwrap_or("unknown")
+            .to_owned(),
         command,
         argv,
         samples,
@@ -1217,6 +1229,8 @@ impl ProfileReportData {
 
         Ok(Self {
             schema_version: SCHEMA_VERSION,
+            reader_version: microscope_engine::VERSION.to_owned(),
+            reader_build_id: microscope_engine::BUILD_ID.to_owned(),
             metadata: meta,
             hardware_counters: hw,
             functions,

@@ -66,16 +66,86 @@ pub fn root_template(command: &Command, groups: &[(&str, &[&str])]) -> String {
 
 /// A command, its options, and its subcommands as JSON, for a reader that
 /// wants the whole command line in one call. The command must be built.
+#[allow(
+    dead_code,
+    reason = "kept as compatibility wrapper over describe_with_depth"
+)]
 pub fn describe(command: &Command) -> serde_json::Value {
-    let mut described = describe_command(command, &[]);
+    describe_with_depth(command, None)
+}
+
+/// Like [`describe`], optionally limiting nesting depth for compact command discovery.
+///
+/// With `max_depth = Some(1)`, returns a compact command index (schema version,
+/// CLI version, build ID, command names, short descriptions, and the syntax to
+/// request full details) while omitting nested option trees.
+pub fn describe_with_depth(command: &Command, max_depth: Option<usize>) -> serde_json::Value {
+    let mut described = match max_depth {
+        None => describe_command(command, &[]),
+        Some(depth) => describe_compact(command, depth),
+    };
     if let Some(object) = described.as_object_mut() {
         object.insert("schema_version".to_owned(), 1.into());
-        if let Some(version) = command.get_version() {
-            object.insert("version".to_owned(), version.into());
+        object.insert("version".to_owned(), microscope_engine::VERSION.into());
+        object.insert("build_id".to_owned(), microscope_engine::BUILD_ID.into());
+        if let Some(depth) = max_depth {
+            object.insert("depth".to_owned(), depth.into());
+            object.insert(
+                "detail_syntax".to_owned(),
+                "microscope help <COMMAND> --json".into(),
+            );
         }
     }
 
     described
+}
+
+fn detail_command(command: &Command) -> String {
+    let full = command.get_bin_name().unwrap_or_else(|| command.get_name());
+    let path = full
+        .strip_prefix("microscope")
+        .map(str::trim)
+        .unwrap_or(full);
+    if path.is_empty() {
+        "microscope help --json".to_owned()
+    } else {
+        format!("microscope help {path} --json")
+    }
+}
+
+fn describe_compact(command: &Command, remaining_depth: usize) -> serde_json::Value {
+    let text = |styled: Option<&clap::builder::StyledStr>| {
+        styled.map(ToString::to_string).unwrap_or_default()
+    };
+    let subcommands: Vec<&Command> = command
+        .get_subcommands()
+        .filter(|sub| !sub.is_hide_set())
+        .collect();
+    let mut map = serde_json::Map::new();
+    map.insert("name".to_owned(), command.get_name().into());
+    map.insert(
+        "command".to_owned(),
+        command
+            .get_bin_name()
+            .unwrap_or_else(|| command.get_name())
+            .into(),
+    );
+    map.insert("about".to_owned(), text(command.get_about()).into());
+    map.insert("detail_command".to_owned(), detail_command(command).into());
+    if remaining_depth > 0 && !subcommands.is_empty() {
+        map.insert(
+            "commands".to_owned(),
+            serde_json::Value::Array(
+                subcommands
+                    .into_iter()
+                    .map(|sub| describe_compact(sub, remaining_depth - 1))
+                    .collect(),
+            ),
+        );
+    } else if !subcommands.is_empty() {
+        map.insert("has_subcommands".to_owned(), true.into());
+    }
+    serde_json::Value::Object(map)
 }
 
 fn describe_command(command: &Command, inherited: &[&clap::Id]) -> serde_json::Value {
@@ -260,5 +330,54 @@ mod tests {
 
         let escaped = ["microscope", "program", "--", "--color", "always"].map(OsString::from);
         assert_eq!(color_choice(&escaped), ColorChoice::Auto);
+    }
+
+    #[test]
+    fn compact_json_help_depth_1_fits_in_8_kib_and_omits_option_trees() {
+        let mut root = crate::args::command(ColorChoice::Never);
+        root.build();
+        let compact = describe_with_depth(&root, Some(1));
+        let rendered = serde_json::to_string_pretty(&compact).expect("serialize compact help");
+        assert!(
+            rendered.len() <= 8192,
+            "compact help --depth 1 was {} bytes (limit 8192)",
+            rendered.len()
+        );
+        assert_eq!(compact["schema_version"], 1);
+        assert_eq!(compact["version"], microscope_engine::VERSION);
+        assert_eq!(compact["build_id"], microscope_engine::BUILD_ID);
+        assert_eq!(compact["detail_syntax"], "microscope help <COMMAND> --json");
+        assert!(compact.get("options").is_none());
+        let commands = compact["commands"].as_array().expect("commands array");
+        assert!(commands.iter().any(|c| c["name"] == "record"));
+        assert!(commands.iter().any(|c| c["name"] == "profile"));
+        for cmd in commands {
+            assert!(
+                cmd.get("options").is_none(),
+                "nested options omitted: {cmd}"
+            );
+            assert!(cmd.get("detail_command").is_some());
+        }
+
+        // Full help remains compatible and exposes --summary prerequisite text.
+        let full = describe(&root);
+        let profile = full["commands"]
+            .as_array()
+            .expect("full commands")
+            .iter()
+            .find(|c| c["name"] == "profile")
+            .expect("profile command");
+        let summary_opt = profile["options"]
+            .as_array()
+            .expect("profile options")
+            .iter()
+            .find(|o| o["name"] == "--summary")
+            .expect("--summary option");
+        assert!(
+            summary_opt["help"]
+                .as_str()
+                .is_some_and(|h| h.contains("--syscalls")),
+            "expected --summary help to state --syscalls prerequisite: {summary_opt}"
+        );
     }
 }

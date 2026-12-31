@@ -380,9 +380,9 @@ fn run_help(args: &HelpArgs, color: Option<ColorChoice>) -> Result<bool> {
     }
 
     if args.json {
-        cli::print(&serde_json::to_string_pretty(&cli::help::describe(
-            command,
-        ))?)?;
+        cli::print(&serde_json::to_string_pretty(
+            &cli::help::describe_with_depth(command, args.depth),
+        )?)?;
     } else {
         command.print_long_help()?;
     }
