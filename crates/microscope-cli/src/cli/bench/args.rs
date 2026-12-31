@@ -11,6 +11,7 @@ use super::super::profile::duration;
 const BENCH_EXAMPLES: &str = "\
 Examples:
   microscope bench --baseline ./before --candidate ./after -- --input fixture.bin
+  microscope bench --baseline './my dir/before' --candidate './my dir/after' -- --input 'my fixture.bin'
   microscope bench --baseline ./before --candidate ./after --warmup 3 --repeat 30 --cpu 2 -- --input fixture.bin
   microscope bench --baseline ./before --candidate ./after --check-output --profile -- --input fixture.bin
   microscope bench --baseline ./before --candidate ./opt1 --candidate ./opt2 --json -- --input fixture.bin
@@ -22,6 +23,17 @@ Exit codes:
   4  invalid measurement (crash, timeout, unexpected exit status, failed output check)
   5  inconclusive evidence (interval crosses threshold or too few usable pairs)
   6  measured regression (Slower verdict)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairOrderList(pub Vec<super::stats::PairOrder>);
+
+impl std::str::FromStr for PairOrderList {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        super::stats::parse_order_list(raw).map(Self)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BenchEnvVar {
@@ -59,12 +71,15 @@ fn non_negative_threshold(text: &str) -> Result<f64, String> {
 #[derive(Debug, clap::Args)]
 #[command(after_help = BENCH_EXAMPLES)]
 pub struct BenchArgs {
-    /// Baseline executable (or command string) to compare against.
+    /// Path to (or PATH-resolved name of) the baseline executable. Executed
+    /// directly without shell evaluation; pass shared arguments after `--`.
     #[arg(long, value_name = "PROGRAM", help_heading = "Targets")]
     pub baseline: String,
 
-    /// Candidate executable (or command string) to evaluate against baseline.
-    /// Repeat `--candidate` to compare multiple candidates against the same baseline.
+    /// Path to (or PATH-resolved name of) a candidate executable. Executed
+    /// directly without shell evaluation; repeat `--candidate` to compare
+    /// multiple candidates against the same baseline and pass shared arguments
+    /// after `--`.
     #[arg(
         long,
         value_name = "PROGRAM",
@@ -73,7 +88,8 @@ pub struct BenchArgs {
     )]
     pub candidate: Vec<String>,
 
-    /// Shared arguments passed to both baseline and candidate after `--`.
+    /// Shared arguments passed verbatim to both baseline and candidate after
+    /// `--` (no implicit shell splitting or glob expansion).
     #[arg(last = true, value_name = "ARG", help_heading = "Targets")]
     pub args: Vec<String>,
 
@@ -195,7 +211,7 @@ pub struct BenchArgs {
         conflicts_with = "replay_order",
         help_heading = "Measurement"
     )]
-    pub order: Option<String>,
+    pub order: Option<PairOrderList>,
 
     /// Path to a prior `microscope bench --json` file whose pair order should be replayed.
     #[arg(

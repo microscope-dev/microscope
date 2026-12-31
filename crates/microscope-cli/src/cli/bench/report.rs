@@ -23,6 +23,44 @@ pub struct ExecutableIdentity {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PhaseFailure {
+    pub phase: &'static str,
+    pub build: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i32>,
+    pub timed_out: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BuildCalibration {
+    pub build: String,
+    pub command: String,
+    pub achieved_wall_ns: u64,
+    pub met_target: bool,
+    pub shortfall_ns: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CalibrationSummary {
+    pub target_ns: u64,
+    pub chosen_work_count: u64,
+    pub max_work_count: u64,
+    pub capped: bool,
+    pub shortfall: bool,
+    pub builds: Vec<BuildCalibration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BenchEnvironmentMeta {
     pub cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +82,8 @@ pub struct BenchEnvironmentMeta {
     pub declared_work_per_invocation: Option<u64>,
     pub work_count_per_pair_side: u64,
     pub warmup_per_build: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<CalibrationSummary>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,9 +92,12 @@ pub struct ProfileDeltaRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_name: Option<String>,
     pub status: &'static str,
-    pub before_own_ns: u64,
-    pub after_own_ns: u64,
-    pub delta_own_ns: i128,
+    pub before_own_ns: f64,
+    pub after_own_ns: f64,
+    pub delta_own_ns: f64,
+    pub raw_before_own_ns: u64,
+    pub raw_after_own_ns: u64,
+    pub raw_delta_own_ns: i128,
     pub share_before_pct: f64,
     pub share_after_pct: f64,
     pub sampled_estimate: bool,
@@ -62,16 +105,59 @@ pub struct ProfileDeltaRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileExplanation {
-    pub baseline_profile: String,
-    pub candidate_profile: String,
+    pub available: bool,
+    pub status: &'static str,
+    pub phase: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<PhaseFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_profile: Option<String>,
     pub unit: String,
     pub work_denominator: u64,
-    pub total_before_ns: u64,
-    pub total_after_ns: u64,
-    pub total_delta_ns: i128,
+    pub total_before_ns: f64,
+    pub total_after_ns: f64,
+    pub total_delta_ns: f64,
+    pub raw_total_before_ns: u64,
+    pub raw_total_after_ns: u64,
+    pub raw_total_delta_ns: i128,
     pub unmatched_symbols: usize,
-    pub note: &'static str,
+    pub note: String,
     pub top_changes: Vec<ProfileDeltaRow>,
+}
+
+impl ProfileExplanation {
+    pub(crate) fn unavailable(work_denominator: u64, failure: PhaseFailure) -> Self {
+        let denom = work_denominator.max(1);
+        let note = format!(
+            "Follow-up profile explanation unavailable (phase: {}, build: {}): {}",
+            failure.phase, failure.build, failure.detail
+        );
+        Self {
+            available: false,
+            status: "unavailable",
+            phase: "profile",
+            failure: Some(failure),
+            baseline_profile: None,
+            candidate_profile: None,
+            unit: if denom > 1 {
+                "nanoseconds per unit".to_owned()
+            } else {
+                "nanoseconds".to_owned()
+            },
+            work_denominator: denom,
+            total_before_ns: 0.0,
+            total_after_ns: 0.0,
+            total_delta_ns: 0.0,
+            raw_total_before_ns: 0,
+            raw_total_after_ns: 0,
+            raw_total_delta_ns: 0,
+            unmatched_symbols: 0,
+            note,
+            top_changes: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +166,8 @@ pub struct CandidateBenchReport {
     pub candidate: ExecutableIdentity,
     pub stats: PairedComparisonStats,
     pub pairs: Vec<PairObservation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub phase_failures: Vec<PhaseFailure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_explanation: Option<ProfileExplanation>,
 }
@@ -91,6 +179,8 @@ pub struct BenchReport {
     pub reader_build_id: String,
     pub baseline: ExecutableIdentity,
     pub environment: BenchEnvironmentMeta,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub phase_failures: Vec<PhaseFailure>,
     pub candidates: Vec<CandidateBenchReport>,
     pub overall_verdict: Verdict,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,7 +191,7 @@ pub struct BenchReport {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "share percentages need f64 precision"
+    reason = "normalized per-unit costs and share percentages require f64 precision"
 )]
 pub(crate) fn explain_profile_diff(
     base: &Profile,
@@ -111,6 +201,7 @@ pub(crate) fn explain_profile_diff(
     work_denominator: u64,
 ) -> ProfileExplanation {
     let denom = work_denominator.max(1);
+    let denom_f = denom as f64;
     let query = Query {
         source: Source::Samples,
         look: Look::Code,
@@ -118,28 +209,11 @@ pub(crate) fn explain_profile_diff(
     };
     let base_keys = base.keys(Granularity::Function);
     let cand_keys = cand.keys(Granularity::Function);
-    let mut base_costs = base_keys.functions(&query);
-    let mut cand_costs = cand_keys.functions(&query);
+    let base_costs = base_keys.functions(&query);
+    let cand_costs = cand_keys.functions(&query);
 
-    let div = |v: u64| {
-        if denom <= 1 {
-            v
-        } else {
-            u64::try_from((u128::from(v) + u128::from(denom) / 2) / u128::from(denom))
-                .unwrap_or(u64::MAX)
-        }
-    };
-    base_costs.weight = div(base_costs.weight);
-    for row in &mut base_costs.rows {
-        row.own = div(row.own);
-        row.total = div(row.total);
-    }
-    cand_costs.weight = div(cand_costs.weight);
-    for row in &mut cand_costs.rows {
-        row.own = div(row.own);
-        row.total = div(row.total);
-    }
-
+    // Always diff, filter, and rank on unrounded raw nanosecond weights so
+    // large `--work` denominators never truncate sub-nanosecond symbols to 0.
     let mut paired = symbol_norm::pair_normalized_diffs(
         diff_costs((&cand_keys, &cand_costs), (&base_keys, &base_costs)),
         &cand_keys,
@@ -188,13 +262,19 @@ pub(crate) fn explain_profile_diff(
                     None,
                 ),
             };
+            let raw_delta = i128::from(row.own) - i128::from(row.base_own);
+            let before_norm = row.base_own as f64 / denom_f;
+            let after_norm = row.own as f64 / denom_f;
             top_changes.push(ProfileDeltaRow {
                 function,
                 base_name,
                 status,
-                before_own_ns: row.base_own,
-                after_own_ns: row.own,
-                delta_own_ns: i128::from(row.own) - i128::from(row.base_own),
+                before_own_ns: before_norm,
+                after_own_ns: after_norm,
+                delta_own_ns: after_norm - before_norm,
+                raw_before_own_ns: row.base_own,
+                raw_after_own_ns: row.own,
+                raw_delta_own_ns: raw_delta,
                 share_before_pct: row.base_own as f64 * 100.0 / base_total,
                 share_after_pct: row.own as f64 * 100.0 / cand_total,
                 sampled_estimate: true,
@@ -202,35 +282,83 @@ pub(crate) fn explain_profile_diff(
         }
     }
 
+    let raw_total_before = base_costs.weight;
+    let raw_total_after = cand_costs.weight;
+    let total_before_ns = raw_total_before as f64 / denom_f;
+    let total_after_ns = raw_total_after as f64 / denom_f;
     ProfileExplanation {
-        baseline_profile: base_path.to_string_lossy().into_owned(),
-        candidate_profile: cand_path.to_string_lossy().into_owned(),
-        unit: "nanoseconds".to_owned(),
+        available: true,
+        status: "available",
+        phase: "profile",
+        failure: None,
+        baseline_profile: Some(base_path.to_string_lossy().into_owned()),
+        candidate_profile: Some(cand_path.to_string_lossy().into_owned()),
+        unit: if denom > 1 {
+            "nanoseconds per unit".to_owned()
+        } else {
+            "nanoseconds".to_owned()
+        },
         work_denominator: denom,
-        total_before_ns: base_costs.weight,
-        total_after_ns: cand_costs.weight,
-        total_delta_ns: i128::from(cand_costs.weight) - i128::from(base_costs.weight),
+        total_before_ns,
+        total_after_ns,
+        total_delta_ns: total_after_ns - total_before_ns,
+        raw_total_before_ns: raw_total_before,
+        raw_total_after_ns: raw_total_after,
+        raw_total_delta_ns: i128::from(raw_total_after) - i128::from(raw_total_before),
         unmatched_symbols,
-        note: "Follow-up profiles were recorded in a separate phase after timing; function costs are sampled estimates ranked by absolute own-cost change.",
+        note: "Follow-up profiles were recorded in a separate phase after timing; function costs are sampled estimates ranked by absolute own-cost change.".to_owned(),
         top_changes,
     }
 }
 
 pub(crate) fn fmt_ns(ns: f64) -> String {
-    if ns >= 1_000_000_000.0 {
-        format!("{:.3} s", ns / 1e9)
-    } else if ns >= 1_000_000.0 {
-        format!("{:.2} ms", ns / 1e6)
-    } else if ns >= 1_000.0 {
-        format!("{:.1} us", ns / 1e3)
-    } else {
-        format!("{ns:.0} ns")
+    let abs = ns.abs();
+    if abs == 0.0 {
+        return "0 ns".to_owned();
     }
+    let sign = if ns.is_sign_negative() { "-" } else { "" };
+    if abs >= 1_000_000_000.0 {
+        format!("{sign}{:.3} s", abs / 1e9)
+    } else if abs >= 1_000_000.0 {
+        format!("{sign}{:.2} ms", abs / 1e6)
+    } else if abs >= 1_000.0 {
+        format!("{sign}{:.1} us", abs / 1e3)
+    } else if abs >= 10.0 {
+        if (abs - abs.round()).abs() < 1e-6 {
+            format!("{sign}{abs:.0} ns")
+        } else {
+            format!("{sign}{abs:.2} ns")
+        }
+    } else if abs >= 1e-4 {
+        format!("{sign}{abs:.5} ns")
+    } else {
+        format!("{sign}{abs:.3e} ns")
+    }
+}
+
+fn format_phase_failure(failure: &PhaseFailure) -> String {
+    let mut parts = vec![format!("phase {}", failure.phase), failure.build.clone()];
+    if let Some(round) = failure.round {
+        parts.push(format!("round {round}"));
+    }
+    if let Some(inv) = failure.invocation {
+        parts.push(format!("invocation {inv}"));
+    }
+    if failure.timed_out {
+        parts.push("timed out".to_owned());
+    } else if let Some(sig) = failure.signal {
+        parts.push(format!("signal {sig}"));
+    } else if let Some(code) = failure.exit_code
+        && code != 0
+    {
+        parts.push(format!("exit {code}"));
+    }
+    format!("{} — {}", parts.join(", "), failure.detail)
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "formats summary header, per-candidate tables, verdicts, and optional profile diff"
+    reason = "formats summary header, calibration details, per-candidate tables, verdicts, and follow-up profile status"
 )]
 pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
     writeln!(
@@ -260,12 +388,47 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
         "Workload check    {}",
         report.environment.workload_equivalence
     )?;
-    if report.environment.work_count_per_pair_side > 1 {
+    if let Some(cal) = &report.environment.calibration {
+        #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
+        let target = fmt_ns(cal.target_ns as f64);
+        writeln!(
+            out,
+            "Calibration       work_count={} (target >= {target} for fastest build{})",
+            cal.chosen_work_count,
+            if cal.capped {
+                format!(", capped at {}", cal.max_work_count)
+            } else if cal.shortfall {
+                ", short of target".to_owned()
+            } else {
+                String::new()
+            }
+        )?;
+        for b in &cal.builds {
+            #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
+            let achieved = fmt_ns(b.achieved_wall_ns as f64);
+            if b.met_target {
+                writeln!(out, "  {:<14}  {} (met target)", b.build, achieved)?;
+            } else {
+                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
+                let short = fmt_ns(b.shortfall_ns as f64);
+                writeln!(out, "  {:<14}  {} (shortfall: {short})", b.build, achieved)?;
+            }
+        }
+        if let Some(note) = &cal.note {
+            writeln!(out, "  Note: {note}")?;
+        }
+    } else if report.environment.work_count_per_pair_side > 1 {
         writeln!(
             out,
             "Calibrated batch  {} sequential invocations per pair side ({})",
             report.environment.work_count_per_pair_side, report.environment.startup_note
         )?;
+    }
+    if !report.phase_failures.is_empty() {
+        writeln!(out, "Phase failures:")?;
+        for failure in &report.phase_failures {
+            writeln!(out, "  - {}", format_phase_failure(failure))?;
+        }
     }
     writeln!(out)?;
 
@@ -360,6 +523,9 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
             s.threshold_pct
         )?;
         writeln!(out, "Basis                    {}", s.verdict_reason)?;
+        for failure in &cand.phase_failures {
+            writeln!(out, "  Failed phase: {}", format_phase_failure(failure))?;
+        }
         if s.invalid_pairs > 0 {
             for pair in cand.pairs.iter().filter(|p| !p.usable).take(5) {
                 if let Some(reason) = &pair.exclusion_reason {
@@ -369,40 +535,44 @@ pub fn write_text(report: &BenchReport, out: &mut impl Write) -> Result<()> {
         }
         if let Some(exp) = &cand.profile_explanation {
             writeln!(out)?;
-            writeln!(
-                out,
-                "Follow-up profile diff (saved: {} vs {}):",
-                exp.baseline_profile, exp.candidate_profile
-            )?;
-            writeln!(out, "  {}", exp.note)?;
-            let mut ptable = crate::present::table::Table::new(vec![
-                crate::present::table::Column::right("before"),
-                crate::present::table::Column::right("after"),
-                crate::present::table::Column::right("delta"),
-                crate::present::table::Column::right("share"),
-                crate::present::table::Column::left("function (sampled estimate)"),
-            ]);
-            for row in &exp.top_changes {
-                let sign = if row.delta_own_ns < 0 { "-" } else { "+" };
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-                let delta_abs = fmt_ns(row.delta_own_ns.unsigned_abs() as f64);
-                #[expect(clippy::cast_precision_loss, reason = "display nanoseconds")]
-                ptable.row(vec![
-                    fmt_ns(row.before_own_ns as f64),
-                    fmt_ns(row.after_own_ns as f64),
-                    format!("{sign}{delta_abs}"),
-                    format!(
-                        "{:.1}% -> {:.1}%",
-                        row.share_before_pct, row.share_after_pct
-                    ),
-                    if row.status == "changed" {
-                        row.function.clone()
-                    } else {
-                        format!("{} [{}]", row.function, row.status)
-                    },
+            if !exp.available {
+                writeln!(out, "Follow-up profile diff   unavailable ({})", exp.note)?;
+            } else {
+                writeln!(
+                    out,
+                    "Follow-up profile diff (saved: {} vs {}, unit: {}):",
+                    exp.baseline_profile.as_deref().unwrap_or("none"),
+                    exp.candidate_profile.as_deref().unwrap_or("none"),
+                    exp.unit
+                )?;
+                writeln!(out, "  {}", exp.note)?;
+                let mut ptable = crate::present::table::Table::new(vec![
+                    crate::present::table::Column::right("before"),
+                    crate::present::table::Column::right("after"),
+                    crate::present::table::Column::right("delta"),
+                    crate::present::table::Column::right("share"),
+                    crate::present::table::Column::left("function (sampled estimate)"),
                 ]);
+                for row in &exp.top_changes {
+                    let sign = if row.delta_own_ns < 0.0 { "-" } else { "+" };
+                    let delta_abs = fmt_ns(row.delta_own_ns.abs());
+                    ptable.row(vec![
+                        fmt_ns(row.before_own_ns),
+                        fmt_ns(row.after_own_ns),
+                        format!("{sign}{delta_abs}"),
+                        format!(
+                            "{:.1}% -> {:.1}%",
+                            row.share_before_pct, row.share_after_pct
+                        ),
+                        if row.status == "changed" {
+                            row.function.clone()
+                        } else {
+                            format!("{} [{}]", row.function, row.status)
+                        },
+                    ]);
+                }
+                writeln!(out, "{}", ptable.render())?;
             }
-            writeln!(out, "{}", ptable.render())?;
         }
         writeln!(out)?;
     }

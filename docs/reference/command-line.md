@@ -226,12 +226,12 @@ microscope bench [OPTIONS] --baseline <PROGRAM> --candidate <PROGRAM> [-- <ARG>.
 
 **Arguments**
 
-- `ARG`: Shared arguments passed to both baseline and candidate after `--`.
+- `ARG`: Shared arguments passed verbatim to both baseline and candidate after `--` (no implicit shell splitting or glob expansion).
 
 **Targets**
 
-- `--baseline <PROGRAM>`: Baseline executable (or command string) to compare against.
-- `--candidate <PROGRAM>`: Candidate executable (or command string) to evaluate against baseline. Repeat `--candidate` to compare multiple candidates against the same baseline.
+- `--baseline <PROGRAM>`: Path to (or PATH-resolved name of) the baseline executable. Executed directly without shell evaluation; pass shared arguments after `--`.
+- `--candidate <PROGRAM>`: Path to (or PATH-resolved name of) a candidate executable. Executed directly without shell evaluation; repeat `--candidate` to compare multiple candidates against the same baseline and pass shared arguments after `--`.
 
 **Measurement**
 
@@ -288,6 +288,7 @@ Examples:
 
 ```text
 microscope bench --baseline ./before --candidate ./after -- --input fixture.bin
+microscope bench --baseline './my dir/before' --candidate './my dir/after' -- --input 'my fixture.bin'
 microscope bench --baseline ./before --candidate ./after --warmup 3 --repeat 30 --cpu 2 -- --input fixture.bin
 microscope bench --baseline ./before --candidate ./after --check-output --profile -- --input fixture.bin
 microscope bench --baseline ./before --candidate ./opt1 --candidate ./opt2 --json -- --input fixture.bin

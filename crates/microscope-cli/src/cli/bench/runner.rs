@@ -1,9 +1,10 @@
-//! Paired benchmark runner, calibration, per-invocation output validation,
-//! optional follow-up profiling, and multi-candidate ranking for `microscope bench`.
+//! Paired benchmark runner, multi-build calibration, per-invocation output
+//! validation, bounded follow-up profiling, and multi-candidate ranking.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -17,18 +18,19 @@ use microscope_engine::profiler::{
 
 use super::args::{BenchArgs, BenchEnvVar};
 use super::report::{
-    BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, CandidateBenchReport,
-    ExecutableIdentity, ProfileExplanation, explain_profile_diff,
+    BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, BuildCalibration, CalibrationSummary,
+    CandidateBenchReport, ExecutableIdentity, PhaseFailure, ProfileExplanation,
+    explain_profile_diff,
 };
 use super::stats::{
     PairObservation, PairOrder, SideMeasurement, Verdict, balanced_pair_order, evaluate_pairs,
-    paired_pct_change, parse_order_list,
+    paired_pct_change,
 };
 
-const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
+pub(crate) const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
 const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
 
-static VALIDATOR_SEQ: AtomicU64 = AtomicU64::new(0);
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn resolve_program(program: &str) -> Result<(PathBuf, ExecutableIdentity)> {
     let direct = Path::new(program);
@@ -204,7 +206,7 @@ pub(crate) fn framed_batch_sha256(invocations: &[(usize, String)]) -> Option<Str
 /// Compares baseline and candidate per-invocation SHA-256 sequences in order.
 /// Returns `Some((1-indexed invocation, diagnostic message))` on the first mismatch.
 pub(crate) fn compare_batch_outputs(
-    pair_num: u32,
+    context: &str,
     work_count: u64,
     base_m: &SideMeasurement,
     cand_m: &SideMeasurement,
@@ -227,7 +229,7 @@ pub(crate) fn compare_batch_outputs(
             return Some((
                 inv_num,
                 format!(
-                    "pair {pair_num} invocation {inv_num} of {work_count}: output SHA-256 mismatch (baseline={base_h}, candidate={cand_h})"
+                    "{context} invocation {inv_num} of {work_count}: output SHA-256 mismatch (baseline={base_h}, candidate={cand_h})"
                 ),
             ));
         }
@@ -237,7 +239,7 @@ pub(crate) fn compare_batch_outputs(
         return Some((
             inv_num,
             format!(
-                "pair {pair_num} invocation {inv_num} of {work_count}: mismatched batch invocation count (baseline={}, candidate={})",
+                "{context} invocation {inv_num} of {work_count}: mismatched batch invocation count (baseline={}, candidate={})",
                 base_m.invocation_output_sha256.len(),
                 cand_m.invocation_output_sha256.len(),
             ),
@@ -247,7 +249,7 @@ pub(crate) fn compare_batch_outputs(
         return Some((
             1,
             format!(
-                "pair {pair_num} invocation 1 of {work_count}: batch output SHA-256 mismatch (baseline={}, candidate={})",
+                "{context} invocation 1 of {work_count}: batch output SHA-256 mismatch (baseline={}, candidate={})",
                 base_m.output_sha256.as_deref().unwrap_or("none"),
                 cand_m.output_sha256.as_deref().unwrap_or("none"),
             ),
@@ -263,7 +265,7 @@ fn run_validator(
     exit_code: Option<i32>,
     stdout: &[u8],
 ) -> Result<(), String> {
-    let seq = VALIDATOR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
         "microscope-bench-val-{}-{role}-{seq}.out",
         std::process::id()
@@ -440,41 +442,133 @@ pub(crate) fn measure_side(
     })
 }
 
-fn calibrate_work_count(baseline: &Path, args: &BenchArgs, min_duration: Duration) -> Result<u64> {
-    let target_ns = u64::try_from(min_duration.as_nanos()).unwrap_or(u64::MAX);
+fn phase_failure_from_side(
+    phase: &'static str,
+    build: &str,
+    command: &str,
+    round: Option<u32>,
+    side: &SideMeasurement,
+) -> PhaseFailure {
+    PhaseFailure {
+        phase,
+        build: build.to_owned(),
+        command: command.to_owned(),
+        round,
+        invocation: side.failed_invocation.or(Some(1)),
+        exit_code: side.exit_code,
+        signal: side.signal,
+        timed_out: side.timed_out,
+        detail: side
+            .failure_detail
+            .clone()
+            .unwrap_or_else(|| format!("{build} failed during {phase}")),
+    }
+}
+
+/// Calibrates a common `work_count` across ALL participating builds (baseline
+/// and every candidate) so the fastest build satisfies `target_ns` (or hits
+/// `max_work`), recording achieved durations and any cap/shortfall.
+pub(crate) fn calibrate_all_builds<F>(
+    target_ns: u64,
+    max_work: u64,
+    builds: &[(String, String)],
+    check_output: bool,
+    mut measure_round: F,
+) -> Result<std::result::Result<(u64, CalibrationSummary), Vec<PhaseFailure>>>
+where
+    F: FnMut(u64) -> Result<Vec<SideMeasurement>>,
+{
     let mut work = 1_u64;
+    let mut round_num = 0_u32;
     loop {
-        let m = measure_side(
-            baseline,
-            "baseline-calibration",
-            work,
-            &args.args,
-            args.cwd.as_deref(),
-            &args.env,
-            &args.baseline_env,
-            args.timeout,
-            false,
-            None,
-        )?;
-        if !m.succeeded() {
-            bail!(
-                "calibration failed on baseline: {}",
-                m.failure_detail
-                    .unwrap_or_else(|| format!("exit {:?}", m.exit_code))
-            );
+        round_num = round_num.saturating_add(1);
+        let measurements = measure_round(work)?;
+        let mut failures = Vec::new();
+        for ((role, command), side) in builds.iter().zip(&measurements) {
+            if !side.succeeded() {
+                failures.push(phase_failure_from_side(
+                    "calibration",
+                    role,
+                    command,
+                    Some(round_num),
+                    side,
+                ));
+            }
         }
-        if m.wall_ns >= target_ns || work >= MAX_CALIBRATION_WORK_COUNT {
-            return Ok(work);
+        if failures.is_empty()
+            && check_output
+            && let Some(base_m) = measurements.first()
+        {
+            for ((role, command), cand_m) in builds.iter().zip(&measurements).skip(1) {
+                if let Some((inv_num, detail)) =
+                    compare_batch_outputs("calibration", work, base_m, cand_m)
+                {
+                    failures.push(PhaseFailure {
+                        phase: "calibration",
+                        build: role.clone(),
+                        command: command.clone(),
+                        round: Some(round_num),
+                        invocation: Some(inv_num),
+                        exit_code: cand_m.exit_code,
+                        signal: cand_m.signal,
+                        timed_out: cand_m.timed_out,
+                        detail,
+                    });
+                }
+            }
         }
-        let next = if m.wall_ns == 0 {
+        if !failures.is_empty() {
+            return Ok(Err(failures));
+        }
+
+        let min_wall_ns = measurements.iter().map(|m| m.wall_ns).min().unwrap_or(0);
+        if min_wall_ns >= target_ns || work >= max_work {
+            let build_results: Vec<BuildCalibration> = builds
+                .iter()
+                .zip(&measurements)
+                .map(|((role, command), m)| BuildCalibration {
+                    build: role.clone(),
+                    command: command.clone(),
+                    achieved_wall_ns: m.wall_ns,
+                    met_target: m.wall_ns >= target_ns,
+                    shortfall_ns: target_ns.saturating_sub(m.wall_ns),
+                })
+                .collect();
+            let shortfall = min_wall_ns < target_ns;
+            let capped = work >= max_work && shortfall;
+            let note = if capped {
+                Some(format!(
+                    "Calibration reached the work_count cap ({max_work}) before the fastest build met the target duration."
+                ))
+            } else if shortfall {
+                Some("Fastest participating build remained below the target duration.".to_owned())
+            } else {
+                None
+            };
+            return Ok(Ok((
+                work,
+                CalibrationSummary {
+                    target_ns,
+                    chosen_work_count: work,
+                    max_work_count: max_work,
+                    capped,
+                    shortfall,
+                    builds: build_results,
+                    note,
+                },
+            )));
+        }
+
+        let next = if min_wall_ns == 0 {
             work.saturating_mul(2)
         } else {
-            let needed = (u128::from(work) * u128::from(target_ns)).div_ceil(u128::from(m.wall_ns));
+            let needed =
+                (u128::from(work) * u128::from(target_ns)).div_ceil(u128::from(min_wall_ns));
             u64::try_from(needed)
-                .unwrap_or(MAX_CALIBRATION_WORK_COUNT)
+                .unwrap_or(max_work)
                 .max(work.saturating_add(1))
         };
-        work = next.min(MAX_CALIBRATION_WORK_COUNT);
+        work = next.min(max_work);
     }
 }
 
@@ -509,15 +603,46 @@ fn load_replay_order(path: &Path) -> Result<Vec<PairOrder>> {
     Ok(order)
 }
 
+enum FollowupOutcome {
+    Ok {
+        profile: Profile,
+        stdout_sha256: Option<String>,
+    },
+    Failed(PhaseFailure),
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "runs bounded follow-up profiling with optional timeout, exit-status checks, and output validation"
+)]
 fn record_followup_profile(
     program: &Path,
+    role: &str,
+    command_label: &str,
     shared_args: &[String],
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
     cpus: Option<&microscope_engine::profiler::CpuList>,
+    timeout: Option<Duration>,
+    check_output: bool,
+    validator: Option<&str>,
     out_path: &Path,
-) -> Result<Profile> {
+) -> Result<FollowupOutcome> {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let capture_stdout = check_output || validator.is_some();
+    let stdout_path = capture_stdout.then(|| {
+        std::env::temp_dir().join(format!(
+            "microscope-bench-prof-out-{}-{role}-{seq}.tmp",
+            std::process::id()
+        ))
+    });
+    let stderr_path = std::env::temp_dir().join(format!(
+        "microscope-bench-prof-err-{}-{role}-{seq}.tmp",
+        std::process::id()
+    ));
+
     let mut cmd = Command::new(program);
     cmd.args(shared_args);
     if let Some(dir) = cwd {
@@ -527,8 +652,16 @@ fn record_followup_profile(
         cmd.env(&var.key, &var.value);
     }
     cmd.stdin(Stdio::null());
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::null());
+    if let Some(path) = &stdout_path {
+        let file = std::fs::File::create(path)
+            .with_context(|| format!("creating temp stdout file {}", path.display()))?;
+        cmd.stdout(Stdio::from(file));
+    } else {
+        cmd.stdout(Stdio::null());
+    }
+    let err_file = std::fs::File::create(&stderr_path)
+        .with_context(|| format!("creating temp stderr file {}", stderr_path.display()))?;
+    cmd.stderr(Stdio::from(err_file));
 
     let mut opts = RecordOptions::preset(Preset::Development);
     opts.kernel_stacks = KernelStacks::IfAble;
@@ -536,26 +669,285 @@ fn record_followup_profile(
     opts.cpus = cpus.cloned();
     opts.off_cpu = false;
 
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let done_pair = Arc::new((Mutex::new(false), Condvar::new()));
+
+    let watchdog = timeout.map(|limit| {
+        let stop_ref = Arc::clone(&stop);
+        let timed_out_ref = Arc::clone(&timed_out);
+        let done_ref = Arc::clone(&done_pair);
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*done_ref;
+            let guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (done, _) = cvar
+                .wait_timeout_while(guard, limit, |finished| !*finished)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !*done {
+                timed_out_ref.store(true, Ordering::SeqCst);
+                stop_ref.store(true, Ordering::SeqCst);
+            }
+        })
+    });
+
     let mut watch = Watch {
         every: Duration::MAX,
         publish: &mut |_| {},
         stop: &stop,
         save: None,
     };
-    let recording = record_watched(cmd, &opts, &mut watch)
-        .with_context(|| format!("profiling {}", program.display()))?;
+    let record_res = record_watched(cmd, &opts, &mut watch);
+
+    {
+        let (lock, cvar) = &*done_pair;
+        let mut done = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done = true;
+        cvar.notify_one();
+    }
+    if let Some(handle) = watchdog {
+        let _ = handle.join();
+    }
+
+    let stderr_bytes = std::fs::read(&stderr_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&stderr_path);
+    let stdout_bytes = stdout_path
+        .as_ref()
+        .map(|p| {
+            let b = std::fs::read(p).unwrap_or_default();
+            let _ = std::fs::remove_file(p);
+            b
+        })
+        .unwrap_or_default();
+
+    let was_timed_out = timed_out.load(Ordering::SeqCst);
+    let recording = match record_res {
+        Ok(rec) => rec,
+        Err(err) => {
+            return Ok(FollowupOutcome::Failed(PhaseFailure {
+                phase: "profile",
+                build: role.to_owned(),
+                command: command_label.to_owned(),
+                round: None,
+                invocation: Some(1),
+                exit_code: None,
+                signal: None,
+                timed_out: was_timed_out,
+                detail: if was_timed_out {
+                    format!("{role} ({command_label}) timed out during follow-up profiling")
+                } else {
+                    format!("profiling {role} ({command_label}) failed: {err}")
+                },
+            }));
+        }
+    };
+
+    let exit_code = recording.status.code();
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&recording.status);
+    #[cfg(not(unix))]
+    let signal = None;
+
+    if was_timed_out {
+        return Ok(FollowupOutcome::Failed(PhaseFailure {
+            phase: "profile",
+            build: role.to_owned(),
+            command: command_label.to_owned(),
+            round: None,
+            invocation: Some(1),
+            exit_code,
+            signal,
+            timed_out: true,
+            detail: format!("{role} ({command_label}) timed out during follow-up profiling"),
+        }));
+    }
+
+    if signal.is_some() || exit_code != Some(0) {
+        let stderr_snippet: String = String::from_utf8_lossy(&stderr_bytes)
+            .chars()
+            .take(MAX_DIAGNOSTIC_STDERR_BYTES)
+            .collect();
+        return Ok(FollowupOutcome::Failed(PhaseFailure {
+            phase: "profile",
+            build: role.to_owned(),
+            command: command_label.to_owned(),
+            round: None,
+            invocation: Some(1),
+            exit_code,
+            signal,
+            timed_out: false,
+            detail: format!(
+                "{role} ({command_label}) failed during follow-up profiling (exit {exit_code:?}, signal {signal:?}){}",
+                if stderr_snippet.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", stderr_snippet.trim())
+                }
+            ),
+        }));
+    }
+
+    if let Some(val_cmd) = validator
+        && let Err(reason) = run_validator(val_cmd, role, 1, exit_code, &stdout_bytes)
+    {
+        return Ok(FollowupOutcome::Failed(PhaseFailure {
+            phase: "profile",
+            build: role.to_owned(),
+            command: command_label.to_owned(),
+            round: None,
+            invocation: Some(1),
+            exit_code,
+            signal,
+            timed_out: false,
+            detail: format!(
+                "{role} ({command_label}) failed validation during follow-up profiling: {reason}"
+            ),
+        }));
+    }
+
     recording
         .profile
         .write(out_path)
         .with_context(|| format!("writing follow-up profile {}", out_path.display()))?;
-    Ok(recording.profile)
+    let stdout_sha256 = check_output.then(|| sha256_hex(&stdout_bytes));
+    Ok(FollowupOutcome::Ok {
+        profile: recording.profile,
+        stdout_sha256,
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles final report metadata with consistent workload equivalence rules"
+)]
+fn finalize_report(
+    args: &BenchArgs,
+    baseline_id: ExecutableIdentity,
+    effective_cpu: Option<String>,
+    work_count: u64,
+    calibration: Option<CalibrationSummary>,
+    top_phase_failures: Vec<PhaseFailure>,
+    candidates: Vec<CandidateBenchReport>,
+) -> BenchReport {
+    let (mut overall_verdict, mut winner, mut winner_note) = summarize_overall(&candidates);
+    if !top_phase_failures.is_empty() {
+        overall_verdict = Verdict::Invalid;
+        winner = None;
+        if winner_note.is_none() && candidates.len() > 1 {
+            winner_note =
+                Some("A benchmark phase failed before completion; no winner named.".to_owned());
+        }
+    }
+
+    let cwd_str = args
+        .cwd
+        .clone()
+        .or_else(|| std::env::current_dir().ok())
+        .map_or_else(
+            || "unknown".to_owned(),
+            |p| p.to_string_lossy().into_owned(),
+        );
+    let shared_args_joined = args.args.join("\0");
+    let any_verification_failed = overall_verdict == Verdict::Invalid
+        || !top_phase_failures.is_empty()
+        || candidates
+            .iter()
+            .any(|c| !c.phase_failures.is_empty() || c.pairs.iter().any(|p| !p.usable));
+    let workload_equivalence =
+        if (args.validator.is_some() || args.check_output) && any_verification_failed {
+            "verification_failed"
+        } else if args.validator.is_some() && args.check_output {
+            "verified_by_stdout_sha256_and_validator"
+        } else if args.validator.is_some() {
+            "verified_by_validator"
+        } else if args.check_output {
+            "verified_by_stdout_sha256"
+        } else if args.work.is_some() {
+            "declared_work_count"
+        } else {
+            "unverified"
+        };
+
+    BenchReport {
+        schema_version: BENCH_SCHEMA_VERSION,
+        reader_version: microscope_engine::VERSION.to_owned(),
+        reader_build_id: microscope_engine::BUILD_ID.to_owned(),
+        baseline: baseline_id,
+        environment: BenchEnvironmentMeta {
+            cwd: cwd_str,
+            requested_cpu: args.cpu.as_ref().map(ToString::to_string),
+            effective_cpu,
+            cpu_model: host_cpu_model(),
+            os: std::env::consts::OS.to_owned(),
+            kernel_release: Some(host_kernel_release()),
+            process_startup_included: true,
+            startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.",
+            workload_equivalence,
+            workload_label: args.workload_label.clone(),
+            shared_args: args.args.clone(),
+            shared_args_sha256: sha256_hex(shared_args_joined.as_bytes()),
+            declared_work_per_invocation: args.work,
+            work_count_per_pair_side: work_count,
+            warmup_per_build: args.warmup,
+            calibration,
+        },
+        phase_failures: top_phase_failures,
+        candidates,
+        overall_verdict,
+        winner,
+        winner_note,
+    }
+}
+
+fn invalidated_candidates_for_early_failure(
+    candidate_targets: Vec<(PathBuf, ExecutableIdentity)>,
+    failures: &[PhaseFailure],
+    threshold: f64,
+) -> Vec<CandidateBenchReport> {
+    let summary_reason = failures.first().map_or_else(
+        || "earlier benchmark phase failed".to_owned(),
+        |f| {
+            format!(
+                "phase {} failed on {} (invocation {}): {}",
+                f.phase,
+                f.build,
+                f.invocation.unwrap_or(1),
+                f.detail
+            )
+        },
+    );
+    candidate_targets
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, cand_id))| {
+            let role = format!("candidate-{}", idx + 1);
+            let mut stats = evaluate_pairs(&[], threshold);
+            stats.verdict = Verdict::Invalid;
+            stats.verdict_reason = summary_reason.clone();
+            let cand_failures: Vec<PhaseFailure> = failures
+                .iter()
+                .filter(|f| f.build == role || f.build == "baseline")
+                .cloned()
+                .collect();
+            CandidateBenchReport {
+                candidate_index: idx + 1,
+                candidate: cand_id,
+                stats,
+                pairs: Vec::new(),
+                phase_failures: cand_failures,
+                profile_explanation: None,
+            }
+        })
+        .collect()
 }
 
 /// Executes the full paired benchmark workflow and returns the structured report.
 #[expect(
     clippy::too_many_lines,
-    reason = "coordinates affinity validation, calibration, balanced paired runs, and optional follow-up profiling"
+    reason = "coordinates affinity validation, multi-build calibration, validated warmups, balanced pairs, and bounded follow-up profiling"
 )]
 pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     let (baseline_path, baseline_id) = resolve_program(&args.baseline)?;
@@ -568,22 +960,85 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     let (effective_cpu, _affinity_guard) =
         apply_bench_cpu_affinity(args.cpu.as_ref()).map_err(anyhow::Error::msg)?;
 
-    let order = if let Some(spec) = &args.order {
-        parse_order_list(spec).map_err(anyhow::Error::msg)?
+    let order = if let Some(parsed) = &args.order {
+        parsed.0.clone()
     } else if let Some(path) = &args.replay_order {
         load_replay_order(path)?
     } else {
         balanced_pair_order(args.repeat, args.seed)
     };
 
-    let work_count = match args.min_duration {
-        Some(min_dur) => calibrate_work_count(&baseline_path, args, min_dur)?,
-        None => 1,
+    // Calibrate across ALL participating builds outside measured pairs.
+    let (work_count, calibration) = if let Some(min_dur) = args.min_duration {
+        let target_ns = u64::try_from(min_dur.as_nanos()).unwrap_or(u64::MAX);
+        let mut builds: Vec<(String, String)> = Vec::with_capacity(1 + candidate_targets.len());
+        builds.push(("baseline".to_owned(), baseline_id.command.clone()));
+        for (idx, (_, cid)) in candidate_targets.iter().enumerate() {
+            builds.push((format!("candidate-{}", idx + 1), cid.command.clone()));
+        }
+        match calibrate_all_builds(
+            target_ns,
+            MAX_CALIBRATION_WORK_COUNT,
+            &builds,
+            args.check_output,
+            |work| {
+                let mut res = Vec::with_capacity(1 + candidate_targets.len());
+                res.push(measure_side(
+                    &baseline_path,
+                    "baseline-calibration",
+                    work,
+                    &args.args,
+                    args.cwd.as_deref(),
+                    &args.env,
+                    &args.baseline_env,
+                    args.timeout,
+                    args.check_output,
+                    args.validator.as_deref(),
+                )?);
+                for (idx, (cand_path, _)) in candidate_targets.iter().enumerate() {
+                    let role = format!("candidate-{}-calibration", idx + 1);
+                    res.push(measure_side(
+                        cand_path,
+                        &role,
+                        work,
+                        &args.args,
+                        args.cwd.as_deref(),
+                        &args.env,
+                        &args.candidate_env,
+                        args.timeout,
+                        args.check_output,
+                        args.validator.as_deref(),
+                    )?);
+                }
+                Ok(res)
+            },
+        )? {
+            Ok((work, summary)) => (work, Some(summary)),
+            Err(failures) => {
+                let candidates = invalidated_candidates_for_early_failure(
+                    candidate_targets,
+                    &failures,
+                    args.threshold,
+                );
+                return Ok(finalize_report(
+                    args,
+                    baseline_id,
+                    effective_cpu,
+                    1,
+                    None,
+                    failures,
+                    candidates,
+                ));
+            }
+        }
+    } else {
+        (1, None)
     };
 
-    // Warmups (outside timed comparison).
-    for _ in 0..args.warmup {
-        let _ = measure_side(
+    // Validated warmups (outside timed comparison).
+    let mut warmup_failures = Vec::new();
+    for round in 1..=args.warmup {
+        let base_m = measure_side(
             &baseline_path,
             "baseline-warmup",
             work_count,
@@ -592,23 +1047,81 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             &args.env,
             &args.baseline_env,
             args.timeout,
-            false,
-            None,
+            args.check_output,
+            args.validator.as_deref(),
         )?;
-        for (cand_path, _) in &candidate_targets {
-            let _ = measure_side(
+        if !base_m.succeeded() {
+            warmup_failures.push(phase_failure_from_side(
+                "warmup",
+                "baseline",
+                &baseline_id.command,
+                Some(round),
+                &base_m,
+            ));
+        }
+        for (idx, (cand_path, cand_id)) in candidate_targets.iter().enumerate() {
+            let role = format!("candidate-{}", idx + 1);
+            let cand_m = measure_side(
                 cand_path,
-                "candidate-warmup",
+                &format!("{role}-warmup"),
                 work_count,
                 &args.args,
                 args.cwd.as_deref(),
                 &args.env,
                 &args.candidate_env,
                 args.timeout,
-                false,
-                None,
+                args.check_output,
+                args.validator.as_deref(),
             )?;
+            if !cand_m.succeeded() {
+                warmup_failures.push(phase_failure_from_side(
+                    "warmup",
+                    &role,
+                    &cand_id.command,
+                    Some(round),
+                    &cand_m,
+                ));
+            } else if args.check_output
+                && base_m.succeeded()
+                && let Some((inv_num, detail)) = compare_batch_outputs(
+                    &format!("warmup round {round}"),
+                    work_count,
+                    &base_m,
+                    &cand_m,
+                )
+            {
+                warmup_failures.push(PhaseFailure {
+                    phase: "warmup",
+                    build: role,
+                    command: cand_id.command.clone(),
+                    round: Some(round),
+                    invocation: Some(inv_num),
+                    exit_code: cand_m.exit_code,
+                    signal: cand_m.signal,
+                    timed_out: cand_m.timed_out,
+                    detail,
+                });
+            }
         }
+        if !warmup_failures.is_empty() {
+            break;
+        }
+    }
+    if !warmup_failures.is_empty() {
+        let candidates = invalidated_candidates_for_early_failure(
+            candidate_targets,
+            &warmup_failures,
+            args.threshold,
+        );
+        return Ok(finalize_report(
+            args,
+            baseline_id,
+            effective_cpu,
+            work_count,
+            calibration,
+            warmup_failures,
+            candidates,
+        ));
     }
 
     let mut per_candidate_pairs: Vec<Vec<PairObservation>> =
@@ -679,7 +1192,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                 ));
             } else if args.check_output
                 && let Some((inv_num, msg)) =
-                    compare_batch_outputs(pair_num, work_count, &base_m, &cand_m)
+                    compare_batch_outputs(&format!("pair {pair_num}"), work_count, &base_m, &cand_m)
             {
                 cand_m.check_ok = false;
                 cand_m.failed_invocation = Some(inv_num);
@@ -715,9 +1228,13 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         }
     }
 
-    // Optional separate follow-up profiling phase (never enters timing samples).
+    // Optional separate follow-up profiling phase (never enters timing samples;
+    // preserves measured timings if a profiling invocation fails).
     let mut profile_explanations: Vec<Option<ProfileExplanation>> =
         vec![None; candidate_targets.len()];
+    let mut per_candidate_phase_failures: Vec<Vec<PhaseFailure>> =
+        vec![Vec::new(); candidate_targets.len()];
+    let mut top_phase_failures: Vec<PhaseFailure> = Vec::new();
     if args.profile {
         let dir = args.profile_dir.clone().unwrap_or_else(|| {
             std::env::temp_dir().join(format!("microscope-bench-profiles-{}", std::process::id()))
@@ -725,110 +1242,147 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating profile directory {}", dir.display()))?;
         let base_prof_path = dir.join("baseline.usprof");
-        let base_prof = record_followup_profile(
+        let denom = args.work.unwrap_or(1);
+        match record_followup_profile(
             &baseline_path,
+            "baseline",
+            &baseline_id.command,
             &args.args,
             args.cwd.as_deref(),
             &args.env,
             &args.baseline_env,
             args.cpu.as_ref(),
+            args.timeout,
+            args.check_output,
+            args.validator.as_deref(),
             &base_prof_path,
-        )?;
-        let denom = args.work.unwrap_or(1);
-        for (idx, (cand_path, _)) in candidate_targets.iter().enumerate() {
-            let cand_prof_path = dir.join(format!("candidate-{}.usprof", idx + 1));
-            let cand_prof = record_followup_profile(
-                cand_path,
-                &args.args,
-                args.cwd.as_deref(),
-                &args.env,
-                &args.candidate_env,
-                args.cpu.as_ref(),
-                &cand_prof_path,
-            )?;
-            if let Some(slot) = profile_explanations.get_mut(idx) {
-                *slot = Some(explain_profile_diff(
-                    &base_prof,
-                    &cand_prof,
-                    &base_prof_path,
-                    &cand_prof_path,
-                    denom,
-                ));
+        )? {
+            FollowupOutcome::Failed(failure) => {
+                top_phase_failures.push(failure.clone());
+                for (slot, fail_list) in profile_explanations
+                    .iter_mut()
+                    .zip(per_candidate_phase_failures.iter_mut())
+                {
+                    fail_list.push(failure.clone());
+                    *slot = Some(ProfileExplanation::unavailable(denom, failure.clone()));
+                }
+            }
+            FollowupOutcome::Ok {
+                profile: base_prof,
+                stdout_sha256: base_sha,
+            } => {
+                for (idx, (cand_path, cand_id)) in candidate_targets.iter().enumerate() {
+                    let role = format!("candidate-{}", idx + 1);
+                    let cand_prof_path = dir.join(format!("{role}.usprof"));
+                    match record_followup_profile(
+                        cand_path,
+                        &role,
+                        &cand_id.command,
+                        &args.args,
+                        args.cwd.as_deref(),
+                        &args.env,
+                        &args.candidate_env,
+                        args.cpu.as_ref(),
+                        args.timeout,
+                        args.check_output,
+                        args.validator.as_deref(),
+                        &cand_prof_path,
+                    )? {
+                        FollowupOutcome::Failed(failure) => {
+                            top_phase_failures.push(failure.clone());
+                            if let Some(fail_list) = per_candidate_phase_failures.get_mut(idx) {
+                                fail_list.push(failure.clone());
+                            }
+                            if let Some(slot) = profile_explanations.get_mut(idx) {
+                                *slot = Some(ProfileExplanation::unavailable(denom, failure));
+                            }
+                        }
+                        FollowupOutcome::Ok {
+                            profile: cand_prof,
+                            stdout_sha256: cand_sha,
+                        } => {
+                            if args.check_output && base_sha != cand_sha {
+                                let failure = PhaseFailure {
+                                    phase: "profile",
+                                    build: role,
+                                    command: cand_id.command.clone(),
+                                    round: None,
+                                    invocation: Some(1),
+                                    exit_code: Some(0),
+                                    signal: None,
+                                    timed_out: false,
+                                    detail: format!(
+                                        "follow-up profile output SHA-256 mismatch (baseline={}, candidate={})",
+                                        base_sha.as_deref().unwrap_or("none"),
+                                        cand_sha.as_deref().unwrap_or("none"),
+                                    ),
+                                };
+                                top_phase_failures.push(failure.clone());
+                                if let Some(fail_list) = per_candidate_phase_failures.get_mut(idx) {
+                                    fail_list.push(failure.clone());
+                                }
+                                if let Some(slot) = profile_explanations.get_mut(idx) {
+                                    *slot = Some(ProfileExplanation::unavailable(denom, failure));
+                                }
+                            } else if let Some(slot) = profile_explanations.get_mut(idx) {
+                                *slot = Some(explain_profile_diff(
+                                    &base_prof,
+                                    &cand_prof,
+                                    &base_prof_path,
+                                    &cand_prof_path,
+                                    denom,
+                                ));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     let mut candidates = Vec::with_capacity(candidate_targets.len());
-    for ((idx, (_, cand_id)), (pairs, prof_exp)) in candidate_targets
-        .into_iter()
-        .enumerate()
-        .zip(per_candidate_pairs.into_iter().zip(profile_explanations))
+    for ((idx, (_, cand_id)), ((pairs, prof_exp), phase_failures)) in
+        candidate_targets.into_iter().enumerate().zip(
+            per_candidate_pairs
+                .into_iter()
+                .zip(profile_explanations)
+                .zip(per_candidate_phase_failures),
+        )
     {
-        let stats = evaluate_pairs(&pairs, args.threshold);
+        let mut stats = evaluate_pairs(&pairs, args.threshold);
+        if let Some(first) = phase_failures.first() {
+            // Keep all measured timing pairs and stats intact, but never claim
+            // an unqualified speedup when a follow-up phase failed.
+            stats.verdict = Verdict::Invalid;
+            stats.verdict_reason = format!(
+                "phase {} failed on {} (exit {:?}, signal {:?}, timed_out={}): {}; measured timings retained for diagnosis",
+                first.phase,
+                first.build,
+                first.exit_code,
+                first.signal,
+                first.timed_out,
+                first.detail
+            );
+        }
         candidates.push(CandidateBenchReport {
             candidate_index: idx + 1,
             candidate: cand_id,
             stats,
             pairs,
+            phase_failures,
             profile_explanation: prof_exp,
         });
     }
 
-    let (overall_verdict, winner, winner_note) = summarize_overall(&candidates);
-
-    let cwd_str = args
-        .cwd
-        .clone()
-        .or_else(|| std::env::current_dir().ok())
-        .map_or_else(
-            || "unknown".to_owned(),
-            |p| p.to_string_lossy().into_owned(),
-        );
-    let shared_args_joined = args.args.join("\0");
-    let any_verification_failed = overall_verdict == Verdict::Invalid
-        || candidates.iter().any(|c| c.pairs.iter().any(|p| !p.usable));
-    let workload_equivalence =
-        if (args.validator.is_some() || args.check_output) && any_verification_failed {
-            "verification_failed"
-        } else if args.validator.is_some() && args.check_output {
-            "verified_by_stdout_sha256_and_validator"
-        } else if args.validator.is_some() {
-            "verified_by_validator"
-        } else if args.check_output {
-            "verified_by_stdout_sha256"
-        } else if args.work.is_some() {
-            "declared_work_count"
-        } else {
-            "unverified"
-        };
-
-    Ok(BenchReport {
-        schema_version: BENCH_SCHEMA_VERSION,
-        reader_version: microscope_engine::VERSION.to_owned(),
-        reader_build_id: microscope_engine::BUILD_ID.to_owned(),
-        baseline: baseline_id,
-        environment: BenchEnvironmentMeta {
-            cwd: cwd_str,
-            requested_cpu: args.cpu.as_ref().map(ToString::to_string),
-            effective_cpu,
-            cpu_model: host_cpu_model(),
-            os: std::env::consts::OS.to_owned(),
-            kernel_release: Some(host_kernel_release()),
-            process_startup_included: true,
-            startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.",
-            workload_equivalence,
-            workload_label: args.workload_label.clone(),
-            shared_args: args.args.clone(),
-            shared_args_sha256: sha256_hex(shared_args_joined.as_bytes()),
-            declared_work_per_invocation: args.work,
-            work_count_per_pair_side: work_count,
-            warmup_per_build: args.warmup,
-        },
+    Ok(finalize_report(
+        args,
+        baseline_id,
+        effective_cpu,
+        work_count,
+        calibration,
+        top_phase_failures,
         candidates,
-        overall_verdict,
-        winner,
-        winner_note,
-    })
+    ))
 }
 
 /// Summarizes overall verdict and optional clear winner across all candidates.
@@ -852,7 +1406,7 @@ pub(crate) fn summarize_overall(
         return (
             Verdict::Invalid,
             None,
-            Some("One or more candidates had invalid pairs; no winner named.".to_owned()),
+            Some("One or more candidates had invalid measurements or failed phases; no winner named.".to_owned()),
         );
     }
     let faster: Vec<&CandidateBenchReport> = candidates
@@ -882,9 +1436,6 @@ pub(crate) fn summarize_overall(
         );
     }
 
-    // Check whether any `Faster` candidate has a 95% CI strictly below EVERY
-    // other contender's 95% CI (order-invariant: if such a candidate exists it
-    // is mathematically unique).
     for cand in &faster {
         let Some(best_ci) = cand.stats.paired_wall_pct_ci.as_ref() else {
             continue;
@@ -911,7 +1462,6 @@ pub(crate) fn summarize_overall(
         }
     }
 
-    // Decline to name a winner and explain which contenders overlap the proposed leader.
     let mut ranked = faster;
     ranked.sort_by(|a, b| {
         let ma = a.stats.paired_wall_pct_median.unwrap_or(f64::INFINITY);

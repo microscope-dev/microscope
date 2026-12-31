@@ -9,7 +9,8 @@ use microscope_engine::profiler::Profile;
 use super::args::BenchArgs;
 use super::report::{CandidateBenchReport, ExecutableIdentity, explain_profile_diff, write_text};
 use super::runner::{
-    compare_batch_outputs, execute_bench, framed_batch_sha256, measure_side, summarize_overall,
+    MAX_CALIBRATION_WORK_COUNT, calibrate_all_builds, compare_batch_outputs, execute_bench,
+    framed_batch_sha256, measure_side, summarize_overall,
 };
 use super::stats::{
     ConfidenceInterval, PairOrder, PairedComparisonStats, SideMeasurement, Verdict,
@@ -17,7 +18,7 @@ use super::stats::{
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(clap::Parser)]
+#[derive(Debug, clap::Parser)]
 struct BenchWrap {
     #[command(flatten)]
     args: BenchArgs,
@@ -104,6 +105,7 @@ fn synthetic_candidate(
             outlier_removal: "none (all raw pairs retained)",
         },
         pairs: Vec::new(),
+        phase_failures: Vec::new(),
         profile_explanation: None,
     }
 }
@@ -274,7 +276,7 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
             .unwrap();
             assert_eq!(base_m.invocation_output_sha256.len(), 4);
             assert_eq!(cand_m.invocation_output_sha256.len(), 4);
-            let (bad_inv, msg) = compare_batch_outputs(1, 4, &base_m, &cand_m)
+            let (bad_inv, msg) = compare_batch_outputs("pair 1", 4, &base_m, &cand_m)
                 .unwrap_or_else(|| panic!("corrupt inv {corrupt_inv} ({order}) must fail"));
             assert_eq!(bad_inv, corrupt_inv);
             assert!(
@@ -311,20 +313,22 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
         }
     }
 
-    // End-to-end with calibrated work_count >= 4 (using min-duration on a 15ms script -> work_count >= 4).
+    // End-to-end with calibrated batch (work_count >= 3): calibration passes cleanly,
+    // then a single non-final invocation during measured pairs prints WRONG.
     let counter_e2e = dir.join("e2e-cnt");
     let base_e2e = make_script(
         &dir,
         "base-e2e.sh",
-        // sleep-ok: workload (controlled duration so calibration chooses work_count >= 4)
+        // sleep-ok: workload (controlled duration so calibration chooses work_count >= 3)
         "sleep 0.015; printf 'ok-payload\\n'",
     );
     let cand_e2e = make_script(
         &dir,
         "cand-e2e.sh",
         &format!(
-            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
-             if [ \"$n\" -eq 1 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
+            // sleep-ok: workload (matches baseline duration so calibration chooses batch >= 3)
+            "sleep 0.015; f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 8 ]; then printf 'WRONG\\n'; else printf 'ok-payload\\n'; fi",
             counter_e2e.display()
         ),
     );
@@ -347,24 +351,32 @@ fn round2_b_every_invocation_in_batch_is_checked_for_sha256_and_validator() {
         ]))
         .unwrap();
         assert!(
-            rep.environment.work_count_per_pair_side >= 2,
-            "expected calibrated batch >= 2, got {}",
+            rep.phase_failures.is_empty(),
+            "calibration should succeed: {:?}",
+            rep.phase_failures
+        );
+        assert!(
+            rep.environment.work_count_per_pair_side >= 3,
+            "expected calibrated batch >= 3, got {}",
             rep.environment.work_count_per_pair_side
         );
         assert_eq!(rep.overall_verdict, Verdict::Invalid);
         assert_eq!(rep.overall_verdict.exit_code(), 4);
         assert!(rep.winner.is_none());
         assert_eq!(rep.environment.workload_equivalence, "verification_failed");
-        let pair1 = &rep.candidates[0].pairs[0];
-        assert!(!pair1.usable);
-        assert_eq!(pair1.candidate.failed_invocation, Some(1));
+        let bad_pair = rep.candidates[0]
+            .pairs
+            .iter()
+            .find(|p| !p.usable)
+            .expect("corrupted invocation must invalidate its pair");
+        assert!(bad_pair.candidate.failed_invocation.is_some());
         assert!(
-            pair1
+            bad_pair
                 .exclusion_reason
                 .as_deref()
-                .is_some_and(|r| r.contains("pair 1") && r.contains("invocation 1")),
+                .is_some_and(|r| r.contains("pair ") && r.contains("invocation ")),
             "{:?}",
-            pair1.exclusion_reason
+            bad_pair.exclusion_reason
         );
     }
 
@@ -411,8 +423,8 @@ fn round2_b_distinguishes_boundaries_order_empty_binary_and_large_stdout() {
         framed_batch_sha256(&[(2, d_ab.clone()), (1, d_c.clone())]),
         vec![d_ab, d_c],
     );
-    assert!(compare_batch_outputs(1, 2, &s1, &s1_copy).is_none());
-    let (bad_inv, _) = compare_batch_outputs(1, 2, &s1, &s2).expect("must mismatch");
+    assert!(compare_batch_outputs("pair 1", 2, &s1, &s1_copy).is_none());
+    let (bad_inv, _) = compare_batch_outputs("pair 1", 2, &s1, &s2).expect("must mismatch");
     assert_eq!(bad_inv, 1);
 
     // 2. Empty, binary (NUL bytes + non-UTF-8), and large (~256 KiB) stdout all serialize cleanly to JSON.
@@ -591,12 +603,593 @@ fn bench_profile_explanation_ranks_absolute_own_cost_even_when_share_rises() {
         .iter()
         .find(|r| r.function == "hot_fn")
         .expect("hot_fn row");
-    assert_eq!(hot.before_own_ns, 20_000_000);
-    assert_eq!(hot.after_own_ns, 15_000_000);
-    assert_eq!(hot.delta_own_ns, -5_000_000);
+    assert!((hot.before_own_ns - 20_000_000.0).abs() < 1e-6);
+    assert!((hot.after_own_ns - 15_000_000.0).abs() < 1e-6);
+    assert!((hot.delta_own_ns - (-5_000_000.0)).abs() < 1e-6);
+    assert_eq!(hot.raw_before_own_ns, 20_000_000);
+    assert_eq!(hot.raw_after_own_ns, 15_000_000);
+    assert_eq!(hot.raw_delta_own_ns, -5_000_000);
     assert!((hot.share_before_pct - 20.0).abs() < 0.1);
     assert!((hot.share_after_pct - 30.0).abs() < 0.1);
     assert!(hot.sampled_estimate);
+}
+
+#[test]
+fn round2_f_bench_large_work_preserves_sub_nanosecond_functions_in_explanation() {
+    use microscope_data::capture::fixture::CaptureFixture;
+
+    let mut base_cap = CaptureFixture::new();
+    base_cap.setting("weight", "nanoseconds");
+    base_cap.sample_stack(&["hot_memcmp"], 276_230_571);
+    let mut base_bytes = Vec::new();
+    microscope_data::capture::file::write(&base_cap.finish(), &mut base_bytes).unwrap();
+    let base_prof = Profile::from_bytes(&base_bytes).unwrap().profile;
+
+    let mut cand_cap = CaptureFixture::new();
+    cand_cap.setting("weight", "nanoseconds");
+    cand_cap.sample_stack(&["hot_memcmp"], 138_115_285);
+    let mut cand_bytes = Vec::new();
+    microscope_data::capture::file::write(&cand_cap.finish(), &mut cand_bytes).unwrap();
+    let cand_prof = Profile::from_bytes(&cand_bytes).unwrap().profile;
+
+    let exp = explain_profile_diff(
+        &base_prof,
+        &cand_prof,
+        Path::new("base.usprof"),
+        Path::new("cand.usprof"),
+        1_000_000_000,
+    );
+    assert!(exp.available);
+    assert_eq!(exp.unit, "nanoseconds per unit");
+    let row = exp
+        .top_changes
+        .iter()
+        .find(|r| r.function == "hot_memcmp")
+        .expect("sub-nanosecond function must remain in explanation");
+    assert_eq!(row.status, "changed");
+    assert!((row.before_own_ns - 0.276_230_571).abs() < 1e-9);
+    assert!((row.after_own_ns - 0.138_115_285).abs() < 1e-9);
+    assert_eq!(row.raw_before_own_ns, 276_230_571);
+    assert_eq!(row.raw_after_own_ns, 138_115_285);
+    assert_eq!(super::report::fmt_ns(row.before_own_ns), "0.27623 ns");
+}
+
+#[test]
+fn round2_e_calibration_uses_fastest_build_and_reports_cap_and_shortfall() {
+    let ok_with_wall = |wall_ns: u64| SideMeasurement {
+        wall_ns,
+        cpu_ns: None,
+        cycles: None,
+        instructions: None,
+        pmu_unavailable_reason: None,
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        output_sha256: None,
+        invocation_output_sha256: Vec::new(),
+        failed_invocation: None,
+        check_ok: true,
+        failure_detail: None,
+    };
+
+    // Deterministic case 1: baseline = 100ms, candidate = 40ms, target = 90ms.
+    // Must calibrate to work_count = 3 (candidate reaches 120ms >= 90ms).
+    let builds = vec![
+        ("baseline".to_owned(), "./base".to_owned()),
+        ("candidate-1".to_owned(), "./fast".to_owned()),
+    ];
+    let (work, summary) = calibrate_all_builds(
+        90_000_000,
+        MAX_CALIBRATION_WORK_COUNT,
+        &builds,
+        false,
+        |w| {
+            Ok(vec![
+                ok_with_wall(100_000_000 * w),
+                ok_with_wall(40_000_000 * w),
+            ])
+        },
+    )
+    .unwrap()
+    .expect("calibration succeeds");
+    assert_eq!(work, 3);
+    assert!(!summary.capped);
+    assert!(!summary.shortfall);
+    assert_eq!(summary.builds.len(), 2);
+    assert_eq!(summary.builds[0].achieved_wall_ns, 300_000_000);
+    assert!(summary.builds[0].met_target);
+    assert_eq!(summary.builds[1].achieved_wall_ns, 120_000_000);
+    assert!(summary.builds[1].met_target);
+
+    // Deterministic case 2: very fast candidate (50us) hits cap 1024 -> reports cap & shortfall.
+    let (capped_work, capped_summary) = calibrate_all_builds(
+        90_000_000,
+        MAX_CALIBRATION_WORK_COUNT,
+        &builds,
+        false,
+        |w| Ok(vec![ok_with_wall(1_000_000 * w), ok_with_wall(50_000 * w)]),
+    )
+    .unwrap()
+    .expect("capped calibration still returns summary");
+    assert_eq!(capped_work, MAX_CALIBRATION_WORK_COUNT);
+    assert!(capped_summary.capped);
+    assert!(capped_summary.shortfall);
+    assert!(!capped_summary.builds[1].met_target);
+    assert_eq!(
+        capped_summary.builds[1].shortfall_ns,
+        90_000_000 - 50_000 * MAX_CALIBRATION_WORK_COUNT
+    );
+    assert!(
+        capped_summary
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("cap"))
+    );
+
+    // Live fast/slow pair: baseline ~35ms, candidate ~12ms, target 45ms.
+    let dir = temp_dir("cal-live");
+    // sleep-ok: workload (controlled durations for live multi-build calibration test)
+    let slow = make_script(&dir, "slow.sh", "sleep 0.035; printf 'ok\\n'");
+    // sleep-ok: workload (controlled durations for live multi-build calibration test)
+    let fast = make_script(&dir, "fast.sh", "sleep 0.012; printf 'ok\\n'");
+    let rep = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        slow.to_str().unwrap(),
+        "--candidate",
+        fast.to_str().unwrap(),
+        "--warmup",
+        "0",
+        "--repeat",
+        "2",
+        "--min-duration",
+        "45ms",
+    ]))
+    .unwrap();
+    let cal = rep
+        .environment
+        .calibration
+        .as_ref()
+        .expect("calibration summary");
+    assert!(
+        cal.chosen_work_count >= 2,
+        "expected work_count >= 2, got {}",
+        cal.chosen_work_count
+    );
+    assert_eq!(cal.builds.len(), 2);
+    assert!(cal.builds.iter().all(|b| b.met_target), "{cal:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn round2_e_warmup_and_calibration_failures_are_visible_and_prevent_success() {
+    let dir = temp_dir("phase-failures");
+    let good = make_script(&dir, "good.sh", "printf 'good\\n'");
+
+    // 1. Warmup exit 12 on call #1 only, then succeeds on calls #2+.
+    let cnt1 = dir.join("cnt-exit");
+    let warmup_exit = make_script(
+        &dir,
+        "warmup-exit.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 1 ]; then echo fail-warmup >&2; exit 12; fi; printf 'good\\n'",
+            cnt1.display()
+        ),
+    );
+    let rep_exit = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        good.to_str().unwrap(),
+        "--candidate",
+        warmup_exit.to_str().unwrap(),
+        "--warmup",
+        "1",
+        "--repeat",
+        "6",
+    ]))
+    .unwrap();
+    assert_eq!(rep_exit.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_exit.overall_verdict.exit_code(), 4);
+    let f = rep_exit.phase_failures.first().expect("warmup failure");
+    assert_eq!(f.phase, "warmup");
+    assert_eq!(f.build, "candidate-1");
+    assert_eq!(f.exit_code, Some(12));
+    assert_eq!(f.invocation, Some(1));
+    let mut rendered = Vec::new();
+    write_text(&rep_exit, &mut rendered).unwrap();
+    let txt = String::from_utf8(rendered).unwrap();
+    assert!(txt.contains("phase warmup") && txt.contains("candidate-1") && txt.contains("exit 12"));
+
+    // 2. Warmup wrong stdout on call #1 with --check-output.
+    let cnt2 = dir.join("cnt-out");
+    let warmup_wrong = make_script(
+        &dir,
+        "warmup-wrong.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 1 ]; then printf 'WRONG\\n'; else printf 'good\\n'; fi",
+            cnt2.display()
+        ),
+    );
+    let rep_wrong = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        good.to_str().unwrap(),
+        "--candidate",
+        warmup_wrong.to_str().unwrap(),
+        "--warmup",
+        "1",
+        "--repeat",
+        "6",
+        "--check-output",
+    ]))
+    .unwrap();
+    assert_eq!(rep_wrong.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_wrong.overall_verdict.exit_code(), 4);
+    assert_eq!(
+        rep_wrong.environment.workload_equivalence,
+        "verification_failed"
+    );
+    assert_eq!(rep_wrong.phase_failures[0].phase, "warmup");
+    assert_eq!(rep_wrong.phase_failures[0].build, "candidate-1");
+    assert_eq!(rep_wrong.phase_failures[0].invocation, Some(1));
+
+    // 3. Calibration timeout on candidate.
+    // sleep-ok: workload (intentional hang caught by 30ms bench --timeout)
+    let hang = make_script(&dir, "hang.sh", "sleep 2; printf 'good\\n'");
+    let rep_cal_to = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        good.to_str().unwrap(),
+        "--candidate",
+        hang.to_str().unwrap(),
+        "--warmup",
+        "0",
+        "--repeat",
+        "2",
+        "--min-duration",
+        "10ms",
+        "--timeout",
+        "30ms",
+    ]))
+    .unwrap();
+    assert_eq!(rep_cal_to.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_cal_to.overall_verdict.exit_code(), 4);
+    let f_cal = rep_cal_to
+        .phase_failures
+        .first()
+        .expect("calibration failure");
+    assert_eq!(f_cal.phase, "calibration");
+    assert_eq!(f_cal.build, "candidate-1");
+    assert!(f_cal.timed_out);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn round2_e_seventh_execution_failing_in_profile_keeps_six_timings_and_marks_explanation_unavailable()
+ {
+    let dir = temp_dir("profile-7th-fail");
+    // sleep-ok: workload (slower baseline so 6 pairs would otherwise be Faster)
+    let base = make_script(&dir, "base.sh", "sleep 0.04; printf 'ok\\n'");
+    let cnt = dir.join("cand-calls");
+    let cand = make_script(
+        &dir,
+        "cand.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -eq 7 ]; then echo 'profile-boom' >&2; exit 18; fi; printf 'ok\\n'",
+            cnt.display()
+        ),
+    );
+    let prof_dir = dir.join("profiles");
+
+    let rep = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        base.to_str().unwrap(),
+        "--candidate",
+        cand.to_str().unwrap(),
+        "--warmup",
+        "0",
+        "--repeat",
+        "6",
+        "--profile",
+        "--profile-dir",
+        prof_dir.to_str().unwrap(),
+    ]))
+    .unwrap();
+
+    // All 6 measured pairs and timing statistics stay completely intact.
+    let c = &rep.candidates[0];
+    assert_eq!(c.pairs.len(), 6);
+    assert_eq!(c.stats.usable_pairs, 6);
+    assert_eq!(c.stats.invalid_pairs, 0);
+    assert!(c.stats.paired_wall_pct_median.is_some());
+    assert!(c.stats.paired_wall_pct_ci.is_some());
+
+    // Never attribute a speedup to a failed workload.
+    assert_eq!(c.stats.verdict, Verdict::Invalid);
+    assert_eq!(rep.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep.overall_verdict.exit_code(), 4);
+
+    // Follow-up explanation is explicitly unavailable with phase="profile" and exit_code=18
+    // (or a profiler error if perf_event_open is restricted on this host).
+    let exp = c
+        .profile_explanation
+        .as_ref()
+        .expect("profile_explanation present");
+    assert!(!exp.available);
+    assert_eq!(exp.status, "unavailable");
+    assert_eq!(exp.phase, "profile");
+    let failure = exp.failure.as_ref().expect("profile failure details");
+    assert_eq!(failure.phase, "profile");
+    if failure.build == "candidate-1" && failure.exit_code.is_some() {
+        assert_eq!(failure.exit_code, Some(18));
+    }
+
+    // Both text and JSON preserve the phase and status clearly.
+    let json = serde_json::to_value(&rep).unwrap();
+    assert_eq!(json["candidates"][0]["pairs"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        json["candidates"][0]["profile_explanation"]["available"],
+        false
+    );
+    assert_eq!(
+        json["candidates"][0]["profile_explanation"]["status"],
+        "unavailable"
+    );
+    assert_eq!(
+        json["candidates"][0]["profile_explanation"]["phase"],
+        "profile"
+    );
+
+    let mut rendered = Vec::new();
+    write_text(&rep, &mut rendered).unwrap();
+    let txt = String::from_utf8(rendered).unwrap();
+    assert!(
+        txt.contains("Follow-up profile diff   unavailable"),
+        "{txt}"
+    );
+    assert!(txt.contains("phase: profile"), "{txt}");
+
+    // Also verify `--timeout` bounds a hanging follow-up profiling invocation promptly.
+    // sleep-ok: workload (intentional hang bounded by 150ms bench --timeout in profile phase)
+    let prof_hang = make_script(&dir, "prof-hang.sh", "sleep 5; printf 'ok\\n'");
+    let cnt_hang = dir.join("hang-calls");
+    let cand_hang = make_script(
+        &dir,
+        "cand-hang.sh",
+        &format!(
+            "f=\"{}\"; n=0; [ -f \"$f\" ] && n=$(cat \"$f\"); n=$((n+1)); echo $n > \"$f\"; \
+             if [ \"$n\" -ge 2 ]; then exec \"{}\"; fi; printf 'ok\\n'",
+            cnt_hang.display(),
+            prof_hang.display()
+        ),
+    );
+    let started = std::time::Instant::now();
+    let rep_to = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        base.to_str().unwrap(),
+        "--candidate",
+        cand_hang.to_str().unwrap(),
+        "--warmup",
+        "0",
+        "--repeat",
+        "1",
+        "--timeout",
+        "150ms",
+        "--profile",
+        "--profile-dir",
+        dir.join("profiles-to").to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "profiling timeout must bound hanging child promptly, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(rep_to.overall_verdict, Verdict::Invalid);
+    assert_eq!(rep_to.candidates[0].pairs.len(), 1);
+    assert!(
+        !rep_to.candidates[0]
+            .profile_explanation
+            .as_ref()
+            .expect("profile_explanation")
+            .available
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn round2_g_spaces_in_paths_and_args_bad_order_exits_2_and_schema_keys_match() {
+    let dir = temp_dir("spaces-and-cli");
+    let spaced_dir = dir.join("dir with spaces");
+    let prog = make_script(
+        &spaced_dir,
+        "my bench prog.sh",
+        "printf 'argc=%d arg1=[%s] arg2=[%s]\\n' \"$#\" \"$1\" \"$2\"",
+    );
+
+    // 1. Paths and arguments containing spaces work directly without implicit shell evaluation.
+    let rep = execute_bench(&parse_bench(&[
+        "microscope",
+        "--baseline",
+        prog.to_str().unwrap(),
+        "--candidate",
+        prog.to_str().unwrap(),
+        "--warmup",
+        "0",
+        "--repeat",
+        "2",
+        "--check-output",
+        "--",
+        "--flag",
+        "hello world; echo INJECTED",
+    ]))
+    .unwrap();
+    assert_eq!(rep.candidates[0].stats.usable_pairs, 2);
+    assert_eq!(
+        rep.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+    assert_eq!(
+        rep.environment.shared_args,
+        vec!["--flag", "hello world; echo INJECTED"]
+    );
+
+    // 2. Malformed `--order AB,wrong` is rejected during CLI parsing (clap exit code 2)
+    // before launching either program.
+    let sentinel = dir.join("must-not-run");
+    let trap = make_script(
+        &dir,
+        "trap.sh",
+        &format!("touch \"{}\"", sentinel.display()),
+    );
+    let err = BenchWrap::try_parse_from([
+        "microscope",
+        "--baseline",
+        trap.to_str().unwrap(),
+        "--candidate",
+        trap.to_str().unwrap(),
+        "--order",
+        "AB,wrong",
+    ])
+    .expect_err("invalid --order must fail CLI parsing");
+    assert_eq!(err.exit_code(), 2);
+    assert!(
+        !sentinel.exists(),
+        "must not launch either program on usage error"
+    );
+
+    // 3. Help text accurately describes direct executable paths (no "command string").
+    let help = <BenchWrap as clap::CommandFactory>::command()
+        .term_width(0)
+        .render_long_help()
+        .to_string();
+    assert!(
+        !help.contains("command string"),
+        "help must not claim command string parsing:\n{help}"
+    );
+    assert!(help.contains("without shell evaluation"), "{help}");
+
+    // 4. Schema/version key alignment across compact help, single profile, diff, and bench JSON.
+    let help_doc = crate::cli::help::describe_with_depth(
+        &crate::args::command(clap::ColorChoice::Never),
+        Some(1),
+    );
+    assert_eq!(help_doc["schema_version"], 1);
+    assert_eq!(help_doc["version"], microscope_engine::VERSION);
+    assert_eq!(help_doc["build_id"], microscope_engine::BUILD_ID);
+
+    let bench_doc = serde_json::to_value(&rep).unwrap();
+    assert_eq!(bench_doc["schema_version"], 1);
+    assert_eq!(bench_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(bench_doc["reader_build_id"], microscope_engine::BUILD_ID);
+
+    // Single profile & diff JSON also expose reader_version/reader_build_id and
+    // separate metadata.recorder_version/recorder_build_id.
+    use microscope_data::capture::fixture::CaptureFixture;
+    use microscope_engine::profiler::{Granularity, Query};
+    let mut cap = CaptureFixture::new();
+    cap.setting("weight", "nanoseconds");
+    cap.setting("recorder version", "0.9.9-rec");
+    cap.setting("recorder build", "abc123rec");
+    cap.sample_stack(&["work"], 10_000_000);
+    let mut bytes = Vec::new();
+    microscope_data::capture::file::write(&cap.finish(), &mut bytes).unwrap();
+    let prof = Profile::from_bytes(&bytes).unwrap().profile;
+    let keys = prof.keys(Granularity::Function);
+    let query = Query::default();
+    let opts = crate::cli::profile::json::JsonOptions {
+        limit: 10,
+        metric: None,
+        event: None,
+        base_event: None,
+        exact_symbols: false,
+        work: None,
+        base_work: None,
+        threads: None,
+        current: crate::cli::profile::json::JsonSideMeta::default(),
+        base: crate::cli::profile::json::JsonSideMeta::default(),
+    };
+    let mut single_buf = Vec::new();
+    crate::cli::profile::json::write_report(
+        &prof,
+        "prog",
+        &keys,
+        &query,
+        None,
+        opts,
+        &mut single_buf,
+    )
+    .unwrap();
+    let single_doc: serde_json::Value = serde_json::from_slice(&single_buf).unwrap();
+    assert_eq!(single_doc["schema_version"], 1);
+    assert_eq!(single_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(single_doc["reader_build_id"], microscope_engine::BUILD_ID);
+    assert_eq!(single_doc["metadata"]["recorder_version"], "0.9.9-rec");
+    assert_eq!(single_doc["metadata"]["recorder_build_id"], "abc123rec");
+
+    let diff_opts = crate::cli::profile::json::JsonOptions {
+        limit: 10,
+        metric: None,
+        event: None,
+        base_event: None,
+        exact_symbols: false,
+        work: None,
+        base_work: None,
+        threads: None,
+        current: crate::cli::profile::json::JsonSideMeta::default(),
+        base: crate::cli::profile::json::JsonSideMeta::default(),
+    };
+    let mut diff_buf = Vec::new();
+    crate::cli::profile::json::write_report(
+        &prof,
+        "prog",
+        &keys,
+        &query,
+        Some((&prof, "base_prog", &keys, &query)),
+        diff_opts,
+        &mut diff_buf,
+    )
+    .unwrap();
+    let diff_doc: serde_json::Value = serde_json::from_slice(&diff_buf).unwrap();
+    assert_eq!(diff_doc["schema_version"], 1);
+    assert_eq!(diff_doc["reader_version"], microscope_engine::VERSION);
+    assert_eq!(diff_doc["reader_build_id"], microscope_engine::BUILD_ID);
+    assert_eq!(diff_doc["metadata"]["recorder_version"], "0.9.9-rec");
+    assert_eq!(diff_doc["metadata"]["recorder_build_id"], "abc123rec");
+    assert_eq!(
+        diff_doc["diff"]["base_metadata"]["recorder_version"],
+        "0.9.9-rec"
+    );
+    assert_eq!(
+        diff_doc["diff"]["base_metadata"]["recorder_build_id"],
+        "abc123rec"
+    );
+
+    let schema_doc = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/json-schemas.md"),
+    )
+    .expect("read docs/reference/json-schemas.md");
+    assert!(
+        schema_doc.contains("\"version\""),
+        "schema doc documents help version key"
+    );
+    assert!(
+        schema_doc.contains("\"build_id\""),
+        "schema doc documents help build_id key"
+    );
+    assert!(schema_doc.contains("\"reader_version\""));
+    assert!(schema_doc.contains("\"reader_build_id\""));
+    assert!(schema_doc.contains("\"recorder_version\""));
+    assert!(schema_doc.contains("\"recorder_build_id\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

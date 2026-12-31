@@ -1,6 +1,22 @@
 # Machine-readable JSON output (`schema_version: 1`)
 
-`microscope profile --json`, `microscope profile --base ... --json`, `microscope bench --json`, and `microscope help --json --depth 1` emit versioned JSON with `schema_version: 1`, `reader_version`, and `reader_build_id`.
+Version and build-ID keys distinguish self-describing CLI help from artifact readers and recorders:
+
+- **`microscope help --json --depth 1`** emits `schema_version: 1`, `version`, and `build_id` (CLI metadata only; there is no separate recorded artifact).
+- **`microscope profile --json`**, **`microscope profile --base ... --json`**, and **`microscope bench --json`** emit `schema_version: 1`, `reader_version`, and `reader_build_id`.
+- Profile and diff reports additionally distinguish the recorder from the reader via `metadata.recorder_version` / `metadata.recorder_build_id` (and `base_metadata.recorder_version` / `base_metadata.recorder_build_id` in diff mode).
+
+## 0. Compact CLI help (`microscope help --json --depth 1`)
+
+```json
+{
+  "schema_version": 1,
+  "version": "0.1.0",
+  "build_id": "5dfe837ed",
+  "name": "microscope",
+  "subcommands": []
+}
+```
 
 ## 1. Single profile report (`microscope profile out.usprof --json`)
 
@@ -155,8 +171,20 @@ Stable diagnostic codes include: `single_run_comparison`, `one_sided_repetitions
     "process_startup_included": true,
     "workload_equivalence": "verified_by_stdout_sha256",
     "work_count_per_pair_side": 1,
-    "warmup_per_build": 3
+    "warmup_per_build": 3,
+    "calibration": {
+      "target_ns": 90000000,
+      "chosen_work_count": 3,
+      "max_work_count": 1024,
+      "capped": false,
+      "shortfall": false,
+      "builds": [
+        { "build": "baseline", "command": "./before", "achieved_wall_ns": 300000000, "met_target": true, "shortfall_ns": 0 },
+        { "build": "candidate-1", "command": "./after", "achieved_wall_ns": 120000000, "met_target": true, "shortfall_ns": 0 }
+      ]
+    }
   },
+  "phase_failures": [],
   "candidates": [
     {
       "candidate_index": 1,
@@ -197,3 +225,5 @@ Stable diagnostic codes include: `single_run_comparison`, `one_sided_repetitions
   "overall_verdict": "faster"
 }
 ```
+
+When verification fails (in calibration, warmup, measured pairs, or follow-up profiling), `workload_equivalence` is `"verification_failed"` (never `"verified_by_..."`), `overall_verdict` is `"invalid"` (exit code `4`), and `winner` is omitted. When `--profile` fails after valid timing pairs, `pairs` and `stats` timings are retained intact while `profile_explanation` reports `"available": false`, `"status": "unavailable"`, `"phase": "profile"`, and `"failure"` with the build, exit code/signal/timeout, and detail.
