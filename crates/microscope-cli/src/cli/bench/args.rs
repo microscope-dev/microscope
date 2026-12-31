@@ -202,27 +202,22 @@ pub struct BenchArgs {
     )]
     pub shell: Option<ShellSpec>,
 
-    /// Warmup executions per build before measured pairs begin.
-    #[arg(
-        short = 'w',
-        long,
-        value_name = "N",
-        default_value_t = 3,
-        help_heading = "Measurement"
-    )]
-    pub warmup: u32,
+    /// Warmup executions per build before measured pairs begin (default: 3;
+    /// configurable via `[bench].warmup`).
+    #[arg(short = 'w', long, value_name = "N", help_heading = "Measurement")]
+    pub warmup: Option<u32>,
 
-    /// Number of paired executions to measure (balanced AB/BA order).
+    /// Number of paired executions to measure in balanced AB/BA order
+    /// (default: 30; configurable via `[bench].repeat`).
     #[arg(
         short = 'r',
         long,
         alias = "runs",
         value_name = "N",
-        default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..),
         help_heading = "Measurement"
     )]
-    pub repeat: u32,
+    pub repeat: Option<u32>,
 
     /// Pin benchmarked processes to these CPUs (e.g. `2` or `0,2`). Fails before
     /// measuring if the requested CPUs are unavailable or rejected by cpuset.
@@ -258,18 +253,17 @@ pub struct BenchArgs {
     #[arg(long, value_name = "SEED", help_heading = "Measurement")]
     pub seed: Option<u64>,
 
-    /// Practical equivalence threshold percentage (default: 2.0%). A 95%
-    /// interval entirely below -THRESHOLD is Faster, entirely above +THRESHOLD
-    /// is Slower, and entirely within [-THRESHOLD, +THRESHOLD] is Practically
-    /// equivalent.
+    /// Practical equivalence threshold percentage (default: 2.0%; configurable
+    /// via `[bench].threshold`). A 95% interval entirely below -THRESHOLD is
+    /// Faster, entirely above +THRESHOLD is Slower, and entirely within
+    /// [-THRESHOLD, +THRESHOLD] is Practically equivalent.
     #[arg(
         long,
         value_name = "PERCENT",
-        default_value_t = 2.0,
         value_parser = non_negative_threshold,
         help_heading = "Statistics"
     )]
-    pub threshold: f64,
+    pub threshold: Option<f64>,
 
     /// Per-execution timeout (e.g. `30s`). Timed-out executions mark the pair
     /// invalid and prevent a speedup verdict.
@@ -310,6 +304,27 @@ pub struct BenchArgs {
     /// Working directory for all benchmarked targets.
     #[arg(long, value_name = "DIR", help_heading = "Environment")]
     pub cwd: Option<PathBuf>,
+
+    /// File piped to stdin of every benchmarked invocation (re-opened from
+    /// byte 0 on each run).
+    #[arg(long, value_name = "FILE", help_heading = "Environment")]
+    pub input: Option<PathBuf>,
+
+    /// Shell command executed once before calibration and warmups begin
+    /// (outside all timing).
+    #[arg(short = 's', long, value_name = "CMD", help_heading = "Lifecycle")]
+    pub setup: Option<String>,
+
+    /// Shell command executed before every invocation of baseline and candidate
+    /// (outside the wall-clock timer). Receives `MICROSCOPE_BENCH_PHASE` and
+    /// `MICROSCOPE_BENCH_ROLE`.
+    #[arg(short = 'p', long, value_name = "CMD", help_heading = "Lifecycle")]
+    pub prepare: Option<String>,
+
+    /// Shell command executed once after all measurements and follow-up
+    /// profiles complete (runs even when pairs fail).
+    #[arg(short = 'c', long, value_name = "CMD", help_heading = "Lifecycle")]
+    pub cleanup: Option<String>,
 
     /// Environment variable `KEY=VALUE` applied to all targets (repeatable).
     #[arg(long, value_name = "KEY=VALUE", help_heading = "Environment")]
@@ -425,11 +440,6 @@ impl BenchArgs {
             })
             .collect();
         Ok((baseline, candidates))
-    }
-
-    #[must_use]
-    pub fn effective_shell(&self) -> ShellSpec {
-        self.shell.clone().unwrap_or(ShellSpec::None)
     }
 
     #[must_use]

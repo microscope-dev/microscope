@@ -39,12 +39,29 @@ pub fn record_followup_profile(
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
+    input_file: Option<&Path>,
+    prepare: Option<&str>,
     cpus: Option<&microscope_engine::profiler::CpuList>,
     timeout: Option<Duration>,
     check_output: bool,
     validator: Option<&str>,
     out_path: &Path,
 ) -> Result<FollowupOutcome> {
+    if let Some(prep_cmd) = prepare
+        && let Some(failure) = super::hooks::run_hook(
+            "prepare",
+            role,
+            prep_cmd,
+            None,
+            Some(1),
+            cwd,
+            shared_env,
+            role_env,
+            timeout,
+        )?
+    {
+        return Ok(FollowupOutcome::Failed(failure));
+    }
     let seq = next_temp_seq();
     let capture_stdout = check_output || validator.is_some();
     let stdout_path = capture_stdout.then(|| {
@@ -65,7 +82,13 @@ pub fn record_followup_profile(
     for var in shared_env.iter().chain(role_env) {
         cmd.env(&var.key, &var.value);
     }
-    cmd.stdin(Stdio::null());
+    if let Some(path) = input_file {
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("opening stdin input file {}", path.display()))?;
+        cmd.stdin(Stdio::from(file));
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     if let Some(path) = &stdout_path {
         let file = std::fs::File::create(path)
             .with_context(|| format!("creating temp stdout file {}", path.display()))?;

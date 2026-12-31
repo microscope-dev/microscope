@@ -77,6 +77,12 @@ pub struct BenchEnvironmentMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requested_cpu: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_cpu: Option<String>,

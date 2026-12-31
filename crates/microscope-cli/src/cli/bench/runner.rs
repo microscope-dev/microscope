@@ -15,6 +15,7 @@ use microscope_engine::backend::{
 use super::args::{BenchArgs, BenchEnvVar, OrderSpec, ResolvedTargetArg, ShellSpec};
 pub use super::followup::summarize_overall;
 use super::followup::{FollowupOutcome, record_followup_profile};
+use super::hooks::{EffectiveBenchSettings, run_hook};
 use super::progress::Progress;
 use super::report::{
     BENCH_SCHEMA_VERSION, BenchEnvironmentMeta, BenchReport, BuildCalibration, CalibrationSummary,
@@ -25,6 +26,7 @@ use super::stats::{
     PairObservation, PairOrder, SideMeasurement, Verdict, balanced_pair_order, evaluate_pairs,
     paired_pct_change, summarize_metric,
 };
+use super::store;
 
 pub const MAX_CALIBRATION_WORK_COUNT: u64 = 1024;
 pub const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 512;
@@ -152,7 +154,8 @@ fn build_command(
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
-) -> Command {
+    input_file: Option<&Path>,
+) -> Result<Command> {
     let mut cmd = target.build_base_command(shell, shared_args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -160,10 +163,16 @@ fn build_command(
     for var in shared_env.iter().chain(role_env) {
         cmd.env(&var.key, &var.value);
     }
-    cmd.stdin(Stdio::null());
+    if let Some(path) = input_file {
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("opening stdin input file {}", path.display()))?;
+        cmd.stdin(Stdio::from(file));
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-    cmd
+    Ok(cmd)
 }
 
 struct InvocationResult {
@@ -187,10 +196,19 @@ fn run_single_invocation(
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
+    input_file: Option<&Path>,
     timeout: Option<Duration>,
     want_pmu: bool,
 ) -> Result<InvocationResult> {
-    let mut cmd = build_command(target, shell, shared_args, cwd, shared_env, role_env);
+    let mut cmd = build_command(
+        target,
+        shell,
+        shared_args,
+        cwd,
+        shared_env,
+        role_env,
+        input_file,
+    )?;
     let cpu_before = children_cpu_time_ns();
     let started = Instant::now();
     let mut child = cmd
@@ -392,7 +410,7 @@ pub fn run_validator(
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "explicit measurement inputs with per-invocation validation and batch hashing"
+    reason = "explicit measurement inputs with per-invocation prepare hook, validation, and batch hashing"
 )]
 pub fn measure_side(
     target: &TargetExec,
@@ -403,6 +421,8 @@ pub fn measure_side(
     cwd: Option<&Path>,
     shared_env: &[BenchEnvVar],
     role_env: &[BenchEnvVar],
+    input_file: Option<&Path>,
+    prepare: Option<&str>,
     timeout: Option<Duration>,
     check_output: bool,
     validator: Option<&str>,
@@ -426,6 +446,30 @@ pub fn measure_side(
 
     for iter in 0..work_count {
         let inv_num = iter + 1;
+        if let Some(prep_cmd) = prepare
+            && let Some(failure) = run_hook(
+                "prepare",
+                role,
+                prep_cmd,
+                None,
+                Some(inv_num),
+                cwd,
+                shared_env,
+                role_env,
+                timeout,
+            )?
+        {
+            last_exit_code = failure.exit_code;
+            last_signal = failure.signal;
+            timed_out |= failure.timed_out;
+            failed_invocation = Some(inv_num);
+            failure_detail = Some(format!(
+                "{role} ({target_label}) invocation {inv_num} of {work_count}: {}",
+                failure.detail
+            ));
+            check_ok = false;
+            break;
+        }
         let inv = run_single_invocation(
             target,
             shell,
@@ -433,6 +477,7 @@ pub fn measure_side(
             cwd,
             shared_env,
             role_env,
+            input_file,
             timeout,
             true,
         )?;
@@ -690,15 +735,37 @@ fn load_replay_order(path: &Path) -> Result<Vec<PairOrder>> {
     Ok(order)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "assembles final structured report"
+)]
 fn finalize_report(
     args: &BenchArgs,
+    settings: &EffectiveBenchSettings,
     baseline_id: ExecutableIdentity,
     effective_cpu: Option<String>,
+    run_dir: Option<&Path>,
     work_count: u64,
     calibration: Option<CalibrationSummary>,
-    top_phase_failures: Vec<PhaseFailure>,
+    mut top_phase_failures: Vec<PhaseFailure>,
     candidates: Vec<CandidateBenchReport>,
-) -> BenchReport {
+) -> Result<BenchReport> {
+    if let Some(cleanup_cmd) = &args.cleanup
+        && let Some(failure) = run_hook(
+            "cleanup",
+            "bench",
+            cleanup_cmd,
+            None,
+            None,
+            args.cwd.as_deref(),
+            &args.env,
+            &[],
+            settings.timeout,
+        )?
+    {
+        top_phase_failures.push(failure);
+    }
+
     let (mut overall_verdict, mut winner, mut winner_note) = summarize_overall(&candidates);
     if !top_phase_failures.is_empty() {
         overall_verdict = Verdict::Invalid;
@@ -724,13 +791,13 @@ fn finalize_report(
             .iter()
             .any(|c| !c.phase_failures.is_empty() || c.pairs.iter().any(|p| !p.usable));
     let workload_equivalence =
-        if (args.validator.is_some() || args.check_output) && any_verification_failed {
+        if (args.validator.is_some() || settings.check_output) && any_verification_failed {
             "verification_failed"
-        } else if args.validator.is_some() && args.check_output {
+        } else if args.validator.is_some() && settings.check_output {
             "verified_by_stdout_sha256_and_validator"
         } else if args.validator.is_some() {
             "verified_by_validator"
-        } else if args.check_output {
+        } else if settings.check_output {
             "verified_by_stdout_sha256"
         } else if args.work.is_some() {
             "declared_work_count"
@@ -738,28 +805,35 @@ fn finalize_report(
             "unverified"
         };
 
-    BenchReport {
+    let report_path = run_dir.map(|d| d.join("bench.json").to_string_lossy().into_owned());
+    let report = BenchReport {
         schema_version: BENCH_SCHEMA_VERSION,
         reader_version: microscope_engine::VERSION.to_owned(),
         reader_build_id: microscope_engine::BUILD_ID.to_owned(),
         baseline: baseline_id,
         environment: BenchEnvironmentMeta {
             cwd: cwd_str,
-            requested_cpu: args.cpu.as_ref().map(ToString::to_string),
+            shell: settings.shell.describe(),
+            input_file: args
+                .input
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            run_dir: run_dir.map(|p| p.to_string_lossy().into_owned()),
+            report_path,
+            requested_cpu: settings.cpu.as_ref().map(ToString::to_string),
             effective_cpu,
             cpu_model: host_cpu_model(),
             os: std::env::consts::OS.to_owned(),
             kernel_release: Some(host_kernel_release()),
             process_startup_included: true,
             startup_note: "Each timed invocation includes process startup and teardown; repeating a process measures end-to-end process cost, not a single in-process function call.",
-            shell: args.effective_shell().describe(),
             workload_equivalence,
             workload_label: args.workload_label.clone(),
             shared_args: args.args.clone(),
             shared_args_sha256: sha256_hex(shared_args_joined.as_bytes()),
             declared_work_per_invocation: args.work,
             work_count_per_pair_side: work_count,
-            warmup_per_build: args.warmup,
+            warmup_per_build: settings.warmup,
             calibration,
         },
         phase_failures: top_phase_failures,
@@ -767,7 +841,11 @@ fn finalize_report(
         overall_verdict,
         winner,
         winner_note,
+    };
+    if let Some(dir) = run_dir {
+        let _ = store::write_run_json(dir, &report)?;
     }
+    Ok(report)
 }
 
 fn invalidated_candidates_for_early_failure(
@@ -812,34 +890,80 @@ fn invalidated_candidates_for_early_failure(
         .collect()
 }
 
-/// Executes the full paired benchmark workflow and returns the structured report.
+/// Executes the full paired benchmark workflow using the default local bench store.
+pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
+    execute_bench_in_store(args, store::bench_runs_root().as_deref())
+}
+
+/// Executes the full paired benchmark workflow, optionally persisting `bench.json`
+/// and follow-up `.usprof` files into a new run directory under `state_root`.
 #[expect(
     clippy::too_many_lines,
-    reason = "coordinates affinity validation, multi-build calibration, validated warmups, balanced pairs, and bounded follow-up profiling"
+    reason = "coordinates config, hooks, affinity, calibration, warmups, balanced pairs, and follow-up profiling"
 )]
-pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
-    let shell = args.effective_shell();
+pub fn execute_bench_in_store(args: &BenchArgs, state_root: Option<&Path>) -> Result<BenchReport> {
+    let settings = EffectiveBenchSettings::resolve(args)?;
     let (baseline_arg, candidate_args) = args.resolve_targets().map_err(anyhow::Error::msg)?;
-    let (baseline_exec, baseline_id) = resolve_target(&baseline_arg, &shell)?;
+    let (baseline_exec, baseline_id) = resolve_target(&baseline_arg, &settings.shell)?;
     let mut candidate_targets = Vec::with_capacity(candidate_args.len());
     for spec in &candidate_args {
-        candidate_targets.push(resolve_target(spec, &shell)?);
+        candidate_targets.push(resolve_target(spec, &settings.shell)?);
+    }
+
+    if let Some(input_path) = &args.input {
+        let _ = std::fs::File::open(input_path)
+            .with_context(|| format!("opening --input file {}", input_path.display()))?;
     }
 
     // Validate and pin CPU affinity BEFORE measuring; never silently claim a failed pin.
     let (effective_cpu, _affinity_guard) =
-        apply_bench_cpu_affinity(args.cpu.as_ref()).map_err(anyhow::Error::msg)?;
+        apply_bench_cpu_affinity(settings.cpu.as_ref()).map_err(anyhow::Error::msg)?;
 
     let order = match (&args.order, &args.replay_order) {
         (Some(OrderSpec::Inline(list)), _) => list.clone(),
         (Some(OrderSpec::File(path)), _) | (None, Some(path)) => load_replay_order(path)?,
-        (None, None) => balanced_pair_order(args.repeat, args.seed),
+        (None, None) => balanced_pair_order(settings.repeat, args.seed),
     };
 
+    let run_dir = state_root.map(store::create_run_dir_in).transpose()?;
     let mut progress = Progress::detect(args.json);
 
+    // Optional one-shot --setup hook before calibration and warmups.
+    if let Some(setup_cmd) = &args.setup
+        && let Some(failure) = run_hook(
+            "setup",
+            "bench",
+            setup_cmd,
+            None,
+            None,
+            args.cwd.as_deref(),
+            &args.env,
+            &[],
+            settings.timeout,
+        )?
+    {
+        progress.finish();
+        let failures = vec![failure];
+        let candidates = invalidated_candidates_for_early_failure(
+            candidate_targets,
+            &failures,
+            settings.threshold,
+        );
+        return finalize_report(
+            args,
+            &settings,
+            baseline_id,
+            effective_cpu,
+            run_dir.as_deref(),
+            1,
+            None,
+            failures,
+            candidates,
+        );
+    }
+
     // Calibrate across ALL participating builds outside measured pairs.
-    let (work_count, calibration) = if let Some(min_dur) = args.min_duration {
+    let (work_count, calibration) = if let Some(min_dur) = settings.min_duration {
         let target_ns = u64::try_from(min_dur.as_nanos()).unwrap_or(u64::MAX);
         let mut builds: Vec<(String, String)> = Vec::with_capacity(1 + candidate_targets.len());
         builds.push(("baseline".to_owned(), baseline_id.display().to_owned()));
@@ -851,36 +975,40 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             target_ns,
             MAX_CALIBRATION_WORK_COUNT,
             &builds,
-            args.check_output,
+            settings.check_output,
             |work| {
                 progress.calibrating(build_count, work, target_ns);
                 let mut res = Vec::with_capacity(1 + candidate_targets.len());
                 res.push(measure_side(
                     &baseline_exec,
-                    &shell,
+                    &settings.shell,
                     "baseline-calibration",
                     work,
                     &args.args,
                     args.cwd.as_deref(),
                     &args.env,
                     &args.baseline_env,
-                    args.timeout,
-                    args.check_output,
+                    args.input.as_deref(),
+                    args.prepare.as_deref(),
+                    settings.timeout,
+                    settings.check_output,
                     args.validator.as_deref(),
                 )?);
                 for (idx, (cand_exec, _)) in candidate_targets.iter().enumerate() {
                     let role = format!("candidate-{}-calibration", idx + 1);
                     res.push(measure_side(
                         cand_exec,
-                        &shell,
+                        &settings.shell,
                         &role,
                         work,
                         &args.args,
                         args.cwd.as_deref(),
                         &args.env,
                         &args.candidate_env,
-                        args.timeout,
-                        args.check_output,
+                        args.input.as_deref(),
+                        args.prepare.as_deref(),
+                        settings.timeout,
+                        settings.check_output,
                         args.validator.as_deref(),
                     )?);
                 }
@@ -893,17 +1021,19 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                 let candidates = invalidated_candidates_for_early_failure(
                     candidate_targets,
                     &failures,
-                    args.threshold,
+                    settings.threshold,
                 );
-                return Ok(finalize_report(
+                return finalize_report(
                     args,
+                    &settings,
                     baseline_id,
                     effective_cpu,
+                    run_dir.as_deref(),
                     1,
                     None,
                     failures,
                     candidates,
-                ));
+                );
             }
         }
     } else {
@@ -912,19 +1042,21 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
 
     // Validated warmups (outside timed comparison).
     let mut warmup_failures = Vec::new();
-    for round in 1..=args.warmup {
-        progress.warmup(round, args.warmup);
+    for round in 1..=settings.warmup {
+        progress.warmup(round, settings.warmup);
         let base_m = measure_side(
             &baseline_exec,
-            &shell,
+            &settings.shell,
             "baseline-warmup",
             work_count,
             &args.args,
             args.cwd.as_deref(),
             &args.env,
             &args.baseline_env,
-            args.timeout,
-            args.check_output,
+            args.input.as_deref(),
+            args.prepare.as_deref(),
+            settings.timeout,
+            settings.check_output,
             args.validator.as_deref(),
         )?;
         if !base_m.succeeded() {
@@ -940,15 +1072,17 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             let role = format!("candidate-{}", idx + 1);
             let cand_m = measure_side(
                 cand_exec,
-                &shell,
+                &settings.shell,
                 &format!("{role}-warmup"),
                 work_count,
                 &args.args,
                 args.cwd.as_deref(),
                 &args.env,
                 &args.candidate_env,
-                args.timeout,
-                args.check_output,
+                args.input.as_deref(),
+                args.prepare.as_deref(),
+                settings.timeout,
+                settings.check_output,
                 args.validator.as_deref(),
             )?;
             if !cand_m.succeeded() {
@@ -959,7 +1093,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                     Some(round),
                     &cand_m,
                 ));
-            } else if args.check_output
+            } else if settings.check_output
                 && base_m.succeeded()
                 && let Some((inv_num, detail)) = compare_batch_outputs(
                     &format!("warmup round {round}"),
@@ -990,17 +1124,19 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         let candidates = invalidated_candidates_for_early_failure(
             candidate_targets,
             &warmup_failures,
-            args.threshold,
+            settings.threshold,
         );
-        return Ok(finalize_report(
+        return finalize_report(
             args,
+            &settings,
             baseline_id,
             effective_cpu,
+            run_dir.as_deref(),
             work_count,
             calibration,
             warmup_failures,
             candidates,
-        ));
+        );
     }
 
     let mut per_candidate_pairs: Vec<Vec<PairObservation>> =
@@ -1020,30 +1156,34 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
             let run_base = || {
                 measure_side(
                     &baseline_exec,
-                    &shell,
+                    &settings.shell,
                     "baseline",
                     work_count,
                     &args.args,
                     args.cwd.as_deref(),
                     &args.env,
                     &args.baseline_env,
-                    args.timeout,
-                    args.check_output,
+                    args.input.as_deref(),
+                    args.prepare.as_deref(),
+                    settings.timeout,
+                    settings.check_output,
                     args.validator.as_deref(),
                 )
             };
             let run_cand = || {
                 measure_side(
                     cand_exec,
-                    &shell,
+                    &settings.shell,
                     "candidate",
                     work_count,
                     &args.args,
                     args.cwd.as_deref(),
                     &args.env,
                     &args.candidate_env,
-                    args.timeout,
-                    args.check_output,
+                    args.input.as_deref(),
+                    args.prepare.as_deref(),
+                    settings.timeout,
+                    settings.check_output,
                     args.validator.as_deref(),
                 )
             };
@@ -1073,7 +1213,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                         .as_deref()
                         .unwrap_or("candidate execution failed")
                 ));
-            } else if args.check_output
+            } else if settings.check_output
                 && let Some((inv_num, msg)) =
                     compare_batch_outputs(&format!("pair {pair_num}"), work_count, &base_m, &cand_m)
             {
@@ -1127,9 +1267,13 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         vec![Vec::new(); candidate_targets.len()];
     let mut top_phase_failures: Vec<PhaseFailure> = Vec::new();
     if args.profile_enabled() {
-        let dir = args.explicit_profile_dir().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("microscope-bench-profiles-{}", std::process::id()))
-        });
+        let dir = args
+            .explicit_profile_dir()
+            .or_else(|| run_dir.clone())
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join(format!("microscope-bench-profiles-{}", std::process::id()))
+            });
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating profile directory {}", dir.display()))?;
         let base_prof_path = dir.join("baseline.usprof");
@@ -1137,16 +1281,18 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
         progress.profiling(baseline_id.display());
         match record_followup_profile(
             &baseline_exec,
-            &shell,
+            &settings.shell,
             "baseline",
             &baseline_id.command,
             &args.args,
             args.cwd.as_deref(),
             &args.env,
             &args.baseline_env,
-            args.cpu.as_ref(),
-            args.timeout,
-            args.check_output,
+            args.input.as_deref(),
+            args.prepare.as_deref(),
+            settings.cpu.as_ref(),
+            settings.timeout,
+            settings.check_output,
             args.validator.as_deref(),
             &base_prof_path,
         )? {
@@ -1170,16 +1316,18 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                     progress.profiling(cand_id.display());
                     match record_followup_profile(
                         cand_exec,
-                        &shell,
+                        &settings.shell,
                         &role,
                         &cand_id.command,
                         &args.args,
                         args.cwd.as_deref(),
                         &args.env,
                         &args.candidate_env,
-                        args.cpu.as_ref(),
-                        args.timeout,
-                        args.check_output,
+                        args.input.as_deref(),
+                        args.prepare.as_deref(),
+                        settings.cpu.as_ref(),
+                        settings.timeout,
+                        settings.check_output,
                         args.validator.as_deref(),
                         &cand_prof_path,
                     )? {
@@ -1196,7 +1344,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                             profile: cand_prof,
                             stdout_sha256: cand_sha,
                         } => {
-                            if args.check_output && base_sha != cand_sha {
+                            if settings.check_output && base_sha != cand_sha {
                                 let failure = PhaseFailure {
                                     phase: "profile",
                                     build: role,
@@ -1244,7 +1392,7 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
                 .zip(per_candidate_phase_failures),
         )
     {
-        let mut stats = evaluate_pairs(&pairs, args.threshold);
+        let mut stats = evaluate_pairs(&pairs, settings.threshold);
         if let Some(first) = phase_failures.first() {
             // Keep all measured timing pairs and stats intact, but never claim
             // an unqualified speedup when a follow-up phase failed.
@@ -1270,13 +1418,15 @@ pub fn execute_bench(args: &BenchArgs) -> Result<BenchReport> {
     }
 
     progress.finish();
-    Ok(finalize_report(
+    finalize_report(
         args,
+        &settings,
         baseline_id,
         effective_cpu,
+        run_dir.as_deref(),
         work_count,
         calibration,
         top_phase_failures,
         candidates,
-    ))
+    )
 }

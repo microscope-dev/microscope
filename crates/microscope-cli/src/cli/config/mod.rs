@@ -31,6 +31,7 @@ pub struct Config {
     pub history: History,
     pub follow: Follow,
     pub record: RecordConfig,
+    pub bench: BenchConfig,
 
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub signals: BTreeMap<String, SignalActions>,
@@ -371,6 +372,42 @@ impl Default for RecordConfig {
             probe_timeout: Span(Duration::from_secs(10)),
             segment: Span(Duration::from_secs(60)),
             keep: Span(Duration::from_hours(24)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct BenchConfig {
+    /// Warmup executions per build before measured pairs begin.
+    pub warmup: u32,
+    /// Number of paired executions to measure.
+    pub repeat: std::num::NonZeroU32,
+    /// Practical equivalence threshold percentage.
+    pub threshold: Percent,
+    /// Default CPU affinity list (e.g. `"2"` or `"0,2"`).
+    pub cpu: Option<String>,
+    /// Minimum sample duration per side of a pair (e.g. `"100ms"`).
+    pub min_duration: Option<Span>,
+    /// Per-execution timeout (e.g. `"30s"`).
+    pub timeout: Option<Span>,
+    /// Optional shell wrapper (e.g. `"sh"` or `"bash --norc"`).
+    pub shell: Option<String>,
+    /// Compare SHA-256 checksums of stdout in every pair.
+    pub check_output: bool,
+}
+
+impl Default for BenchConfig {
+    fn default() -> Self {
+        Self {
+            warmup: 3,
+            repeat: std::num::NonZeroU32::MIN.saturating_add(29),
+            threshold: Percent(2.0),
+            cpu: None,
+            min_duration: None,
+            timeout: None,
+            shell: None,
+            check_output: false,
         }
     }
 }

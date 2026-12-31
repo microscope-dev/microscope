@@ -1,0 +1,326 @@
+//! Tests for `microscope bench` toolchain integration: local run directories
+//! and next-step hints, `[bench]` config settings, lifecycle hooks
+//! (`--setup`/`--prepare`/`--cleanup`), and `--input <FILE>`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use clap::Parser as _;
+
+use super::args::BenchArgs;
+use super::export::write_text_styled;
+use super::runner::{execute_bench, execute_bench_in_store};
+use super::stats::Verdict;
+use super::store;
+
+static INTEG_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, clap::Parser)]
+struct BenchWrap {
+    #[command(flatten)]
+    args: BenchArgs,
+}
+
+fn parse_bench(argv: &[&str]) -> BenchArgs {
+    BenchWrap::try_parse_from(argv).expect("parse bench").args
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let seq = INTEG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-bench-integ-{tag}-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
+    path
+}
+
+#[test]
+fn local_run_directory_and_next_step_hints() {
+    let dir = temp_dir("store");
+    let state_root = dir.join("state-bench");
+    let a = make_script(&dir, "a.sh", "printf 'ok\\n'");
+    let b = make_script(&dir, "b.sh", "printf 'ok\\n'");
+
+    let args = parse_bench(&[
+        "microscope",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+        "-w",
+        "0",
+        "-r",
+        "2",
+    ]);
+    let report = execute_bench_in_store(&args, Some(&state_root)).unwrap();
+
+    let run_dir = PathBuf::from(report.environment.run_dir.as_deref().expect("run_dir set"));
+    let report_path = PathBuf::from(
+        report
+            .environment
+            .report_path
+            .as_deref()
+            .expect("report_path set"),
+    );
+    assert!(run_dir.starts_with(&state_root));
+    assert!(report_path.is_file(), "bench.json saved inside run_dir");
+
+    // `resolve_bench_report_in` resolves by path, dir, run ID, and "latest".
+    let run_id = run_dir.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        store::resolve_bench_report_in("latest", Some(&state_root)).unwrap(),
+        report_path
+    );
+    assert_eq!(
+        store::resolve_bench_report_in(run_id, Some(&state_root)).unwrap(),
+        report_path
+    );
+    assert_eq!(
+        store::resolve_bench_report_in(run_dir.to_str().unwrap(), Some(&state_root)).unwrap(),
+        report_path
+    );
+
+    // Rendered text includes copy-pasteable `microscope bench show` and `microscope web` hints.
+    let mut rendered = Vec::new();
+    write_text_styled(
+        &report,
+        &crate::present::terminal::Renderer::new(false),
+        &mut rendered,
+    )
+    .unwrap();
+    let text = String::from_utf8(rendered).unwrap();
+    assert!(text.contains("Next steps:"), "{text}");
+    assert!(text.contains("microscope bench show "), "{text}");
+    assert!(text.contains("microscope web "), "{text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn config_file_and_set_override_defaults() {
+    let dir = temp_dir("config");
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        "[bench]\nwarmup = 1\nrepeat = 4\nthreshold = 7.5\ncheck-output = true\n",
+    )
+    .unwrap();
+
+    let a = make_script(&dir, "a.sh", "printf 'same\\n'");
+    let ok_b = make_script(&dir, "ok-b.sh", "printf 'same\\n'");
+    let diff_b = make_script(&dir, "diff-b.sh", "printf 'diff\\n'");
+
+    // Config supplies repeat=4, warmup=1, threshold=7.5, check-output=true.
+    let report = execute_bench(&parse_bench(&[
+        "microscope",
+        a.to_str().unwrap(),
+        ok_b.to_str().unwrap(),
+        "--config",
+        cfg_path.to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert_eq!(report.environment.warmup_per_build, 1);
+    assert_eq!(report.candidates[0].stats.total_pairs, 4);
+    assert!((report.candidates[0].stats.threshold_pct - 7.5).abs() < 1e-9);
+    assert_eq!(
+        report.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+
+    // check-output=true from config catches stdout mismatch during warmup.
+    let mismatch = execute_bench(&parse_bench(&[
+        "microscope",
+        a.to_str().unwrap(),
+        diff_b.to_str().unwrap(),
+        "--config",
+        cfg_path.to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert_eq!(mismatch.overall_verdict, Verdict::Invalid);
+    assert_eq!(
+        mismatch.environment.workload_equivalence,
+        "verification_failed"
+    );
+
+    // Explicit CLI flags and --set override config file values.
+    let overridden = execute_bench(&parse_bench(&[
+        "microscope",
+        a.to_str().unwrap(),
+        ok_b.to_str().unwrap(),
+        "--config",
+        cfg_path.to_str().unwrap(),
+        "--set",
+        "bench.threshold=12.0",
+        "-w",
+        "0",
+        "-r",
+        "2",
+    ]))
+    .unwrap();
+    assert_eq!(overridden.environment.warmup_per_build, 0);
+    assert_eq!(overridden.candidates[0].stats.total_pairs, 2);
+    assert!((overridden.candidates[0].stats.threshold_pct - 12.0).abs() < 1e-9);
+    assert_eq!(
+        overridden.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers setup, prepare, cleanup, failure paths, and stdin input"
+)]
+fn lifecycle_hooks_and_stdin_input_file() {
+    let dir = temp_dir("hooks");
+    let log = dir.join("hooks.log");
+    let input = dir.join("payload.txt");
+    std::fs::write(&input, "line-one\nline-two\n").unwrap();
+
+    // Both targets read stdin and echo it so --check-output proves stdin is re-opened every run.
+    let reader_a = make_script(&dir, "cat-a.sh", "cat");
+    let reader_b = make_script(&dir, "cat-b.sh", "cat");
+
+    let setup_cmd = format!("echo setup >> '{}'", log.display());
+    let prepare_cmd = format!(
+        "echo \"prepare:$MICROSCOPE_BENCH_ROLE\" >> '{}'",
+        log.display()
+    );
+    let cleanup_cmd = format!("echo cleanup >> '{}'", log.display());
+
+    let report = execute_bench(&parse_bench(&[
+        "microscope",
+        reader_a.to_str().unwrap(),
+        reader_b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "1",
+        "-r",
+        "2",
+        "--check-output",
+        "--input",
+        input.to_str().unwrap(),
+        "--setup",
+        &setup_cmd,
+        "--prepare",
+        &prepare_cmd,
+        "--cleanup",
+        &cleanup_cmd,
+    ]))
+    .unwrap();
+    assert_eq!(report.candidates[0].stats.usable_pairs, 2);
+    assert_eq!(
+        report.environment.workload_equivalence,
+        "verified_by_stdout_sha256"
+    );
+    assert_eq!(
+        report.environment.input_file.as_deref(),
+        Some(input.to_str().unwrap())
+    );
+
+    let entries: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(entries.first().map(String::as_str), Some("setup"));
+    assert_eq!(entries.last().map(String::as_str), Some("cleanup"));
+    // 1 warmup * 2 builds + 2 pairs * 2 builds = 6 prepare calls.
+    let prepare_count = entries.iter().filter(|l| l.starts_with("prepare:")).count();
+    assert_eq!(prepare_count, 6, "entries: {entries:?}");
+
+    // Failing --setup prevents measurements and still runs --cleanup.
+    let setup_fail_log = dir.join("setup-fail.log");
+    let setup_fail = execute_bench(&parse_bench(&[
+        "microscope",
+        reader_a.to_str().unwrap(),
+        reader_b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+        "--setup",
+        "echo setup-boom >&2; exit 3",
+        "--cleanup",
+        &format!("echo ran-cleanup > '{}'", setup_fail_log.display()),
+    ]))
+    .unwrap();
+    assert_eq!(setup_fail.overall_verdict, Verdict::Invalid);
+    assert_eq!(setup_fail.phase_failures[0].phase, "setup");
+    assert!(setup_fail.candidates[0].pairs.is_empty());
+    assert!(
+        setup_fail_log.exists(),
+        "--cleanup must run even when --setup fails"
+    );
+
+    // Failing --cleanup downgrades verdict to Invalid and records cleanup phase failure.
+    let cleanup_fail = execute_bench(&parse_bench(&[
+        "microscope",
+        reader_a.to_str().unwrap(),
+        reader_b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+        "--cleanup",
+        "exit 9",
+    ]))
+    .unwrap();
+    assert_eq!(cleanup_fail.overall_verdict, Verdict::Invalid);
+    assert!(
+        cleanup_fail
+            .phase_failures
+            .iter()
+            .any(|f| f.phase == "cleanup" && f.exit_code == Some(9))
+    );
+
+    // Failing --prepare invalidates pairs and prevents speedup verdict.
+    let prep_fail = execute_bench(&parse_bench(&[
+        "microscope",
+        reader_a.to_str().unwrap(),
+        reader_b.to_str().unwrap(),
+        "--no-config",
+        "-w",
+        "0",
+        "-r",
+        "2",
+        "--prepare",
+        "exit 5",
+    ]))
+    .unwrap();
+    assert_eq!(prep_fail.overall_verdict, Verdict::Invalid);
+    assert_eq!(prep_fail.candidates[0].stats.usable_pairs, 0);
+
+    // Missing --input file fails cleanly before measuring.
+    let missing_in = execute_bench(&parse_bench(&[
+        "microscope",
+        reader_a.to_str().unwrap(),
+        reader_b.to_str().unwrap(),
+        "--no-config",
+        "--input",
+        dir.join("does-not-exist.bin").to_str().unwrap(),
+    ]));
+    assert!(missing_in.is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

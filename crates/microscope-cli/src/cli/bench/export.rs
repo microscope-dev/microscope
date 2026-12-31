@@ -382,7 +382,56 @@ pub fn write_text_styled(
     if let Some(note) = &report.winner_note {
         writeln!(out, "Multi-candidate summary: {note}")?;
     }
+    write_next_steps(report, renderer, out)?;
     Ok(())
+}
+
+fn write_next_steps(
+    report: &BenchReport,
+    renderer: &Renderer<'_>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let mut hints: Vec<String> = Vec::new();
+    if let Some(report_path) = &report.environment.report_path {
+        let quoted = shell_quote(report_path);
+        hints.push(format!("microscope bench show {quoted}"));
+        hints.push(format!("microscope web {quoted}"));
+    }
+    for cand in &report.candidates {
+        if let Some(exp) = &cand.profile_explanation
+            && exp.available
+            && let (Some(base), Some(after)) = (&exp.baseline_profile, &exp.candidate_profile)
+        {
+            let q_base = shell_quote(base);
+            let q_after = shell_quote(after);
+            hints.push(format!("microscope profile --base {q_base} {q_after}"));
+            if let Some(top) = exp.top_changes.first() {
+                let q_fn = shell_quote(&top.function);
+                hints.push(format!(
+                    "microscope profile --base {q_base} {q_after} --disassemble {q_fn}"
+                ));
+            }
+            break;
+        }
+    }
+    if !hints.is_empty() {
+        writeln!(out, "{}", renderer.paint(Role::Metadata, "Next steps:"))?;
+        for hint in hints {
+            writeln!(out, "  {}", renderer.paint(Role::Command, hint))?;
+        }
+    }
+    Ok(())
+}
+
+fn shell_quote(raw: &str) -> String {
+    if raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':' | b'+'))
+    {
+        raw.to_owned()
+    } else {
+        format!("'{}'", raw.replace('\'', "'\\''"))
+    }
 }
 
 /// Renders a GitHub-flavored Markdown report suitable for PR descriptions.

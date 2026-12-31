@@ -92,6 +92,16 @@ probe-timeout = "10s"     # how long a program writes its probes once microscope
 segment = "1m"            # how long each --continuous segment lasts
 keep = "24h"              # how long --continuous keeps segments
 
+[bench]
+warmup = 3                # warmup executions per build before measured pairs
+repeat = 30               # paired executions measured (balanced AB/BA order)
+threshold = 2.0           # practical equivalence threshold percentage
+# cpu = "2"               # default CPU affinity list for benchmarked processes
+# min-duration = "100ms"  # minimum sample duration per pair side
+# timeout = "30s"         # per-execution timeout
+# shell = "sh"            # wrap target commands in a shell (disabled by default)
+check-output = false      # compare stdout SHA-256 checksums across pairs
+
 # [signals]               # as `handle` takes them
 # SIGUSR1 = "nostop noprint pass"
 

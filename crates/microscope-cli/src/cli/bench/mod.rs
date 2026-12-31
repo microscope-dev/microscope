@@ -3,12 +3,16 @@
 mod args;
 pub mod export;
 mod followup;
+mod hooks;
 mod progress;
 pub mod report;
 mod runner;
 pub mod stats;
+pub mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_integration;
 
 use std::process::ExitCode;
 

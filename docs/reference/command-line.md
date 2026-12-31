@@ -237,8 +237,8 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 
 **Measurement**
 
-- `-w`, `--warmup <N>`: Warmup executions per build before measured pairs begin. Default: `3`.
-- `-r`, `--repeat <N>`: Number of paired executions to measure (balanced AB/BA order). Default: `30`.
+- `-w`, `--warmup <N>`: Warmup executions per build before measured pairs begin (default: 3; configurable via `[bench].warmup`).
+- `-r`, `--repeat <N>`: Number of paired executions to measure in balanced AB/BA order (default: 30; configurable via `[bench].repeat`).
 - `--cpu <CPUS>`: Pin benchmarked processes to these CPUs (e.g. `2` or `0,2`). Fails before measuring if the requested CPUs are unavailable or rejected by cpuset.
 - `--min-duration <DURATION>`: Minimum sample duration per side of a pair (e.g. `100ms`). Calibrates a shared repeat count outside the timed comparison when a single process invocation finishes faster than DURATION.
 - `--order <ORDER|FILE>`: Explicit pair order (`AB,BA,...`) or path to a prior `bench --json` file whose recorded pair order should be replayed.
@@ -246,7 +246,7 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 
 **Statistics**
 
-- `--threshold <PERCENT>`: Practical equivalence threshold percentage (default: 2.0%). A 95% interval entirely below -THRESHOLD is Faster, entirely above +THRESHOLD is Slower, and entirely within [-THRESHOLD, +THRESHOLD] is Practically equivalent. Default: `2`.
+- `--threshold <PERCENT>`: Practical equivalence threshold percentage (default: 2.0%; configurable via `[bench].threshold`). A 95% interval entirely below -THRESHOLD is Faster, entirely above +THRESHOLD is Slower, and entirely within [-THRESHOLD, +THRESHOLD] is Practically equivalent.
 
 **Validation**
 
@@ -261,9 +261,16 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 **Environment**
 
 - `--cwd <DIR>`: Working directory for all benchmarked targets.
+- `--input <FILE>`: File piped to stdin of every benchmarked invocation (re-opened from byte 0 on each run).
 - `--env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied to all targets (repeatable).
 - `--baseline-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to baseline (repeatable).
 - `--candidate-env <KEY=VALUE>`: Environment variable `KEY=VALUE` applied only to candidates (repeatable).
+
+**Lifecycle**
+
+- `-s`, `--setup <CMD>`: Shell command executed once before calibration and warmups begin (outside all timing).
+- `-p`, `--prepare <CMD>`: Shell command executed before every invocation of baseline and candidate (outside the wall-clock timer). Receives `MICROSCOPE_BENCH_PHASE` and `MICROSCOPE_BENCH_ROLE`.
+- `-c`, `--cleanup <CMD>`: Shell command executed once after all measurements and follow-up profiles complete (runs even when pairs fail).
 
 **Diagnosis**
 
