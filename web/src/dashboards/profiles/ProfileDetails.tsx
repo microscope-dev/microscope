@@ -102,14 +102,13 @@ function CaptureDetails(props: {
             </select>
           </label>
         </Show>
-        <label class={styles.field}>
-          <input
-            type="checkbox"
-            checked={query().allFrames}
-            onChange={(e) => set({ allFrames: e.currentTarget.checked })}
-          />{" "}
+        <Button
+          aria-pressed={query().allFrames ? "true" : "false"}
+          variant={query().allFrames ? "primary" : "default"}
+          onClick={() => set({ allFrames: !query().allFrames })}
+        >
           Show all frames
-        </label>
+        </Button>
         <label class={styles.field}>
           Thread in {capture().name}
           <select

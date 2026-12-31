@@ -166,14 +166,13 @@ function Card(props: {
                 {data()?.truncated ? ", truncated" : ""}
               </small>
               <Show when={props.panel.profile}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={props.showAllFrames}
-                    onChange={(e) => props.onShowAllFrames(e.currentTarget.checked)}
-                  />{" "}
+                <Button
+                  variant={props.showAllFrames ? "primary" : "ghost"}
+                  aria-pressed={props.showAllFrames ? "true" : "false"}
+                  onClick={() => props.onShowAllFrames(!props.showAllFrames)}
+                >
                   Show all frames
-                </label>
+                </Button>
               </Show>
               <Button variant="ghost" onClick={() => toggle((v) => !v)}>
                 {raw() ? "Chart" : "Data"}
