@@ -487,6 +487,27 @@ pub struct ReportArgs {
     #[arg(long, value_name = "FILE", help_heading = "View")]
     pub(super) base: Option<PathBuf>,
 
+    /// Work count completed by this recording (for example items or requests);
+    /// divides reported costs to compare cost per unit of work.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u64).range(1..),
+        help_heading = "View"
+    )]
+    pub(super) work: Option<u64>,
+
+    /// Requires --base. Work count completed by the --base recording for
+    /// per-unit-of-work comparisons.
+    #[arg(
+        long = "base-work",
+        value_name = "N",
+        requires = "base",
+        value_parser = clap::value_parser!(u64).range(1..),
+        help_heading = "View"
+    )]
+    pub(super) base_work: Option<u64>,
+
     /// Show the call tree instead of the most expensive functions.
     #[arg(long, help_heading = "View")]
     pub(super) tree: bool,
@@ -830,6 +851,8 @@ impl ReportArgs {
         Self {
             file: Some(file),
             base: None,
+            work: None,
+            base_work: None,
             tree: false,
             focus: None,
             disassemble: None,

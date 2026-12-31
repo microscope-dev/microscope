@@ -1,5 +1,6 @@
 mod args;
 mod calls;
+pub(super) mod diagnostics;
 pub(super) mod json;
 mod notes;
 mod record;

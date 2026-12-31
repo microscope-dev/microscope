@@ -68,7 +68,9 @@ pub(super) fn coverage(
         } else {
             format!("{} cycles", report::grouped(u128::from(counted)))
         };
-        if profile.setting("kernel stacks") == Some("off") {
+        let has_kernel_row = super::diagnostics::has_unsampled_kernel_row(profile);
+        let kernel_off = profile.setting("kernel stacks") == Some("off");
+        if has_kernel_row {
             writeln!(
                 out,
                 "Sampled {:.0}% of {}{}; the remaining {:.0}% is shown as [kernel, not sampled].",
@@ -77,6 +79,25 @@ pub(super) fn coverage(
                 if paused { " while sampling was on" } else { "" },
                 100.0 - sampled_pct,
             )?;
+        } else if kernel_off {
+            if profile.total_weight() >= counted / 1000 * 995 {
+                writeln!(
+                    out,
+                    "Sampled {:.0}% of {}{}. Totals were scaled up (this recording does not separate unsampled kernel time into its own row).",
+                    sampled_pct,
+                    total_label,
+                    if paused { " while sampling was on" } else { "" }
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "Sampled {:.0}% of {}{}; attribution of the remaining {:.0}% is unknown in this recording.",
+                    sampled_pct,
+                    total_label,
+                    if paused { " while sampling was on" } else { "" },
+                    100.0 - sampled_pct,
+                )?;
+            }
         } else {
             writeln!(
                 out,
@@ -86,15 +107,21 @@ pub(super) fn coverage(
                 if paused { " while sampling was on" } else { "" }
             )?;
         }
-        if profile.setting("kernel stacks") == Some("off")
-            && total < counted / 2
-            && !paused
-            && lost == 0
-        {
+        if kernel_off && sampled_pct < 95.0 && !paused {
             writeln!(
                 out,
-                "Grant BPF capabilities (CAP_BPF, CAP_PERFMON) or record with --kernel-stacks \
-                 to attribute kernel time to its calling user stack."
+                "User-space samples leave {:.0}% of CPU time unattributed ({} lost samples). \
+                 Grant BPF capabilities (CAP_BPF, CAP_PERFMON) or record with --kernel-stacks \
+                 to attribute kernel time to its calling user stack.",
+                100.0 - sampled_pct,
+                lost
+            )?;
+        } else if !kernel_off && sampled_pct < 95.0 && !paused {
+            writeln!(
+                out,
+                "Low sampling coverage ({:.0}%, {} lost samples); record with --preset max, \
+                 a higher --rate, or --repeat N for tighter estimates.",
+                sampled_pct, lost
             )?;
         }
     }
@@ -719,6 +746,7 @@ pub(super) fn pmu_diff_summary(
     current: &Profile,
     metric: Option<MetricArg>,
     filtered: bool,
+    show_clock_note: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let before = HardwareCounters::from_profile(base);
@@ -805,10 +833,12 @@ pub(super) fn pmu_diff_summary(
         )?;
     }
 
-    if let (Some(ghz0), Some(ghz1)) = (
-        report::effective_clock_ghz(base),
-        report::effective_clock_ghz(current),
-    ) && ghz0 > 0.0
+    if show_clock_note
+        && let (Some(ghz0), Some(ghz1)) = (
+            report::effective_clock_ghz(base),
+            report::effective_clock_ghz(current),
+        )
+        && ghz0 > 0.0
     {
         let shift_pct = (ghz1 - ghz0) * 100.0 / ghz0;
         if shift_pct.abs() > 3.0 && matches!(metric, None | Some(MetricArg::Time)) {

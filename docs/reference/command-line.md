@@ -638,6 +638,8 @@ microscope profile [OPTIONS] [FILE]
 **View**
 
 - `--base <FILE>`: Compare absolute costs against this profile.
+- `--work <N>`: Work count completed by this recording (for example items or requests); divides reported costs to compare cost per unit of work.
+- `--base-work <N>`: Requires --base. Work count completed by the --base recording for per-unit-of-work comparisons.
 - `--tree`: Show the call tree instead of the most expensive functions.
 - `--focus <SYMBOL>`: Show this function's callers and callees; --tree shows its subtree. With --syscalls, only the calls whose stack passes through it.
 - `--disassemble <SYMBOL>`: Show profile-annotated disassembly for SYMBOL, in the syntax of [disassembly] syntax. Where the processor tags the instructions it samples, they divide SYMBOL's time by how long each stalled (AMD IBS), or with `--event cycles` by how often each was tagged.

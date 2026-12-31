@@ -1081,6 +1081,9 @@ fn settings(
     if let Some(cpus) = &options.cpus {
         builder.setting("cpus", &cpus.to_string());
     }
+    if let Some(model) = host_cpu_model() {
+        builder.setting("cpu model", &model);
+    }
     if let Some(reason) = &options.cycles_fallback_reason {
         builder.setting(super::pmu_keys::CYCLES_FALLBACK, reason);
     }
@@ -1428,6 +1431,21 @@ pub(super) const fn should_hold_attached_events_for(
 ) -> bool {
     matches!(os, crate::TargetOs::Linux)
         && (options.kernel_stacks.enabled() || options.walk.tried())
+}
+
+fn host_cpu_model() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("model name")
+            && let Some((_, value)) = rest.split_once(':')
+        {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

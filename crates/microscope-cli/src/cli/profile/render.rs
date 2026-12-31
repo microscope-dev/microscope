@@ -74,6 +74,12 @@ fn render_report_file(
         !args.summary || args.syscall_log().is_some(),
         "--summary is a table of system calls: give --syscalls"
     );
+    if args.base.is_some() {
+        anyhow::ensure!(
+            args.work.is_some() == args.base_work.is_some(),
+            "when comparing with --base, pass both --work and --base-work to normalize per unit of work"
+        );
+    }
 
     // A mistyped --set or --config fails here, whatever the report reads.
     if !args.settings.set.is_empty() || args.settings.config.is_some() {
@@ -340,6 +346,8 @@ fn json_report(
             event,
             base_event,
             exact_symbols: args.exact_symbols,
+            work: args.work,
+            base_work: args.base_work,
             threads: selection.as_ref(),
             current: json::JsonSideMeta {
                 truncated,
@@ -1158,7 +1166,14 @@ fn disassemble_report(
         base_scale.scale_disassembly(base_code);
     }
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(base, profile, args.metric, args.has_process_filter(), out)?;
+        pmu_diff_summary(
+            base,
+            profile,
+            args.metric,
+            args.has_process_filter(),
+            true,
+            out,
+        )?;
         if !args.waits {
             other_shared_events_hint(profile, base, event, out)?;
         }
@@ -1194,7 +1209,14 @@ fn selected_report(
         .transpose()?
         .flatten();
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(base, profile, args.metric, args.has_process_filter(), out)?;
+        pmu_diff_summary(
+            base,
+            profile,
+            args.metric,
+            args.has_process_filter(),
+            args.focus.is_some(),
+            out,
+        )?;
         if !args.waits {
             other_shared_events_hint(profile, base, event, out)?;
         }
@@ -1227,6 +1249,8 @@ fn selected_report(
             event,
             base_event,
             normalize_symbols: !args.exact_symbols,
+            work: args.work,
+            base_work: args.base_work,
         },
         out,
     )

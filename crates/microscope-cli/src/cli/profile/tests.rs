@@ -453,7 +453,7 @@ fn pmu_summary_headers_coverage_and_starved_counters() {
     assert!(single.contains("Memory 49.2%, Core 14.6%"), "{single}");
 
     let mut diff_buf = Vec::new();
-    super::pmu_diff_summary(&base, &after, None, true, &mut diff_buf).unwrap();
+    super::pmu_diff_summary(&base, &after, None, true, true, &mut diff_buf).unwrap();
     let diff = String::from_utf8(diff_buf).unwrap();
     assert!(diff.contains("Backend 63.8% → 53.0% (Memory 49.2% → 35.0%, Core 14.6% → 18.0%)"));
     assert!(diff.contains("TopDown L1 (all processes):"));
@@ -1019,6 +1019,8 @@ fn base_diff_single_run_warning_and_repeated_run_spread() {
                 event: None,
                 base_event: None,
                 normalize_symbols: true,
+                work: None,
+                base_work: None,
             },
             &mut out,
         )
@@ -1114,6 +1116,334 @@ fn build_id_separates_reader_and_recorder_and_reports_unknown_for_legacy() {
     let ver = cmd.get_version().expect("CLI version");
     assert!(ver.contains(microscope_engine::VERSION), "{ver}");
     assert!(ver.contains(microscope_engine::BUILD_ID), "{ver}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn comparison_normalization_metric_time_parity_and_json_diagnostics() {
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-compare-norm-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let make_run = |weight_ns: u64, cycles: u64, insns: u64| {
+        let mut cap = CaptureFixture::new();
+        cap.setting("weight", "nanoseconds");
+        cap.setting(pmu_keys::CYCLES, &cycles.to_string());
+        cap.setting(pmu_keys::INSTRUCTIONS, &insns.to_string());
+        cap.setting("source", "cpu-clock at 999 Hz");
+        cap.setting("cpus", "2");
+        cap.sample_stack(&["work"], weight_ns);
+        to_profile(cap)
+    };
+
+    let run1 = make_run(1_990_000_000, 4_000_000_000, 8_000_000_000);
+    let run2 = Profile::merge_runs(&[
+        make_run(3_150_000_000, 6_000_000_000, 12_000_000_000),
+        make_run(3_565_000_000, 6_200_000_000, 12_000_000_000),
+    ])
+    .unwrap();
+    let run3 = Profile::merge_runs(&[
+        make_run(3_000_000_000, 6_050_000_000, 11_999_000_000),
+        make_run(3_209_000_000, 6_100_000_000, 12_000_000_000),
+        make_run(3_417_000_000, 6_150_000_000, 12_001_000_000),
+    ])
+    .unwrap();
+
+    let p1 = dir.join("1.usprof");
+    let p2 = dir.join("2.usprof");
+    let p3 = dir.join("3.usprof");
+    run1.write(&p1).unwrap();
+    run2.write(&p2).unwrap();
+    run3.write(&p3).unwrap();
+
+    let run_cli = |extra: &[&str]| -> String {
+        let mut argv = vec!["microscope"];
+        argv.extend_from_slice(extra);
+        let args = parse_report(&argv);
+        let mut out = Vec::new();
+        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    // Regression case 1: default and explicit --metric time produce identical spread & warnings.
+    let diff_2_3_default = run_cli(&["--base", p2.to_str().unwrap(), p3.to_str().unwrap()]);
+    let diff_2_3_time = run_cli(&[
+        "--base",
+        p2.to_str().unwrap(),
+        p3.to_str().unwrap(),
+        "--metric",
+        "time",
+    ]);
+    assert_eq!(diff_2_3_default, diff_2_3_time);
+    assert!(
+        diff_2_3_default.contains("Per run (before: 2 runs, after: 3 runs):"),
+        "{diff_2_3_default}"
+    );
+    assert!(
+        diff_2_3_default.contains("-4.4%") && diff_2_3_default.contains("+43.4%"),
+        "{diff_2_3_default}"
+    );
+    assert!(
+        diff_2_3_default.contains("Own cost per run (after - before):"),
+        "{diff_2_3_default}"
+    );
+    assert!(
+        diff_2_3_default.contains("within run-to-run variance"),
+        "{diff_2_3_default}"
+    );
+
+    // 1 vs 3 warns one-sided repetitions and normalizes per run.
+    let diff_1_3 = run_cli(&["--base", p1.to_str().unwrap(), p3.to_str().unwrap()]);
+    assert!(
+        diff_1_3.contains("only one side has repeated runs (before: 1, after: 3)"),
+        "{diff_1_3}"
+    );
+    assert!(
+        diff_1_3.contains("Per run (before: 1 runs, after: 3 runs):"),
+        "{diff_1_3}"
+    );
+
+    // Instructions metric preserves run counts and computes real per-run spread when present.
+    let diff_insns = run_cli(&[
+        "--base",
+        p2.to_str().unwrap(),
+        p3.to_str().unwrap(),
+        "--metric",
+        "instructions",
+    ]);
+    assert!(
+        diff_insns.contains("Per run (before: 2 runs, after: 3 runs):"),
+        "{diff_insns}"
+    );
+    assert!(
+        diff_insns.contains("Spread across runs: before 2 runs"),
+        "{diff_insns}"
+    );
+
+    // Legacy merged capture without per-run counter arrays explains unavailability without substituting time variance.
+    let mut legacy_2 = CaptureFixture::new();
+    legacy_2.setting("weight", "nanoseconds");
+    legacy_2.setting("runs", "2");
+    legacy_2.setting("run weights", "3000000000,3200000000");
+    legacy_2.setting(pmu_keys::CYCLES, "12000000000");
+    legacy_2.sample_stack(&["work"], 6_200_000_000);
+    let legacy_2_path = write_profile_file(legacy_2, &dir, "legacy2.usprof");
+    let mut legacy_3 = CaptureFixture::new();
+    legacy_3.setting("weight", "nanoseconds");
+    legacy_3.setting("runs", "3");
+    legacy_3.setting("run weights", "3000000000,3100000000,3200000000");
+    legacy_3.setting(pmu_keys::CYCLES, "18000000000");
+    legacy_3.sample_stack(&["work"], 9_300_000_000);
+    let legacy_3_path = write_profile_file(legacy_3, &dir, "legacy3.usprof");
+    let legacy_cycles = run_cli(&[
+        "--base",
+        legacy_2_path.to_str().unwrap(),
+        legacy_3_path.to_str().unwrap(),
+        "--metric",
+        "cycles",
+    ]);
+    assert!(
+        legacy_cycles.contains("Per run (before: 2 runs, after: 3 runs):")
+            && legacy_cycles.contains("time variance is not substituted"),
+        "{legacy_cycles}"
+    );
+
+    // Work-unit normalization via --work and --base-work.
+    let diff_work = run_cli(&[
+        "--base",
+        p1.to_str().unwrap(),
+        p3.to_str().unwrap(),
+        "--base-work",
+        "100",
+        "--work",
+        "300",
+    ]);
+    assert!(
+        diff_work.contains("Per unit of work (before: 100, after: 300):")
+            && diff_work.contains("Own cost per unit of work (after - before):"),
+        "{diff_work}"
+    );
+
+    // Regression case 3: JSON parity for 1v3, 2v3, and single reports.
+    let j_1_3: serde_json::Value = serde_json::from_str(&run_cli(&[
+        "--base",
+        p1.to_str().unwrap(),
+        p3.to_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(j_1_3["diff"]["comparison"]["base_runs"], 1);
+    assert_eq!(j_1_3["diff"]["comparison"]["current_runs"], 3);
+    assert_eq!(j_1_3["diff"]["comparison"]["normalization"], "per_run");
+    assert!(
+        j_1_3["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "one_sided_repetitions"),
+        "{j_1_3}"
+    );
+
+    let j_2_3: serde_json::Value = serde_json::from_str(&run_cli(&[
+        "--base",
+        p2.to_str().unwrap(),
+        p3.to_str().unwrap(),
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(j_2_3["diff"]["comparison"]["base_runs"], 2);
+    assert_eq!(j_2_3["diff"]["comparison"]["current_runs"], 3);
+    assert_eq!(
+        j_2_3["diff"]["comparison"]["noise_evaluation"]["within_variance"],
+        true
+    );
+    assert!(
+        j_2_3["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "within_run_variance"),
+        "{j_2_3}"
+    );
+    assert_eq!(
+        j_2_3["diff"]["comparison"]["base_spread"]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let j_single: serde_json::Value =
+        serde_json::from_str(&run_cli(&[p3.to_str().unwrap(), "--json"])).unwrap();
+    assert_eq!(j_single["runs"]["runs"], 3);
+    assert!(j_single["coverage"]["observed_samples"].as_u64().unwrap() >= 3);
+    assert!(j_single["coverage"]["recorder_cpu_ns"].is_u64());
+
+    // Incompatible units explain mismatch with raw totals and no misleading percentage.
+    let mut cycles_only = CaptureFixture::new();
+    cycles_only.setting("weight", "cycles");
+    cycles_only.sample_stack(&["work"], 500_000);
+    let cycles_path = write_profile_file(cycles_only, &dir, "cycles.usprof");
+    let mismatch_args = parse_report(&[
+        "microscope",
+        "--base",
+        p1.to_str().unwrap(),
+        cycles_path.to_str().unwrap(),
+    ]);
+    let mut mismatch_out = Vec::new();
+    let err = super::render::render_report(
+        &mismatch_args,
+        super::super::terminal::ColorChoice::Never,
+        &mut mismatch_out,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("different units") && err.contains("500,000 cycles"),
+        "{err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn coverage_message_matches_legacy_scaled_and_fresh_kernel_row_captures() {
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-coverage-regression-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Regression case 2 (old): kernel stacks off, 67% sampled, 0 lost, NO [kernel, not sampled] row.
+    let mut legacy = CaptureFixture::new();
+    legacy.setting("weight", "nanoseconds");
+    legacy.setting("kernel stacks", "off");
+    legacy
+        .builder_mut()
+        .count(AccountKind::Counted as u32, 1_000_000_000);
+    legacy
+        .builder_mut()
+        .count(AccountKind::SampledCpu as u32, 670_000_000);
+    legacy
+        .builder_mut()
+        .count(AccountKind::RecorderCpu as u32, 12_000_000);
+    for _ in 0..60 {
+        legacy.sample_stack(&["work"], 1_000_000_000 / 60);
+    }
+    let legacy_path = write_profile_file(legacy, &dir, "old.usprof");
+
+    // Fresh control: kernel stacks off, 69% sampled, WITH [kernel, not sampled] row at 31%.
+    let mut fresh = CaptureFixture::new();
+    fresh.setting("weight", "nanoseconds");
+    fresh.setting("kernel stacks", "off");
+    fresh
+        .builder_mut()
+        .count(AccountKind::Counted as u32, 1_000_000_000);
+    fresh
+        .builder_mut()
+        .count(AccountKind::SampledCpu as u32, 690_000_000);
+    for _ in 0..60 {
+        fresh.sample_stack(&["work"], 690_000_000 / 60);
+    }
+    fresh.sample_stack(&["[kernel, not sampled]"], 310_000_000);
+    let fresh_path = write_profile_file(fresh, &dir, "fresh.usprof");
+
+    let run = |path: &std::path::Path, extra: &[&str]| -> String {
+        let mut argv = vec!["microscope", path.to_str().unwrap()];
+        argv.extend_from_slice(extra);
+        let args = parse_report(&argv);
+        let mut out = Vec::new();
+        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let legacy_text = run(&legacy_path, &["--stacks", "native"]);
+    assert!(
+        !legacy_text.contains("shown as [kernel, not sampled]"),
+        "legacy capture must not promise missing kernel row:\n{legacy_text}"
+    );
+    assert!(
+        legacy_text.contains("Sampled 67%") && legacy_text.contains("--kernel-stacks"),
+        "legacy capture should explain scaling and suggest next step even with 0 lost:\n{legacy_text}"
+    );
+
+    let fresh_text = run(&fresh_path, &["--stacks", "native"]);
+    assert!(
+        fresh_text.contains("Sampled 69%")
+            && fresh_text.contains("shown as [kernel, not sampled]")
+            && fresh_text.contains("31.00%"),
+        "fresh capture should promise and show kernel row:\n{fresh_text}"
+    );
+
+    let legacy_json: serde_json::Value =
+        serde_json::from_str(&run(&legacy_path, &["--json"])).unwrap();
+    assert_eq!(legacy_json["coverage"]["unsampled_handling"], "scaled");
+    assert_eq!(legacy_json["coverage"]["has_unsampled_kernel_row"], false);
+    assert_eq!(legacy_json["coverage"]["recorder_cpu_ns"], 12_000_000);
+    assert!(
+        legacy_json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "kernel_stacks_unsampled"),
+        "{legacy_json}"
+    );
+
+    let fresh_json: serde_json::Value =
+        serde_json::from_str(&run(&fresh_path, &["--json"])).unwrap();
+    assert_eq!(fresh_json["coverage"]["unsampled_handling"], "kernel_row");
+    assert_eq!(fresh_json["coverage"]["has_unsampled_kernel_row"], true);
+    assert_eq!(
+        fresh_json["coverage"]["unsampled_kernel_weight"],
+        310_000_000
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

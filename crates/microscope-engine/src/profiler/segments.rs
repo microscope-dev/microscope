@@ -206,6 +206,44 @@ impl Profile {
         builder.setting("run weights", &weights_text);
         builder.setting("runs", &run_weights.len().to_string());
 
+        for (counter_key, per_run_key) in [
+            (pmu_keys::CYCLES, "run cycles"),
+            (pmu_keys::INSTRUCTIONS, "run instructions"),
+        ] {
+            let mut per_run: Vec<u64> = Vec::with_capacity(profiles.len());
+            let mut all_present = true;
+            for profile in profiles {
+                if let Some(existing) = profile.setting(per_run_key) {
+                    let parsed: Option<Vec<u64>> = existing
+                        .split(',')
+                        .filter(|part| !part.is_empty())
+                        .map(|part| part.parse::<u64>().ok())
+                        .collect();
+                    if let Some(values) = parsed.filter(|v| !v.is_empty()) {
+                        per_run.extend(values);
+                        continue;
+                    }
+                }
+                if let Some(value) = profile
+                    .setting(counter_key)
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    per_run.push(value);
+                } else {
+                    all_present = false;
+                    break;
+                }
+            }
+            if all_present && per_run.len() == run_weights.len() {
+                let text: String = per_run
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                builder.setting(per_run_key, &text);
+            }
+        }
+
         let capture = builder.finish_read().map_err(|error| {
             ProfileFileError::Invalid(format!("the repeated runs do not merge: {error}"))
         })?;

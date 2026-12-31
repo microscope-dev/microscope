@@ -15,6 +15,10 @@ use microscope_engine::profiler::{
 use serde::Serialize;
 
 use super::calls::{FilteredSyscalls, syscall_display_name};
+use super::diagnostics::{
+    ComparisonAnalysis, ComparisonInput, CoverageAccounting, Diagnostic, NormalizationBasis,
+    RunSpread,
+};
 use super::record::{behind, should_show_ring_warning, without_a_counter, zero_samples_warning};
 use super::render::{ThreadSelection, stack_copy_hint};
 use super::report::{
@@ -41,6 +45,8 @@ pub struct JsonOptions<'a> {
     pub event: Option<u32>,
     pub base_event: Option<u32>,
     pub exact_symbols: bool,
+    pub work: Option<u64>,
+    pub base_work: Option<u64>,
     pub threads: Option<&'a ThreadSelection>,
     pub current: JsonSideMeta<'a>,
     pub base: JsonSideMeta<'a>,
@@ -60,6 +66,8 @@ pub struct ProfileReportData {
     pub reader_version: String,
     pub reader_build_id: String,
     pub metadata: JsonMetadata,
+    pub coverage: CoverageAccounting,
+    pub runs: RunSpread,
     pub hardware_counters: HardwareCounters,
     pub functions: Vec<JsonFunction>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -74,6 +82,8 @@ pub struct ProfileReportData {
     pub truncations: Vec<TruncationCount>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffReport>,
 }
@@ -302,12 +312,14 @@ pub struct JsonFunction {
 #[derive(Debug, Serialize)]
 pub struct DiffReport {
     pub base_metadata: JsonMetadata,
+    pub base_coverage: CoverageAccounting,
     pub base_hardware_counters: HardwareCounters,
     pub unit: String,
     pub total_before: u64,
     pub total_after: u64,
     pub total_delta: i128,
     pub total_pct_change: Option<f64>,
+    pub comparison: ComparisonAnalysis,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_clock_before_ghz: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1189,6 +1201,23 @@ impl ProfileReportData {
                 notes: options.current.notes.to_vec(),
             },
         );
+        let coverage = CoverageAccounting::from_profile(
+            profile,
+            meta.samples,
+            meta.weight,
+            &raw_unit,
+            options.event,
+            !scale.is_identity(),
+        );
+        let runs = RunSpread::for_profile(
+            profile,
+            &scale.unit,
+            scaled_costs.weight,
+            source,
+            options.event,
+            options.metric,
+            query.threads.is_some(),
+        );
         let functions = build_functions(
             keys,
             &raw_costs,
@@ -1226,12 +1255,26 @@ impl ProfileReportData {
                     .to_owned(),
             );
         }
+        let mut diagnostics = coverage.diagnostics(profile);
+        if let Some(diff_report) = &diff {
+            for diag in &diff_report.comparison.diagnostics {
+                diagnostics.push(diag.clone());
+                warnings.push(diag.message.clone());
+            }
+        }
+        for diag in coverage.diagnostics(profile) {
+            if !warnings.contains(&diag.message) {
+                warnings.push(diag.message);
+            }
+        }
 
         Ok(Self {
             schema_version: SCHEMA_VERSION,
             reader_version: microscope_engine::VERSION.to_owned(),
             reader_build_id: microscope_engine::BUILD_ID.to_owned(),
             metadata: meta,
+            coverage,
+            runs,
             hardware_counters: hw,
             functions,
             syscalls,
@@ -1240,6 +1283,7 @@ impl ProfileReportData {
             plots,
             truncations,
             warnings,
+            diagnostics,
             diff,
         })
     }
@@ -1298,9 +1342,40 @@ fn build_diff(
             notes: options.base.notes.to_vec(),
         },
     );
+    let base_raw_unit = event_unit(base_profile, source, options.base_event);
+    let base_coverage = CoverageAccounting::from_profile(
+        base_profile,
+        base_meta.samples,
+        base_meta.weight,
+        &base_raw_unit,
+        options.base_event,
+        !base_scale.is_identity(),
+    );
+    let aggregate_before = base_costs.weight;
+    let aggregate_after = scaled_costs.weight;
+    let comparison = ComparisonAnalysis::compute(&ComparisonInput {
+        base: base_profile,
+        current: profile,
+        unit: &scale.unit,
+        aggregate_before,
+        aggregate_after,
+        source,
+        event: options.event,
+        base_event: options.base_event,
+        metric: options.metric,
+        threads_filtered: options.threads.is_some(),
+        base_threads_filtered: base_query.threads.is_some(),
+        base_work: options.base_work,
+        current_work: options.work,
+    });
+    let basis = comparison.basis();
+    let mut norm_base = base_costs;
+    let mut norm_current = scaled_costs.clone();
+    NormalizationBasis::normalize_costs(&mut norm_base, basis.base_divisor);
+    NormalizationBasis::normalize_costs(&mut norm_current, basis.current_divisor);
     let diff_rows = sorted_diff_rows(
-        (keys, scaled_costs),
-        (base_keys, &base_costs),
+        (keys, &norm_current),
+        (base_keys, &norm_base),
         !options.exact_symbols,
     );
     let diff_functions = build_diff_functions(keys, base_keys, &diff_rows, options.limit);
@@ -1314,12 +1389,14 @@ fn build_diff(
     let hw_diff = HardwareCountersDiff::between(&base_hw, hw);
     Ok(DiffReport {
         base_metadata: base_meta,
+        base_coverage,
         base_hardware_counters: base_hw,
         unit: scale.unit.to_string(),
-        total_before: base_costs.weight,
-        total_after: scaled_costs.weight,
-        total_delta: i128::from(scaled_costs.weight) - i128::from(base_costs.weight),
-        total_pct_change: pct_change_u64(base_costs.weight, scaled_costs.weight),
+        total_before: aggregate_before,
+        total_after: aggregate_after,
+        total_delta: i128::from(aggregate_after) - i128::from(aggregate_before),
+        total_pct_change: pct_change_u64(aggregate_before, aggregate_after),
+        comparison,
         effective_clock_before_ghz: clock_before,
         effective_clock_after_ghz: clock_after,
         effective_clock_pct_change: clock_pct,

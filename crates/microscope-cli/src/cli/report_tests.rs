@@ -31,6 +31,8 @@ const fn options() -> report::Options<'static> {
         event: None,
         base_event: None,
         normalize_symbols: true,
+        work: None,
+        base_work: None,
     }
 }
 

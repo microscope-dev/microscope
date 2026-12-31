@@ -130,6 +130,8 @@ pub struct Options<'a> {
     pub event: Option<u32>,
     pub base_event: Option<u32>,
     pub normalize_symbols: bool,
+    pub work: Option<u64>,
+    pub base_work: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,10 +202,12 @@ pub fn ensure_same_unit(
             },
             |name| format!("; both recorded {name}: add --event {name}"),
         );
+    let before_total = weight(base.total_weight().into(), &base_scale.unit, false);
+    let after_total = weight(current.total_weight().into(), &scale.unit, false);
     bail!(
-        "cannot compare profiles with different units: after is {}, before is {}{hint}",
-        scale.unit,
-        base_scale.unit
+        "cannot compare profiles with different units: before is {} ({before_total}), after is {} ({after_total}); raw totals cannot be compared as a percentage{hint}",
+        base_scale.unit,
+        scale.unit
     )
 }
 
@@ -309,26 +313,55 @@ pub fn write(
     if !scale.is_identity() || !base_scale.is_identity() {
         writeln!(
             out,
-            "Metric: {unit} (per-function shares scaled by recorded PMU total)"
+            "Metric: {unit} (per-function values are estimated from sample shares × recorded PMU total)"
         )?;
     }
-    total(base_costs.weight, costs.weight, unit, out)?;
-    write_comparison_spread(base, current, options, unit, out)?;
+    let analysis =
+        super::diagnostics::ComparisonAnalysis::compute(&super::diagnostics::ComparisonInput {
+            base,
+            current,
+            unit,
+            aggregate_before: base_costs.weight,
+            aggregate_after: costs.weight,
+            source: options.source,
+            event: options.event,
+            base_event: options.base_event,
+            metric: options.metric,
+            threads_filtered: options.threads.is_some(),
+            base_threads_filtered: options.base_threads.is_some(),
+            base_work: options.base_work,
+            current_work: options.work,
+        });
+    write_comparison_header(&analysis, unit, out)?;
     writeln!(out)?;
+
+    let basis = analysis.basis();
+    let suffix = analysis.normalization.table_suffix();
+    super::diagnostics::NormalizationBasis::normalize_costs(&mut base_costs, basis.base_divisor);
+    super::diagnostics::NormalizationBasis::normalize_costs(&mut costs, basis.current_divisor);
 
     if options.tree {
         let mut tree = keys.aggregate(&query);
         let mut base_tree = base_keys.aggregate(&base_query);
         scale.scale_tree(&mut tree);
         base_scale.scale_tree(&mut base_tree);
-        compared_tree((&keys, &tree), (&base_keys, &base_tree), options, unit, out)?;
+        super::diagnostics::NormalizationBasis::normalize_tree(&mut base_tree, basis.base_divisor);
+        super::diagnostics::NormalizationBasis::normalize_tree(&mut tree, basis.current_divisor);
+        compared_tree(
+            (&keys, &tree),
+            (&base_keys, &base_tree),
+            options,
+            unit,
+            suffix,
+            out,
+        )?;
     } else {
         let rows = sorted_diff_rows(
             (&keys, &costs),
             (&base_keys, &base_costs),
             options.normalize_symbols,
         );
-        writeln!(out, "Own cost (after - before):")?;
+        writeln!(out, "Own cost{suffix} (after - before):")?;
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(&keys, &base_keys, row);
             (own_comparison(&row.cost, unit).to_vec(), label)
@@ -349,122 +382,72 @@ pub(super) fn total(before: u64, after: u64, unit: &str, out: &mut impl Write) -
     Ok(())
 }
 
-fn parse_run_weights(profile: &Profile) -> Option<Vec<u64>> {
-    let raw = profile.setting("run weights")?;
-    let parsed: Option<Vec<u64>> = raw
-        .split(',')
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse::<u64>().ok())
-        .collect();
-    parsed.filter(|weights| weights.len() >= 2)
-}
-
-fn run_count(profile: &Profile) -> usize {
-    parse_run_weights(profile)
-        .map(|w| w.len())
-        .or_else(|| {
-            profile
-                .setting("runs")
-                .and_then(|r| r.parse::<usize>().ok())
-                .filter(|&r| r >= 1)
-        })
-        .unwrap_or(1)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "spread statistics format summary mean/stddev from u64 weights"
-)]
-fn run_spread_stats(weights: &[u64]) -> (f64, f64, u64, u64) {
-    let n = weights.len() as f64;
-    let sum: f64 = weights.iter().map(|&w| w as f64).sum();
-    let mean = sum / n;
-    let variance = if weights.len() > 1 {
-        weights
-            .iter()
-            .map(|&w| {
-                let d = w as f64 - mean;
-                d * d
-            })
-            .sum::<f64>()
-            / (n - 1.0)
-    } else {
-        0.0
-    };
-    let min = weights.iter().copied().min().unwrap_or(0);
-    let max = weights.iter().copied().max().unwrap_or(0);
-    (mean, variance.sqrt(), min, max)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "summary spread values are non-negative display approximations"
-)]
-fn write_comparison_spread(
-    base: &Profile,
-    current: &Profile,
-    options: &Options<'_>,
+fn write_comparison_header(
+    analysis: &super::diagnostics::ComparisonAnalysis,
     unit: &str,
     out: &mut impl Write,
 ) -> Result<()> {
-    let primary_unfiltered = options.source == Source::Samples
-        && options.event.is_none()
-        && options.base_event.is_none()
-        && options.metric.is_none()
-        && options.threads.is_none()
-        && options.base_threads.is_none();
-
-    let base_runs = run_count(base);
-    let current_runs = run_count(current);
-
-    if primary_unfiltered
-        && let (Some(base_weights), Some(current_weights)) =
-            (parse_run_weights(base), parse_run_weights(current))
-    {
-        let (mean_b, sd_b, min_b, max_b) = run_spread_stats(&base_weights);
-        let (mean_a, sd_a, min_a, max_a) = run_spread_stats(&current_weights);
-        let fmt = |v: f64| weight((v.round() as u64).into(), unit, false);
-        writeln!(
-            out,
-            "Spread across runs: before {} runs (mean {} ± {}, range {}..{}), \
-             after {} runs (mean {} ± {}, range {}..{}).",
-            base_weights.len(),
-            fmt(mean_b),
-            fmt(sd_b),
-            weight(min_b.into(), unit, false),
-            weight(max_b.into(), unit, false),
-            current_weights.len(),
-            fmt(mean_a),
-            fmt(sd_a),
-            weight(min_a.into(), unit, false),
-            weight(max_a.into(), unit, false),
-        )?;
-        let se = (sd_b * sd_b / base_weights.len() as f64
-            + sd_a * sd_a / current_weights.len() as f64)
-            .sqrt();
-        if se > 0.0 && (mean_a - mean_b).abs() < 2.0 * se {
+    match analysis.normalization {
+        super::diagnostics::NormalizationKind::PerRun => {
             writeln!(
                 out,
-                "Note: the change is within run-to-run variance; record more runs (--repeat N) to confirm."
+                "Per run (before: {} runs, after: {} runs): {} → {} ({})",
+                analysis.base_runs,
+                analysis.current_runs,
+                weight(analysis.normalized_before.into(), unit, false),
+                weight(analysis.normalized_after.into(), unit, false),
+                relative(analysis.normalized_before, analysis.normalized_after)
+            )?;
+            writeln!(
+                out,
+                "Aggregate total: {} → {} ({})",
+                weight(analysis.aggregate_before.into(), unit, false),
+                weight(analysis.aggregate_after.into(), unit, false),
+                relative(analysis.aggregate_before, analysis.aggregate_after)
             )?;
         }
-        return Ok(());
+        super::diagnostics::NormalizationKind::PerWorkUnit => {
+            writeln!(
+                out,
+                "Per unit of work (before: {}, after: {}): {} → {} ({})",
+                analysis.base_work.unwrap_or(1),
+                analysis.current_work.unwrap_or(1),
+                weight(analysis.normalized_before.into(), unit, false),
+                weight(analysis.normalized_after.into(), unit, false),
+                relative(analysis.normalized_before, analysis.normalized_after)
+            )?;
+            writeln!(
+                out,
+                "Aggregate total: {} → {} ({})",
+                weight(analysis.aggregate_before.into(), unit, false),
+                weight(analysis.aggregate_after.into(), unit, false),
+                relative(analysis.aggregate_before, analysis.aggregate_after)
+            )?;
+        }
+        super::diagnostics::NormalizationKind::Aggregate => {
+            total(
+                analysis.aggregate_before,
+                analysis.aggregate_after,
+                unit,
+                out,
+            )?;
+        }
     }
 
-    if base_runs <= 1 && current_runs <= 1 {
+    if let Some(spread_line) = analysis.format_spread_line() {
+        writeln!(out, "{spread_line}")?;
+    } else if analysis.normalization == super::diagnostics::NormalizationKind::Aggregate
+        && (analysis.base_runs > 1 || analysis.current_runs > 1)
+    {
         writeln!(
             out,
-            "Note: comparing single runs with no run-to-run noise estimate; \
-             record with --repeat N (e.g. --repeat 5) to measure spread."
+            "Runs: before {} runs, after {} runs.",
+            analysis.base_runs, analysis.current_runs
         )?;
-    } else if base_runs <= 1 || current_runs <= 1 {
-        writeln!(
-            out,
-            "Note: only one side has repeated runs (before: {base_runs}, after: {current_runs}); \
-             record both with --repeat N to estimate noise."
-        )?;
+    }
+
+    for diag in &analysis.diagnostics {
+        writeln!(out, "{}", diag.message)?;
     }
     Ok(())
 }
@@ -478,6 +461,7 @@ fn compared_tree(
     (base_keys, base_tree): (&Keys<'_>, &CallTree),
     options: &Options<'_>,
     unit: &str,
+    suffix: &str,
     out: &mut impl Write,
 ) -> Result<()> {
     let diff = diff_trees((keys, tree), (base_keys, base_tree));
@@ -510,7 +494,7 @@ fn compared_tree(
     });
     writeln!(
         out,
-        "Total cost through each path, then own cost (after - before):"
+        "Total cost{suffix} through each path, then own cost (after - before):"
     )?;
     table(
         &[
@@ -793,7 +777,14 @@ fn focus(
             if let Some(bs) = base_scale {
                 bs.scale_tree(&mut base_tree);
             }
-            return compared_tree((&keys, &tree), (base_keys, &base_tree), options, unit, out);
+            return compared_tree(
+                (&keys, &tree),
+                (base_keys, &base_tree),
+                options,
+                unit,
+                "",
+                out,
+            );
         }
         focused_tree(&keys, &tree, options, unit, out)?;
     } else {
