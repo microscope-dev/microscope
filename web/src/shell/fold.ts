@@ -28,5 +28,15 @@ export function setFolded(next: boolean): void {
   setSignal(next);
 }
 
+/** Sets the sidebar fold state for the current view without changing the saved preference. */
+export function setFoldedTransient(next: boolean): void {
+  setSignal(next);
+}
+
+/** Restores the sidebar fold state from the saved preference. */
+export function restoreFolded(): void {
+  setSignal(cached());
+}
+
 /** Whether a key press asks to fold the sidebar. */
 export const isFoldKey = (event: KeyboardEvent): boolean => plainKey(event) === "[";

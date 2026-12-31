@@ -83,20 +83,31 @@ test("microscope bench --web shows paired verdict, chart, and live threshold re-
       await page.goto(app.control);
       await expect(page).toHaveURL(`${app.origin}/app/bench`);
       await expect(page.getByRole("heading", { name: "Benchmark" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
 
       const verdict = page.getByTestId("bench-verdict");
       await expect(verdict).toHaveText("Faster");
       await expect(page.getByTestId("bench-median-delta")).toContainText("-");
 
-      // Paired scatter chart plots all 6 balanced observations (3 AB, 3 BA).
-      await expect(page.locator('circle[data-pair-order="AB"]')).toHaveCount(3);
-      await expect(page.locator('circle[data-pair-order="BA"]')).toHaveCount(3);
+      // Wall-time distribution plots all 6 baseline and 6 candidate runs alongside the run-order chart.
+      await expect(page.locator('circle[data-series="baseline"]')).toHaveCount(6);
+      await expect(page.locator('circle[data-series="candidate"]')).toHaveCount(6);
+      await expect(page.getByRole("region", { name: "Wall time by run" })).toBeVisible();
 
-      // Metrics table displays Wall time for both baseline and candidate.
+      // Hovering a run dot updates the synchronized pair readout.
+      await page.locator('circle[data-series="baseline"]').first().hover();
+      await expect(page.getByTestId("bench-pair-readout")).toContainText("#1");
+
+      // Human-friendly verification badge and metrics table.
+      await expect(page.getByText("Output verified (SHA-256)")).toBeVisible();
       await expect(page.getByRole("cell", { name: "Wall time" })).toBeVisible();
 
-      // Raising the threshold above the measured speedup re-evaluates live to Practically equivalent.
+      // Threshold presets update the live threshold input cleanly.
+      await page.getByRole("button", { name: "±5%" }).click();
       const threshold = page.getByLabel("Practical equivalence threshold percent");
+      await expect(threshold).toHaveValue("5");
+
+      // Raising the threshold above the measured speedup re-evaluates live to Practically equivalent.
       await threshold.fill("99");
       await expect(verdict).toHaveText("Practically equivalent");
 
@@ -227,6 +238,19 @@ test("bench web links paired timings to inline flamegraph diff and disassembly d
                 share_after_pct: 28.6,
                 sampled_estimate: true,
               },
+              {
+                function: "[kernel, not sampled]",
+                status: "changed",
+                before_own_ns: 1_000_000,
+                after_own_ns: 1_500_000,
+                delta_own_ns: 500_000,
+                raw_before_own_ns: 1_000_000,
+                raw_after_own_ns: 1_500_000,
+                raw_delta_own_ns: 500_000,
+                share_before_pct: 5.0,
+                share_after_pct: 10.7,
+                sampled_estimate: true,
+              },
             ],
           },
         },
@@ -248,11 +272,16 @@ test("bench web links paired timings to inline flamegraph diff and disassembly d
         page.getByRole("region", { name: "Change by stack", exact: true }).getByRole("listbox"),
       ).toBeVisible();
 
-      // Switch back to Overview and click Disassembly on parse_json to open the side-by-side diff.
+      // Switch back to Overview; synthetic [kernel, not sampled] frame omits Disassembly button.
       await page.getByRole("tab", { name: "Overview" }).click();
-      await page.getByRole("button", { name: "Disassembly" }).click();
+      await expect(page.getByRole("cell", { name: "[kernel, not sampled]" })).toBeVisible();
+      const disasmButtons = page.getByRole("button", { name: "Disassembly" });
+      await expect(disasmButtons).toHaveCount(1);
+      await disasmButtons.click();
+
       const disasm = page.getByRole("region", { name: "Disassembly diff" });
       await expect(disasm).toBeVisible();
+      await expect(page.getByRole("complementary", { name: "Changed functions" })).toBeVisible();
       await expect(
         disasm.getByRole("heading", { name: /Disassembly diff: parse_json/u }),
       ).toBeVisible();

@@ -261,9 +261,57 @@ export function formatNs(ns: number): string {
   return `${sign}${abs.toFixed(3)} ns`;
 }
 
+export function formatSi(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}G`;
+  if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(1)}M`;
+  if (abs >= 1e4) return `${sign}${(abs / 1e3).toFixed(1)}K`;
+  if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(2)}K`;
+  return `${sign}${Math.round(abs)}`;
+}
+
 export function formatPct(pct: number): string {
   const sign = pct > 0 ? "+" : "";
   return `${sign}${pct.toFixed(2)}%`;
+}
+
+export function formatSpeedup(pct: number): { ratio: string; phrase: string } {
+  const mult = 1 + pct / 100;
+  if (!Number.isFinite(mult) || mult <= 0) {
+    return { ratio: "", phrase: formatPct(pct) };
+  }
+  if (pct < -0.5) {
+    const x = (1 / mult).toFixed(2);
+    return { ratio: `${x}x`, phrase: `${x}x faster` };
+  }
+  if (pct > 0.5) {
+    const x = mult.toFixed(2);
+    return { ratio: `${x}x`, phrase: `${x}x slower` };
+  }
+  return { ratio: "1.00x", phrase: "essentially unchanged" };
+}
+
+export function formatEquivalence(code: string): { label: string; tone: "ok" | "err" | "muted" } {
+  switch (code) {
+    case "verified_by_stdout_sha256":
+      return { label: "Output verified (SHA-256)", tone: "ok" };
+    case "verified_by_validator":
+      return { label: "Output verified (validator)", tone: "ok" };
+    case "verified_by_stdout_sha256_and_validator":
+      return { label: "Output verified (SHA-256 + validator)", tone: "ok" };
+    case "verification_failed":
+      return { label: "Output verification failed", tone: "err" };
+    case "declared_work_count":
+      return { label: "Declared work count", tone: "muted" };
+    default:
+      return { label: "Output unverified", tone: "muted" };
+  }
+}
+
+export function isDisassemblableSymbol(symbol: string): boolean {
+  const trimmed = symbol.trim();
+  return trimmed.length > 0 && !(trimmed.startsWith("[") && trimmed.endsWith("]"));
 }
 
 /**

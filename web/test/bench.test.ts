@@ -2,7 +2,11 @@ import { describe, expect, test } from "vitest";
 
 import {
   displayIdentity,
+  formatEquivalence,
   formatNs,
+  formatSi,
+  formatSpeedup,
+  isDisassemblableSymbol,
   parseBenchArtifact,
   reevaluateVerdict,
   type PairedComparisonStats,
@@ -83,12 +87,24 @@ describe("bench model", () => {
     expect(sweep.kind).toBe("sweep");
   });
 
-  test("formats nanosecond durations and display names", () => {
+  test("formats nanosecond durations, SI counts, speedups, and display names", () => {
     expect(formatNs(0)).toBe("0 ns");
     expect(formatNs(540)).toBe("540.0 ns");
     expect(formatNs(42_500)).toBe("42.5 us");
     expect(formatNs(12_340_000)).toBe("12.34 ms");
     expect(formatNs(2_500_000_000)).toBe("2.500 s");
+    expect(formatSi(850)).toBe("850");
+    expect(formatSi(4_200)).toBe("4.20K");
+    expect(formatSi(170_700_000)).toBe("170.7M");
+    expect(formatSi(1_041_647_671)).toBe("1.04G");
+    expect(formatSpeedup(-50)).toEqual({ ratio: "2.00x", phrase: "2.00x faster" });
+    expect(formatSpeedup(25)).toEqual({ ratio: "1.25x", phrase: "1.25x slower" });
+    expect(formatEquivalence("verified_by_stdout_sha256")).toEqual({
+      label: "Output verified (SHA-256)",
+      tone: "ok",
+    });
+    expect(isDisassemblableSymbol("work")).toBe(true);
+    expect(isDisassemblableSymbol("[kernel, not sampled]")).toBe(false);
     expect(displayIdentity({ command: "./a", display_name: "scalar" })).toBe("scalar");
     expect(displayIdentity({ command: "./a" })).toBe("./a");
   });
