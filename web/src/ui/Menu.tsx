@@ -133,7 +133,7 @@ export function Menu(props: MenuProps) {
     }
   };
 
-  const onTriggerEnter = (event: PointerEvent) => {
+  const onTriggerMove = (event: PointerEvent) => {
     if (!group || event.pointerType !== "mouse") {
       return;
     }
@@ -237,7 +237,7 @@ export function Menu(props: MenuProps) {
         aria-label={props.ariaLabel}
         title={props.title}
         popovertarget={id}
-        onPointerEnter={onTriggerEnter}
+        onPointerMove={onTriggerMove}
         onKeyDown={onTriggerKey}
       >
         {props.label}
