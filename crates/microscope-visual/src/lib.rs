@@ -18,14 +18,18 @@
 
 pub mod decimate;
 pub mod decode;
+pub mod hit;
 pub mod palette;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod png;
 pub mod project;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod raster;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 pub mod scene;
 pub mod section;
+pub mod selection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod svg;
 pub mod tree;
@@ -36,6 +40,8 @@ mod wire_spec;
 
 #[cfg(test)]
 mod projection_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod raster_tests;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +50,7 @@ pub use decode::{
     Anchor, Answer, Band, Color, Control, Drawing, Payload, Shape, ShapeBody, TimeAxis,
     decode_answer, is_path_data, is_select_path,
 };
+pub use hit::{Hit, HitKind, MIN_STROKE_HIT_WIDTH, hit_at, navigate_band_vertical, pixel_tooltip};
 pub use palette::{Palette, ThemeMode, parse_hex_rgb};
 #[cfg(not(target_arch = "wasm32"))]
 pub use png::{encode_rgba_png, encode_rgba_zlib};
@@ -52,12 +59,22 @@ pub use project::{
     ROW_HEIGHT, RowsData, fit, prepare_custom_input, project, rows_to_columnar,
 };
 #[cfg(not(target_arch = "wasm32"))]
+pub use raster::{
+    FaceId, RasterImage, RasterOptions, RasterSession, gpos_pair_kern_fu, gpos_pair_kern_px,
+    measure_text_bounds, rasterize_drawing, rasterize_scene, resolve_glyph, shape_text,
+    truncate_to_width,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use runtime::{CompiledVisualModule, VisualEngine};
 pub use scene::{
     MAX_PATH_SEGMENTS, PathCmd, ResolvedBody, ResolvedScene, ResolvedShape, parse_svg_path,
     resolve_scene,
 };
 pub use section::{SECTION_NAME, is_visualizer_name, visualizer_names};
+pub use selection::{
+    DrillDownAction, Selection, SelectionValue, TimeIntervalNs, apply_path_offset,
+    join_expression_path, parse_row_index, strip_path_offset,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use svg::{render_drawing_svg, render_scene_svg};
 pub use tree::{
@@ -96,4 +113,6 @@ pub enum Error {
     Module(String),
     #[error("visualizer execution failed: {0}")]
     Runtime(String),
+    #[error("visualizer work cap exceeded: {0}")]
+    WorkCapExceeded(String),
 }

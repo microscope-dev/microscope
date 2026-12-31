@@ -184,6 +184,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "visual_raster"
+path = "fuzz_targets/visual_raster.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bun-decode"
 path = "fuzz_targets/bun_decode.rs"
 test = false

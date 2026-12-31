@@ -19,6 +19,8 @@ thiserror.workspace = true
 base64.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
+skrifa.workspace = true
+tiny-skia.workspace = true
 wasmi.workspace = true
 
 [dev-dependencies]
