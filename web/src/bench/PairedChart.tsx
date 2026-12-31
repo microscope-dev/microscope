@@ -18,7 +18,7 @@ interface Props {
   candidateLabel: string;
 }
 
-interface TimeAxis {
+export interface TimeAxis {
   loNs: number;
   hiNs: number;
   ticksNs: number[];
@@ -31,6 +31,10 @@ function shortLabel(name: string, max = 14): string {
   return `${trimmed.slice(0, max - 1)}…`;
 }
 
+function perWork(value: number, workCount: number): number {
+  return value / Math.max(1, Number.isFinite(workCount) ? workCount : 1);
+}
+
 function chooseTimeUnit(maxNs: number): { scale: number; unit: string } {
   if (maxNs >= 1_000_000_000) return { scale: 1e9, unit: "s" };
   if (maxNs >= 1_000_000) return { scale: 1e6, unit: "ms" };
@@ -38,15 +42,17 @@ function chooseTimeUnit(maxNs: number): { scale: number; unit: string } {
   return { scale: 1, unit: "ns" };
 }
 
-/** Computes a clean 1-2-2.5-5 stepped axis in a single consistent time unit. */
-function buildTimeAxis(minNs: number, maxNs: number): TimeAxis {
-  const safeMax = Math.max(1, maxNs);
-  const { scale, unit } = chooseTimeUnit(safeMax);
-  const minU = Math.max(0, minNs) / scale;
-  const maxU = safeMax / scale;
+/** Computes a clean 1-2-2.5-5 stepped axis in a single consistent time unit with distinct labels. */
+export function buildTimeAxis(minNs: number, maxNs: number): TimeAxis {
+  const cleanMax = Number.isFinite(maxNs) && maxNs > 0 ? maxNs : 1;
+  const cleanMin = Number.isFinite(minNs) && minNs >= 0 ? Math.min(minNs, cleanMax) : 0;
+  const { scale, unit } = chooseTimeUnit(cleanMax);
+  const minU = cleanMin / scale;
+  const maxU = cleanMax / scale;
 
-  const anchor = minU <= maxU * 0.6 ? 0 : Math.max(0, minU - (maxU - minU) * 0.12);
-  const rawSpan = Math.max(1e-9, maxU - anchor);
+  const tight = maxU - minU < maxU * 0.02;
+  const anchor = tight || minU <= maxU * 0.6 ? 0 : Math.max(0, minU - (maxU - minU) * 0.12);
+  const rawSpan = Math.max(maxU * 0.05, maxU - anchor, 1e-6);
   const rawStep = rawSpan / 4;
   const mag = 10 ** Math.floor(Math.log10(rawStep));
   const norm = rawStep / mag;
@@ -64,7 +70,10 @@ function buildTimeAxis(minNs: number, maxNs: number): TimeAxis {
     if (val >= hiU - step * 1e-6) break;
   }
   const actualHiU = ticksU.at(-1) ?? hiU;
-  const decimals = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
+  const decimals =
+    step >= 1
+      ? 0
+      : Math.min(4, Math.max(1, Math.ceil(-Math.log10(step)) + (niceNorm === 2.5 ? 1 : 0)));
 
   return {
     loNs: loU * scale,
@@ -78,10 +87,24 @@ function buildTimeAxis(minNs: number, maxNs: number): TimeAxis {
  * Synchronized two-panel wall-time charts:
  *  - Left: Wall-time distribution for baseline vs candidate (IQR box, median bar, individual runs)
  *  - Right: Wall time by run order for both programs, highlighting drift or spikes
- * Hovering or clicking any run highlights the matched pair across both charts.
+ * Hovering, focusing, or clicking any run highlights the matched pair across both charts.
  */
 export function PairedChart(props: Props) {
-  const [activePairIdx, setActivePairIdx] = createSignal<number | null>(null);
+  const [hoveredPairIdx, setHoveredPairIdx] = createSignal<number | null>(null);
+  const [pinnedPairIdx, setPinnedPairIdx] = createSignal<number | null>(null);
+
+  const activePairIdx = () => hoveredPairIdx() ?? pinnedPairIdx();
+  const togglePin = (pairIndex: number) =>
+    setPinnedPairIdx((prev) => (prev === pairIndex ? null : pairIndex));
+  const onPointKeyDown = (pairIndex: number, event: KeyboardEvent) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      togglePin(pairIndex);
+    } else if (event.key === "Escape") {
+      setPinnedPairIdx(null);
+      setHoveredPairIdx(null);
+    }
+  };
 
   const usablePairs = createMemo(() => props.pairs.filter((p) => p.usable));
 
@@ -98,18 +121,31 @@ export function PairedChart(props: Props) {
   });
 
   const axis = createMemo(() => {
-    const vals: number[] = [];
+    let minVal = Number.POSITIVE_INFINITY;
+    let maxVal = Number.NEGATIVE_INFINITY;
+    const include = (v: number) => {
+      if (!Number.isFinite(v) || v < 0) return;
+      if (v < minVal) minVal = v;
+      if (v > maxVal) maxVal = v;
+    };
     for (const pair of usablePairs()) {
-      vals.push(pair.baseline.wall_ns, pair.candidate.wall_ns);
+      include(perWork(pair.baseline.wall_ns, pair.work_count));
+      include(perWork(pair.candidate.wall_ns, pair.work_count));
     }
     const addSummary = (s?: MetricSummary) => {
       if (!s) return;
-      vals.push(s.min, s.max, s.q25, s.q75, s.median);
+      include(s.min);
+      include(s.max);
+      include(s.q25);
+      include(s.q75);
+      include(s.median);
     };
     addSummary(props.stats.baseline_wall);
     addSummary(props.stats.candidate_wall);
-    if (vals.length === 0) return buildTimeAxis(0, 1_000_000);
-    return buildTimeAxis(Math.min(...vals), Math.max(...vals));
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+      return buildTimeAxis(0, 1_000_000);
+    }
+    return buildTimeAxis(minVal, maxVal);
   });
 
   // Left chart geometry (wall-time distribution lanes)
@@ -149,12 +185,17 @@ export function PairedChart(props: Props) {
     const all = props.pairs;
     const n = all.length;
     const segments: string[] = [];
+    let drawing = false;
     for (let i = 0; i < n; i++) {
       const p = all[i];
-      if (!p || !p.usable) continue;
+      if (!p || !p.usable) {
+        drawing = false;
+        continue;
+      }
       const x = runX(i, n).toFixed(1);
-      const y = runY(pick(p)).toFixed(1);
-      segments.push(`${segments.length === 0 ? "M" : "L"}${x},${y}`);
+      const y = runY(perWork(pick(p), p.work_count)).toFixed(1);
+      segments.push(`${drawing ? "L" : "M"}${x},${y}`);
+      drawing = true;
     }
     return segments.join(" ");
   };
@@ -289,36 +330,48 @@ export function PairedChart(props: Props) {
             {(pair, idx) => {
               const jitter = ((idx() % 5) - 2) * 3.8;
               const selected = () => activePairIdx() === pair.pair_index;
+              const baseNs = perWork(pair.baseline.wall_ns, pair.work_count);
+              const candNs = perWork(pair.candidate.wall_ns, pair.work_count);
               return (
                 <>
                   <circle
-                    cx={distX(pair.baseline.wall_ns)}
+                    cx={distX(baseNs)}
                     cy={baseLaneY + jitter}
                     r={selected() ? 4.5 : 2.6}
+                    tabindex="0"
+                    role="button"
+                    aria-label={`Run ${pair.pair_index} ${props.baselineLabel}: ${formatNs(baseNs)}`}
                     data-series="baseline"
                     class={`${styles.pointBase} ${selected() ? styles.pointSelected : ""}`}
-                    onMouseEnter={() => setActivePairIdx(pair.pair_index)}
-                    onMouseLeave={() => setActivePairIdx(null)}
-                    onClick={() => setActivePairIdx(selected() ? null : pair.pair_index)}
+                    onMouseEnter={() => setHoveredPairIdx(pair.pair_index)}
+                    onMouseLeave={() => setHoveredPairIdx(null)}
+                    onFocus={() => setHoveredPairIdx(pair.pair_index)}
+                    onBlur={() => setHoveredPairIdx(null)}
+                    onClick={() => togglePin(pair.pair_index)}
+                    onKeyDown={(e) => onPointKeyDown(pair.pair_index, e)}
                   >
                     <title>
-                      Run #{pair.pair_index} {props.baselineLabel}:{" "}
-                      {formatNs(pair.baseline.wall_ns)}
+                      Run #{pair.pair_index} {props.baselineLabel}: {formatNs(baseNs)}
                     </title>
                   </circle>
                   <circle
-                    cx={distX(pair.candidate.wall_ns)}
+                    cx={distX(candNs)}
                     cy={candLaneY + jitter}
                     r={selected() ? 4.5 : 2.6}
+                    tabindex="0"
+                    role="button"
+                    aria-label={`Run ${pair.pair_index} ${props.candidateLabel}: ${formatNs(candNs)}`}
                     data-series="candidate"
                     class={`${styles.pointCand} ${selected() ? styles.pointSelected : ""}`}
-                    onMouseEnter={() => setActivePairIdx(pair.pair_index)}
-                    onMouseLeave={() => setActivePairIdx(null)}
-                    onClick={() => setActivePairIdx(selected() ? null : pair.pair_index)}
+                    onMouseEnter={() => setHoveredPairIdx(pair.pair_index)}
+                    onMouseLeave={() => setHoveredPairIdx(null)}
+                    onFocus={() => setHoveredPairIdx(pair.pair_index)}
+                    onBlur={() => setHoveredPairIdx(null)}
+                    onClick={() => togglePin(pair.pair_index)}
+                    onKeyDown={(e) => onPointKeyDown(pair.pair_index, e)}
                   >
                     <title>
-                      Run #{pair.pair_index} {props.candidateLabel}:{" "}
-                      {formatNs(pair.candidate.wall_ns)}
+                      Run #{pair.pair_index} {props.candidateLabel}: {formatNs(candNs)}
                     </title>
                   </circle>
                 </>
@@ -341,23 +394,36 @@ export function PairedChart(props: Props) {
       <section class={styles.chartCard} aria-label="Wall time by run">
         <div class={styles.chartHeader}>
           <h3>Wall time by run</h3>
-          <span class={styles.pairReadout} data-testid="bench-pair-readout">
+          <span class={styles.pairReadout} data-testid="bench-pair-readout" aria-live="polite">
             <Show
               when={activePair()}
-              fallback={<span class={styles.muted}>Hover any point to inspect run</span>}
+              fallback={<span class={styles.muted}>Hover or click any point to inspect run</span>}
             >
-              {(pair) => (
-                <>
-                  <strong>#{pair().pair_index}</strong> {formatNs(pair().baseline.wall_ns)} →{" "}
-                  {formatNs(pair().candidate.wall_ns)}
-                  {typeof pair().paired_wall_pct_change === "number"
-                    ? ` (${formatPct(pair().paired_wall_pct_change ?? 0)})`
-                    : ""}
-                  {typeof pair().candidate.cycles === "number"
-                    ? `, ${formatSi(pair().candidate.cycles ?? 0)} cyc`
-                    : ""}
-                </>
-              )}
+              {(pair) => {
+                const baseNs = () => perWork(pair().baseline.wall_ns, pair().work_count);
+                const candNs = () => perWork(pair().candidate.wall_ns, pair().work_count);
+                return (
+                  <Show
+                    when={pair().usable}
+                    fallback={
+                      <>
+                        <strong>#{pair().pair_index}</strong>{" "}
+                        <span class={styles.deltaBad}>invalid</span>
+                        {pair().exclusion_reason ? ` (${pair().exclusion_reason})` : ""}
+                      </>
+                    }
+                  >
+                    <strong>#{pair().pair_index}</strong> {formatNs(baseNs())} →{" "}
+                    {formatNs(candNs())}
+                    {typeof pair().paired_wall_pct_change === "number"
+                      ? ` (${formatPct(pair().paired_wall_pct_change ?? 0)})`
+                      : ""}
+                    {typeof pair().candidate.cycles === "number"
+                      ? `, ${formatSi(perWork(pair().candidate.cycles ?? 0, pair().work_count))} cyc`
+                      : ""}
+                  </Show>
+                );
+              }}
             </Show>
           </span>
         </div>
@@ -410,7 +476,7 @@ export function PairedChart(props: Props) {
             )}
           </Show>
 
-          {/* Vertical guide line on hovered run */}
+          {/* Vertical guide line on hovered/pinned run */}
           <Show when={activeIndexInPairs() >= 0}>
             <line
               x1={runX(activeIndexInPairs(), props.pairs.length)}
@@ -434,6 +500,8 @@ export function PairedChart(props: Props) {
             {(pair, idx) => {
               const cx = () => runX(idx(), props.pairs.length);
               const selected = () => activePairIdx() === pair.pair_index;
+              const baseNs = perWork(pair.baseline.wall_ns, pair.work_count);
+              const candNs = perWork(pair.candidate.wall_ns, pair.work_count);
               return (
                 <Show
                   when={pair.usable}
@@ -441,41 +509,62 @@ export function PairedChart(props: Props) {
                     <text
                       x={cx()}
                       y={rPadT + rPlotH / 2 + 4}
+                      tabindex="0"
+                      role="button"
+                      aria-label={`Run ${pair.pair_index} invalid${pair.exclusion_reason ? `: ${pair.exclusion_reason}` : ""}`}
                       class={styles.invalidCross}
                       text-anchor="middle"
-                      onMouseEnter={() => setActivePairIdx(pair.pair_index)}
-                      onMouseLeave={() => setActivePairIdx(null)}
+                      onMouseEnter={() => setHoveredPairIdx(pair.pair_index)}
+                      onMouseLeave={() => setHoveredPairIdx(null)}
+                      onFocus={() => setHoveredPairIdx(pair.pair_index)}
+                      onBlur={() => setHoveredPairIdx(null)}
+                      onClick={() => togglePin(pair.pair_index)}
+                      onKeyDown={(e) => onPointKeyDown(pair.pair_index, e)}
                     >
                       ×
+                      <title>
+                        Run #{pair.pair_index} invalid
+                        {pair.exclusion_reason ? `: ${pair.exclusion_reason}` : ""}
+                      </title>
                     </text>
                   }
                 >
                   <circle
                     cx={cx()}
-                    cy={runY(pair.baseline.wall_ns)}
+                    cy={runY(baseNs)}
                     r={selected() ? 4.5 : 2.5}
+                    tabindex="0"
+                    role="button"
+                    aria-label={`Run ${pair.pair_index} ${props.baselineLabel}: ${formatNs(baseNs)}`}
                     class={`${styles.pointBase} ${selected() ? styles.pointSelected : ""}`}
-                    onMouseEnter={() => setActivePairIdx(pair.pair_index)}
-                    onMouseLeave={() => setActivePairIdx(null)}
-                    onClick={() => setActivePairIdx(selected() ? null : pair.pair_index)}
+                    onMouseEnter={() => setHoveredPairIdx(pair.pair_index)}
+                    onMouseLeave={() => setHoveredPairIdx(null)}
+                    onFocus={() => setHoveredPairIdx(pair.pair_index)}
+                    onBlur={() => setHoveredPairIdx(null)}
+                    onClick={() => togglePin(pair.pair_index)}
+                    onKeyDown={(e) => onPointKeyDown(pair.pair_index, e)}
                   >
                     <title>
-                      Run #{pair.pair_index} {props.baselineLabel}:{" "}
-                      {formatNs(pair.baseline.wall_ns)}
+                      Run #{pair.pair_index} {props.baselineLabel}: {formatNs(baseNs)}
                     </title>
                   </circle>
                   <circle
                     cx={cx()}
-                    cy={runY(pair.candidate.wall_ns)}
+                    cy={runY(candNs)}
                     r={selected() ? 4.5 : 2.5}
+                    tabindex="0"
+                    role="button"
+                    aria-label={`Run ${pair.pair_index} ${props.candidateLabel}: ${formatNs(candNs)}`}
                     class={`${styles.pointCand} ${selected() ? styles.pointSelected : ""}`}
-                    onMouseEnter={() => setActivePairIdx(pair.pair_index)}
-                    onMouseLeave={() => setActivePairIdx(null)}
-                    onClick={() => setActivePairIdx(selected() ? null : pair.pair_index)}
+                    onMouseEnter={() => setHoveredPairIdx(pair.pair_index)}
+                    onMouseLeave={() => setHoveredPairIdx(null)}
+                    onFocus={() => setHoveredPairIdx(pair.pair_index)}
+                    onBlur={() => setHoveredPairIdx(null)}
+                    onClick={() => togglePin(pair.pair_index)}
+                    onKeyDown={(e) => onPointKeyDown(pair.pair_index, e)}
                   >
                     <title>
-                      Run #{pair.pair_index} {props.candidateLabel}:{" "}
-                      {formatNs(pair.candidate.wall_ns)}
+                      Run #{pair.pair_index} {props.candidateLabel}: {formatNs(candNs)}
                     </title>
                   </circle>
                 </Show>

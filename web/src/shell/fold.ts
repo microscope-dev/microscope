@@ -14,16 +14,18 @@ function cached(): boolean {
   }
 }
 
-const [folded, setSignal] = createSignal(cached());
+let saved = cached();
+const [folded, setSignal] = createSignal(saved);
 
 /** Whether the sidebar is folded to a strip of icons. */
 export { folded };
 
 export function setFolded(next: boolean): void {
+  saved = next;
   try {
     localStorage.setItem(KEY, next ? "folded" : "open");
   } catch {
-    // Storage can be disabled; the choice lasts for this page only.
+    // Storage can be disabled; the choice lasts for this session only.
   }
   setSignal(next);
 }
@@ -33,9 +35,9 @@ export function setFoldedTransient(next: boolean): void {
   setSignal(next);
 }
 
-/** Restores the sidebar fold state from the saved preference. */
+/** Restores the sidebar fold state from the user's saved preference. */
 export function restoreFolded(): void {
-  setSignal(cached());
+  setSignal(saved);
 }
 
 /** Whether a key press asks to fold the sidebar. */

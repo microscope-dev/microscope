@@ -251,6 +251,7 @@ export function verdictLabel(verdict: Verdict): string {
 }
 
 export function formatNs(ns: number): string {
+  if (!Number.isFinite(ns)) return "n/a";
   const abs = Math.abs(ns);
   if (abs === 0) return "0 ns";
   const sign = ns < 0 ? "-" : "";
@@ -261,8 +262,16 @@ export function formatNs(ns: number): string {
   return `${sign}${abs.toFixed(3)} ns`;
 }
 
+export function formatSignedNs(ns: number): string {
+  if (!Number.isFinite(ns)) return "n/a";
+  if (ns === 0) return "+0 ns";
+  return `${ns > 0 ? "+" : "-"}${formatNs(Math.abs(ns))}`;
+}
+
 export function formatSi(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
   const abs = Math.abs(value);
+  if (abs === 0) return "0";
   const sign = value < 0 ? "-" : "";
   if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}G`;
   if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(1)}M`;
@@ -271,9 +280,10 @@ export function formatSi(value: number): string {
   return `${sign}${Math.round(abs)}`;
 }
 
-export function formatPct(pct: number): string {
+export function formatPct(pct: number, decimals = 2): string {
+  if (!Number.isFinite(pct)) return "n/a";
   const sign = pct > 0 ? "+" : "";
-  return `${sign}${pct.toFixed(2)}%`;
+  return `${sign}${pct.toFixed(decimals)}%`;
 }
 
 export function formatSpeedup(pct: number): { ratio: string; phrase: string } {
@@ -309,9 +319,15 @@ export function formatEquivalence(code: string): { label: string; tone: "ok" | "
   }
 }
 
+const RAW_HEX_ADDR = /^0[xX][0-9a-fA-F]+$/u;
+
 export function isDisassemblableSymbol(symbol: string): boolean {
   const trimmed = symbol.trim();
-  return trimmed.length > 0 && !(trimmed.startsWith("[") && trimmed.endsWith("]"));
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) return false;
+  if (trimmed.startsWith("<") && trimmed.endsWith(">")) return false;
+  if (RAW_HEX_ADDR.test(trimmed)) return false;
+  return true;
 }
 
 /**
@@ -323,7 +339,7 @@ export function reevaluateVerdict(
   thresholdPct: number,
   hasPhaseFailure: boolean,
 ): { verdict: Verdict; reason: string } {
-  if (hasPhaseFailure || stats.invalid_pairs > 0 || stats.usable_pairs === 0) {
+  if (hasPhaseFailure || stats.invalid_pairs > 0) {
     return { verdict: "invalid", reason: stats.verdict_reason };
   }
   const ci = stats.paired_wall_pct_ci;

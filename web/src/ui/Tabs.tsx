@@ -8,6 +8,7 @@ import styles from "./Tabs.module.css";
 export interface Tab {
   id: string;
   label: string;
+  disabled?: boolean | undefined;
 }
 
 export interface TabsProps {
@@ -21,14 +22,16 @@ export interface TabsProps {
   children: JSX.Element;
 }
 
-/** Tabs with roving focus: arrows, Home, and End move between tabs and select them. */
+/** Tabs with roving focus: arrows, Home, and End move between enabled tabs and select them. */
 export function Tabs(props: TabsProps) {
   const id = uniqueId("tabs");
   let list: HTMLDivElement | undefined;
 
   const move = (event: KeyboardEvent) => {
-    const at = props.tabs.findIndex((tab) => tab.id === props.selected);
-    const count = props.tabs.length;
+    const enabled = props.tabs.filter((tab) => !tab.disabled);
+    if (enabled.length === 0) return;
+    const at = enabled.findIndex((tab) => tab.id === props.selected);
+    const count = enabled.length;
     let next: number;
     switch (event.key) {
       case "ArrowRight":
@@ -47,7 +50,7 @@ export function Tabs(props: TabsProps) {
         return;
     }
     event.preventDefault();
-    const tab = props.tabs[next];
+    const tab = enabled[next];
     if (tab) {
       props.onSelect(tab.id);
       list?.querySelector<HTMLElement>(`#${id}-tab-${CSS.escape(tab.id)}`)?.focus();
@@ -75,6 +78,7 @@ export function Tabs(props: TabsProps) {
               aria-selected={aria(tab().id === props.selected)}
               aria-controls={`${id}-panel`}
               tabindex={tab().id === props.selected ? 0 : -1}
+              disabled={tab().disabled}
               class={styles.tab}
               onClick={() => props.onSelect(tab().id)}
             >

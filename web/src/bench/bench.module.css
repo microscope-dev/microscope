@@ -1,8 +1,16 @@
-.page {
+.stack,
+.tabContent {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
+}
+
+.candRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .muted {
@@ -24,41 +32,6 @@
   gap: var(--space-2);
 }
 
-.presetGroup {
-  display: inline-flex;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm, 4px);
-  overflow: hidden;
-  background: var(--bg-sunken);
-}
-
-.presetBtn {
-  border: 0;
-  border-right: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  padding: 4px 8px;
-  min-height: 28px;
-  cursor: pointer;
-}
-
-.presetBtn:last-child {
-  border-right: 0;
-}
-
-.presetBtn:hover {
-  background: var(--bg-hover);
-  color: var(--ink-primary);
-}
-
-.presetActive {
-  background: var(--bg-selected);
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
 .thresholdControl {
   display: inline-flex;
   align-items: center;
@@ -69,29 +42,13 @@
 
 .thresholdControl input {
   width: 64px;
-  min-height: 28px;
+  min-height: var(--control-h);
   padding: 2px 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
   background: var(--bg-surface);
   color: var(--ink-primary);
   font-family: var(--font-mono);
-}
-
-.toolbarRow {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.tabBar,
-.candSwitcher {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  align-items: center;
 }
 
 /* Unified Hero Summary Banner */
@@ -371,12 +328,6 @@
   font-weight: 600;
 }
 
-.dirSlower {
-  fill: var(--status-err);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
 .gridLine {
   stroke: var(--chart-grid);
   stroke-width: 1;
@@ -615,6 +566,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-height: var(--control-h);
   padding: 8px 12px;
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
