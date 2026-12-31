@@ -562,4 +562,4 @@ mod queries;
 mod tests;
 
 use queries::instruction_starts;
-pub use queries::{Binding, ModuleImage};
+pub use queries::{Binding, ModuleImage, SharedCodeAlias};

@@ -86,6 +86,8 @@ pub struct ProfileReportData {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared_code_aliases: Vec<microscope_engine::profiler::SymbolAliasGroup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffReport>,
 }
@@ -276,9 +278,24 @@ pub struct TopDown {
 }
 
 #[derive(Debug, Serialize)]
+pub struct JsonSharedCode {
+    pub module: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_build_id: Option<String>,
+    pub start: u64,
+    pub end: u64,
+    pub aliases: Vec<String>,
+    pub note: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 pub struct JsonFunction {
     pub name: String,
     pub qualified_name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_code: Option<JsonSharedCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -854,9 +871,28 @@ fn build_functions(
                 estimated_total_instructions,
             ) = split_scaled_metric(scales.instructions.as_ref(), raw_row.own, raw_row.total);
 
+            let (aliases, shared_code) = keys.alias_group(scaled_row.key).map_or_else(
+                || (Vec::new(), None),
+                |group| {
+                    (
+                        group.aliases.clone(),
+                        Some(JsonSharedCode {
+                            module: group.module.clone(),
+                            module_build_id: group.module_build_id.clone(),
+                            start: group.start,
+                            end: group.end,
+                            aliases: group.aliases.clone(),
+                            note: "samples cannot distinguish callers' intended names; cost is counted once, never split",
+                        }),
+                    )
+                },
+            );
+
             Some(JsonFunction {
                 name: keys.name(scaled_row.key),
                 qualified_name: keys.exact_name(scaled_row.key),
+                aliases,
+                shared_code,
                 file,
                 line,
                 module: keys.module(scaled_row.key).map(str::to_owned),
@@ -1270,6 +1306,20 @@ impl ProfileReportData {
                 warnings.push(diag.message);
             }
         }
+        let shared_code_aliases =
+            microscope_engine::profiler::parse_symbol_aliases(profile.capture());
+        if !shared_code_aliases.is_empty() {
+            diagnostics.push(Diagnostic::info(
+                "shared_code_alias",
+                format!(
+                    "{} sampled code range(s) have multiple exported aliases; samples cannot distinguish callers' intended names (cost is counted once, never split).",
+                    shared_code_aliases.len()
+                ),
+                Some(serde_json::json!({
+                    "count": shared_code_aliases.len(),
+                })),
+            ));
+        }
 
         Ok(Self {
             schema_version: SCHEMA_VERSION,
@@ -1288,6 +1338,7 @@ impl ProfileReportData {
             truncations,
             warnings,
             diagnostics,
+            shared_code_aliases,
             diff,
         })
     }

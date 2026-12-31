@@ -85,6 +85,7 @@ impl Profile {
                 .collect();
             let located = symbolize_located(&path, build_id, row.digest, &pcs, None, search);
             let count = located.as_ref().map_or(0, |(_, symbolized)| {
+                record_symbol_aliases(&mut builder, &path, build_id, &symbolized.aliases);
                 apply_symbolized_module(&mut builder, new, &frames, symbolized)
             });
             found.push(ModuleSymbols {
@@ -149,8 +150,19 @@ pub fn symbolize_located(
             .iter()
             .map(|&at| (at, super::record::symbolize(&info.image, at)))
             .collect();
+        let aliases = addresses
+            .iter()
+            .filter_map(|&at| info.image.code_aliases_at(at))
+            .collect();
         let incomplete = None;
-        return Ok((path, SymbolizedModule { lines, incomplete }));
+        return Ok((
+            path,
+            SymbolizedModule {
+                lines,
+                aliases,
+                incomplete,
+            },
+        ));
     }
 
     let mut why = match crate::debug_info::elf_file::open_checked(&path).and_then(|(file, len)| {
@@ -181,6 +193,34 @@ pub fn symbolize_located(
     crate::debug_info::symbolize_module_bytes(&file.path, &file.data, addresses, existing, search)
         .map(|symbolized| (file.path, symbolized))
         .map_err(|error| error.to_string())
+}
+
+pub(super) fn record_symbol_aliases(
+    builder: &mut CaptureBuilder,
+    module_path: &str,
+    build_id: Option<&str>,
+    aliases: &[crate::model::SharedCodeAlias],
+) {
+    if aliases.is_empty() {
+        return;
+    }
+    let groups: Vec<crate::analysis::SymbolAliasGroup> = aliases
+        .iter()
+        .map(|a| crate::analysis::SymbolAliasGroup {
+            primary: a.primary.clone(),
+            aliases: a.aliases.clone(),
+            module: module_path.to_owned(),
+            module_build_id: build_id.map(str::to_owned),
+            start: a.start,
+            end: a.end,
+        })
+        .collect();
+    let existing = builder
+        .setting_value(crate::analysis::SYMBOL_ALIASES_SETTING)
+        .map(str::to_owned);
+    if let Some(merged) = crate::analysis::merge_symbol_aliases(existing.as_deref(), &groups) {
+        builder.setting(crate::analysis::SYMBOL_ALIASES_SETTING, &merged);
+    }
 }
 
 use crate::process_atlas::symbols::unhex;

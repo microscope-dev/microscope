@@ -105,6 +105,11 @@ impl StringsBuilder {
     }
 
     #[must_use]
+    pub fn get(&self, id: StrId) -> &str {
+        Strings(&self.bytes).get(id)
+    }
+
+    #[must_use]
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }

@@ -750,6 +750,12 @@ fn same_extent_aliases_resolve_by_kind_binding_export_and_spelling() {
         ("alpha", 0x10, 0x20, Declared, Function, Global, true),
     ]);
     assert_eq!(symbolized(&tied, 0x10), Some(("alpha", 0)));
+    let aliases = tied
+        .code_aliases_at(ImageAddress::new(0x14))
+        .expect("same-extent exported aliases");
+    assert_eq!(aliases.primary, "alpha");
+    assert_eq!(aliases.aliases, vec!["beta".to_owned()]);
+    assert_eq!((aliases.start, aliases.end), (0x10, 0x20));
 }
 
 #[test]

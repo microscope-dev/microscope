@@ -108,6 +108,7 @@ pub struct KeysIndex {
     syscalls: HashMap<KeyKind, u32>,
     spans: Vec<Vec<(i64, i64, u32)>>,
     task_labels: Vec<Vec<u32>>,
+    aliases: Vec<super::SymbolAliasGroup>,
     shared_mask: std::sync::OnceLock<Vec<bool>>,
 }
 
@@ -457,6 +458,7 @@ impl KeysIndex {
             syscalls,
             spans: found.spans,
             task_labels: found.tasks,
+            aliases: super::parse_symbol_aliases(capture),
             shared_mask: std::sync::OnceLock::new(),
         }
     }
@@ -646,8 +648,46 @@ impl<'a> Keys<'a> {
             .map(index)
     }
 
+    /// Returns the shared-code alias group for `key`, if this function shares
+    /// its exact machine-code range with other exported symbols.
+    #[must_use]
+    pub fn alias_group(&self, key: u32) -> Option<&super::SymbolAliasGroup> {
+        let name = match self.kind(key) {
+            KeyKind::Function { function } | KeyKind::Line { function, .. } => {
+                self.function_name(function)
+            }
+            _ => return None,
+        };
+        let module = self.module(key);
+        self.idx().aliases.iter().find(|group| {
+            group.primary == name.as_ref()
+                && (module.is_none()
+                    || group.module.is_empty()
+                    || module == Some(group.module.as_str())
+                    || module == Some(module_basename(&group.module)))
+        })
+    }
+
     #[must_use]
     pub fn named(&self, name: &str) -> Vec<u32> {
+        let direct = self.named_direct(name);
+        if !direct.is_empty() || self.idx().aliases.is_empty() {
+            return direct;
+        }
+        let mut aliased = Vec::new();
+        for group in &self.idx().aliases {
+            if group.aliases.iter().any(|a| a == name) {
+                for key in self.named_direct(&group.primary) {
+                    if !aliased.contains(&key) {
+                        aliased.push(key);
+                    }
+                }
+            }
+        }
+        aliased
+    }
+
+    fn named_direct(&self, name: &str) -> Vec<u32> {
         // Exact match on formatted key name, excluding line-less `KeyKind::Line`
         // keys so a bare function name doesn't match only the line-less key and
         // hide line-attributed keys of the same function.
@@ -1023,10 +1063,17 @@ impl<'a> Keys<'a> {
             }
             is_shared
         });
-        if mask.get(key as usize).copied().unwrap_or(false) {
+        let base = if mask.get(key as usize).copied().unwrap_or(false) {
             self.qualified(key)
         } else {
             self.name(key)
+        };
+        if let Some(group) = self.alias_group(key)
+            && !group.aliases.is_empty()
+        {
+            format!("{base} (= {})", group.aliases.join(", "))
+        } else {
+            base
         }
     }
 

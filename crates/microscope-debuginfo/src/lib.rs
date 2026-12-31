@@ -30,7 +30,8 @@ pub mod model {
     mod image;
     pub use image::free;
     pub use image::{
-        Binding, ModuleImage, ModuleMetadata, PackageInfo, SealError, ThreadLocal, seal,
+        Binding, ModuleImage, ModuleMetadata, PackageInfo, SealError, SharedCodeAlias, ThreadLocal,
+        seal,
     };
 }
 pub mod symbolize_line;

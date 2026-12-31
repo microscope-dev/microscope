@@ -598,6 +598,12 @@ impl Processor {
                             &format!("incomplete: {reason}"),
                         );
                     }
+                    super::super::symbols::record_symbol_aliases(
+                        &mut self.sink.builder,
+                        &path,
+                        build_id.as_deref(),
+                        &symbolized.aliases,
+                    );
                     let bun_aot_range = image
                         .bun
                         .then(|| microscope_lang_bun::runtime_from_image(&info.image))
@@ -796,6 +802,16 @@ impl Processor {
             };
 
             let lines = symbolize(&info.image, ImageAddress::new(address));
+            if let Some(alias) = info.image.code_aliases_at(ImageAddress::new(address)) {
+                let path = info.image.path().to_string_lossy().into_owned();
+                let build_id = self.sink.builder.module_build_id(module).map(str::to_owned);
+                super::super::symbols::record_symbol_aliases(
+                    &mut self.sink.builder,
+                    &path,
+                    build_id.as_deref(),
+                    &[alias],
+                );
+            }
             if lines.len() == 1
                 && let Some(first) = lines.first()
             {

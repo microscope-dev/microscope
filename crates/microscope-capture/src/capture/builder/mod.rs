@@ -146,6 +146,17 @@ impl CaptureRecorder {
         self.settings.insert(key.to_owned(), value.to_owned());
     }
 
+    #[must_use]
+    pub fn setting_value(&self, key: &str) -> Option<&str> {
+        self.settings.get(key).map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn module_build_id(&self, module: u32) -> Option<&str> {
+        let row = self.modules.get(module as usize)?;
+        (row.build_id != NONE).then(|| self.strings.get(StrId(row.build_id)))
+    }
+
     pub fn module(
         &mut self,
         path: &str,

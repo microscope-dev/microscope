@@ -738,6 +738,20 @@ fn focus(
         total(before.profile_total, profile_total, unit, out)?;
     }
     writeln!(out, "Focus: {name}")?;
+    if let Some(&first_key) = focused_keys.first()
+        && let Some(group) = keys.alias_group(first_key)
+    {
+        writeln!(
+            out,
+            "Note: {} shares machine code ({:#x}..{:#x} in {}) with {}; \
+             samples cannot distinguish which alias callers intended (cost is counted once, never split).",
+            group.primary,
+            group.start,
+            group.end,
+            group.module,
+            group.aliases.join(", ")
+        )?;
+    }
     if let Some(before) = &before {
         let rows = [
             (before.total, focused.total, "total"),

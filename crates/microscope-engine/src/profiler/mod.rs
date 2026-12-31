@@ -26,7 +26,10 @@ pub use syscalls::{RecordedEvent, RecordedSyscalls, SyscallFrame, SyscallPlace};
 mod tasks;
 mod zones;
 
-pub use crate::analysis::{Metric, MetricScale, symbol_norm};
+pub use crate::analysis::{
+    Metric, MetricScale, SYMBOL_ALIASES_SETTING, SymbolAliasGroup, merge_symbol_aliases,
+    parse_symbol_aliases, symbol_norm,
+};
 pub use crate::capture::records::GapReason;
 pub use crate::target::perf_types::{CpuList, HwCounters, PreciseLevel, SamplingPrecision};
 

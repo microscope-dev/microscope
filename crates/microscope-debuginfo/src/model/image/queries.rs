@@ -36,6 +36,48 @@ pub struct ModuleImage {
     pub unkept: Option<crate::cache::Unkept>,
 }
 
+/// Exported/global code symbols sharing the exact same instruction range
+/// (for example identical code folding or weak/strong symbol aliases).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedCodeAlias {
+    pub primary: String,
+    pub aliases: Vec<String>,
+    pub start: u64,
+    pub end: u64,
+}
+
+impl ModuleImage {
+    #[must_use]
+    pub fn code_aliases_at(&self, address: ImageAddress) -> Option<SharedCodeAlias> {
+        let (primary, extra) = self.symbol_view().code_aliases_at(address)?;
+        if extra.is_empty() {
+            return None;
+        }
+        let extent = primary.extent()?;
+        let display = |sym: crate::image::symbols::Symbol<'_>| -> String {
+            sym.demangled_name()
+                .unwrap_or_else(|| sym.name().to_owned())
+        };
+        let primary_name = display(primary);
+        let mut aliases: Vec<String> = extra
+            .into_iter()
+            .map(display)
+            .filter(|name| name != &primary_name)
+            .collect();
+        aliases.sort_unstable();
+        aliases.dedup();
+        if aliases.is_empty() {
+            return None;
+        }
+        Some(SharedCodeAlias {
+            primary: primary_name,
+            aliases,
+            start: extent.range.start.get(),
+            end: extent.range.end.get(),
+        })
+    }
+}
+
 impl ModuleImage {
     #[allow(
         clippy::expect_used,

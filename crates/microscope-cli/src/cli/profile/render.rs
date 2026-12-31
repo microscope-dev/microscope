@@ -728,6 +728,16 @@ pub(super) fn ordinary_report(
 
     truncations(profile, out)?;
 
+    let shared_aliases = microscope_engine::profiler::parse_symbol_aliases(profile.capture());
+    if !shared_aliases.is_empty() {
+        writeln!(out)?;
+        writeln!(
+            out,
+            "Note: symbols marked `(= ...)` share identical machine code; samples cannot distinguish \
+             which alias callers intended (cost is counted once, never split)."
+        )?;
+    }
+
     let mut bookkeeping = Vec::new();
     cost(profile, &mut bookkeeping)?;
     off_cpu(profile, selection.as_ref(), &mut bookkeeping)?;

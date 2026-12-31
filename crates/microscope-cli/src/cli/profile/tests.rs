@@ -1611,3 +1611,126 @@ fn inspect_and_select_individual_repetitions_including_outliers_failures_and_leg
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn shared_code_symbol_aliases_display_focus_diff_and_json_count_once() {
+    use microscope_engine::profiler::{
+        SYMBOL_ALIASES_SETTING, SymbolAliasGroup, merge_symbol_aliases,
+    };
+
+    let dir = std::env::temp_dir().join(format!("microscope-aliases-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let alias_setting = merge_symbol_aliases(
+        None,
+        &[SymbolAliasGroup {
+            primary: "candidate_memcpy".to_owned(),
+            aliases: vec!["candidate_memmove".to_owned()],
+            module: "/app/bench".to_owned(),
+            module_build_id: Some("deadbeef".to_owned()),
+            start: 0x17d0,
+            end: 0x1850,
+        }],
+    )
+    .unwrap();
+
+    let make_cap = |weight_ns: u64| {
+        let mut cap = CaptureFixture::new();
+        cap.setting("weight", "nanoseconds");
+        cap.setting(SYMBOL_ALIASES_SETTING, &alias_setting);
+        let thread = cap.default_thread();
+        let module = cap.module("/app/bench", Some("deadbeef"), [0x22; 16], 4096);
+        let frame = cap
+            .builder_mut()
+            .frame(FrameKind::Native, module, 0x17d0, 0);
+        cap.builder_mut().symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: "candidate_memcpy",
+                file: Some("mem.rs"),
+                line: 42,
+                column: 0,
+                declared: None,
+                role: role_number(CodeRole::Ordinary),
+            }],
+        );
+        let stack = cap.stack(&[frame]);
+        cap.sample(thread, 1_000, weight_ns, stack);
+        cap
+    };
+
+    let after_path = write_profile_file(make_cap(2_000_000_000), &dir, "candidate.usprof");
+    let before_path = write_profile_file(make_cap(3_000_000_000), &dir, "base.usprof");
+
+    let run_cli = |extra: &[&str]| -> String {
+        let mut argv = vec!["microscope"];
+        argv.extend_from_slice(extra);
+        let args = parse_report(&argv);
+        let mut out = Vec::new();
+        super::render::render_report(&args, super::super::terminal::ColorChoice::Never, &mut out)
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    // Single report displays one row with both names and an explanation, counting cost once.
+    let single = run_cli(&[after_path.to_str().unwrap()]);
+    assert!(
+        single.contains("candidate_memcpy (= candidate_memmove)")
+            && single.contains("100.00%")
+            && single.contains("never split"),
+        "{single}"
+    );
+
+    // Focusing on either alias works and produces identical totals.
+    let focus_primary = run_cli(&[after_path.to_str().unwrap(), "--focus", "candidate_memcpy"]);
+    let focus_alias = run_cli(&[after_path.to_str().unwrap(), "--focus", "candidate_memmove"]);
+    assert!(
+        focus_alias.contains("Total: 2.000 s (100.0% of total)")
+            && focus_alias.contains("0x17d0..0x1850")
+            && focus_alias.contains("candidate_memmove"),
+        "{focus_alias}"
+    );
+    assert!(
+        focus_primary.contains("Total: 2.000 s (100.0% of total)"),
+        "{focus_primary}"
+    );
+
+    // Diffs pair the aliased function once with identical totals.
+    let diff = run_cli(&[
+        "--base",
+        before_path.to_str().unwrap(),
+        after_path.to_str().unwrap(),
+    ]);
+    assert!(
+        diff.contains("candidate_memcpy (= candidate_memmove)") && diff.contains("-33.3%"),
+        "{diff}"
+    );
+
+    // JSON exposes shared range, module identity, and known aliases without splitting cost.
+    let doc: serde_json::Value =
+        serde_json::from_str(&run_cli(&[after_path.to_str().unwrap(), "--json"])).unwrap();
+    assert_eq!(doc["functions"][0]["own_weight"], 2_000_000_000_u64);
+    assert_eq!(
+        doc["functions"][0]["aliases"],
+        serde_json::json!(["candidate_memmove"])
+    );
+    assert_eq!(doc["functions"][0]["shared_code"]["start"], 0x17d0);
+    assert_eq!(doc["functions"][0]["shared_code"]["end"], 0x1850);
+    assert_eq!(
+        doc["functions"][0]["shared_code"]["module_build_id"],
+        "deadbeef"
+    );
+    assert_eq!(doc["shared_code_aliases"].as_array().unwrap().len(), 1);
+    assert!(
+        doc["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "shared_code_alias"),
+        "{doc}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

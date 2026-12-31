@@ -602,6 +602,32 @@ impl<'a> SymbolView<'a> {
         self.preferred(self.extents, address, Symbol::extent_rank)
     }
 
+    /// Returns the preferred code symbol at `address` together with every other
+    /// code symbol sharing the exact same address extent (for example LLVM ICF
+    /// or weak/strong aliases pointing at identical machine code).
+    #[must_use]
+    pub fn code_aliases_at(self, address: ImageAddress) -> Option<(Symbol<'a>, Vec<Symbol<'a>>)> {
+        let primary = self.code_at(address)?;
+        let extent = primary.extent()?;
+        let mut aliases: Vec<Symbol<'a>> = index::containing(self.extents, address)
+            .filter_map(|id| self.get(SymbolId::new(id)))
+            .filter(|sym| {
+                sym.id() != primary.id()
+                    && matches!(
+                        sym.kind(),
+                        SymbolKind::Function | SymbolKind::IndirectFunction
+                    )
+                    && sym.extent().is_some_and(|e| e.range == extent.range)
+                    && (sym.exported()
+                        || matches!(sym.binding(), SymbolBinding::Global | SymbolBinding::Weak))
+            })
+            .collect();
+        aliases.sort_by(|a, b| a.name().cmp(b.name()));
+        aliases.dedup_by(|later, kept| later.name() == kept.name());
+        aliases.retain(|sym| sym.name() != primary.name());
+        Some((primary, aliases))
+    }
+
     pub fn data_at(self, address: ImageAddress) -> Option<Symbol<'a>> {
         self.preferred(self.storage, address, Symbol::storage_rank)
             .or_else(|| self.preferred(self.unsized_data, address, Symbol::storage_rank))

@@ -113,6 +113,19 @@ fn absorb_settings(recorder: &mut CaptureRecorder, capture: &Capture, map: &Rema
             SettingKeyAction::Drop => continue,
         };
 
+        if target_key.as_ref() == crate::analysis::SYMBOL_ALIASES_SETTING {
+            let extra = crate::analysis::parse_symbol_aliases_str(value);
+            if let Some(merged) = crate::analysis::merge_symbol_aliases(
+                recorder
+                    .settings
+                    .get(target_key.as_ref())
+                    .map(String::as_str),
+                &extra,
+            ) {
+                recorder.setting(target_key.as_ref(), &merged);
+            }
+            continue;
+        }
         let keep_existing = match (
             target_key.as_ref(),
             recorder.settings.get(target_key.as_ref()),

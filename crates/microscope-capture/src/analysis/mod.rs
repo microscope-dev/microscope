@@ -1,3 +1,4 @@
+pub mod aliases;
 pub mod diff;
 pub mod inspect;
 pub mod kernel;
@@ -11,6 +12,10 @@ pub mod symbol_norm;
 mod tests;
 pub mod zones;
 
+pub use aliases::{
+    SETTING_KEY as SYMBOL_ALIASES_SETTING, SymbolAliasGroup, merge_symbol_aliases,
+    parse_symbol_aliases, parse_symbol_aliases_str,
+};
 pub use diff::{DiffCost, DiffTree, Side, diff_costs, diff_trees};
 pub use inspect::{InspectedCommand, InspectedModule, InspectedProcess, Inspection};
 pub use kernel::{KernelLane, kernel_active_threads, kernel_lanes};

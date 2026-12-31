@@ -46,7 +46,77 @@ thread_local! {
 
 pub struct SymbolizedModule {
     pub lines: BTreeMap<ImageAddress, Vec<OwnedLine>>,
+    pub aliases: Vec<crate::model::SharedCodeAlias>,
     pub incomplete: Option<Arc<str>>,
+}
+
+fn collect_image_aliases(
+    image: &ModuleImage,
+    pcs: &[ImageAddress],
+) -> Vec<crate::model::SharedCodeAlias> {
+    let mut seen: BTreeMap<(u64, u64), crate::model::SharedCodeAlias> = BTreeMap::new();
+    for &pc in pcs {
+        if let Some(alias) = image.code_aliases_at(pc) {
+            seen.entry((alias.start, alias.end)).or_insert(alias);
+        }
+    }
+    seen.into_values().collect()
+}
+
+fn collect_object_aliases<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    pcs: &[ImageAddress],
+) -> Vec<crate::model::SharedCodeAlias> {
+    use object::ObjectSymbol as _;
+    if pcs.is_empty() {
+        return Vec::new();
+    }
+    let mut by_range: BTreeMap<(u64, u64), Vec<String>> = BTreeMap::new();
+    for sym in object.symbols().chain(object.dynamic_symbols()) {
+        if sym.kind() != object::SymbolKind::Text || sym.size() == 0 || !sym.is_global() {
+            continue;
+        }
+        let start = sym.address();
+        let end = start.saturating_add(sym.size());
+        if pcs
+            .binary_search_by(|pc| {
+                let a = pc.get();
+                if a < start {
+                    std::cmp::Ordering::Less
+                } else if a >= end {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .is_err()
+        {
+            continue;
+        }
+        if let Ok(raw) = sym.name()
+            && !raw.is_empty()
+        {
+            let name = microscope_core::demangle::demangle(raw).unwrap_or_else(|| raw.to_owned());
+            by_range.entry((start, end)).or_default().push(name);
+        }
+    }
+    by_range
+        .into_iter()
+        .filter_map(|((start, end), mut names)| {
+            names.sort_unstable();
+            names.dedup();
+            if names.len() < 2 {
+                return None;
+            }
+            let primary = names.remove(0);
+            Some(crate::model::SharedCodeAlias {
+                primary,
+                aliases: names,
+                start,
+                end,
+            })
+        })
+        .collect()
 }
 
 fn full_image_non_split_key(
@@ -88,7 +158,12 @@ fn symbolize_image(image: &ModuleImage, pcs: &[ImageAddress]) -> SymbolizedModul
         .iter()
         .map(|&pc| (pc, crate::profiler::symbolize_lines(image, pc)))
         .collect();
-    SymbolizedModule { lines, incomplete }
+    let aliases = collect_image_aliases(image, pcs);
+    SymbolizedModule {
+        lines,
+        aliases,
+        incomplete,
+    }
 }
 
 fn try_cached_symbolize(
@@ -202,6 +277,7 @@ fn symbolize_source_with_cache(
     if pcs.is_empty() {
         return Ok(SymbolizedModule {
             lines: BTreeMap::new(),
+            aliases: Vec::new(),
             incomplete: None,
         });
     }
@@ -257,8 +333,12 @@ fn symbolize_source_with_cache(
             }
         }
         if miss_pcs.is_empty() {
+            let aliases = existing
+                .map(|image| collect_image_aliases(image, &pcs))
+                .unwrap_or_default();
             return Ok(SymbolizedModule {
                 lines: cached_hits,
+                aliases,
                 incomplete: None,
             });
         }
@@ -845,8 +925,13 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
 
     lines_by_pc.extend(cached_hits);
 
+    let aliases = existing.map_or_else(
+        || collect_object_aliases(object, pcs),
+        |image| collect_image_aliases(image, pcs),
+    );
     SymbolizedModule {
         lines: lines_by_pc,
+        aliases,
         incomplete,
     }
 }
