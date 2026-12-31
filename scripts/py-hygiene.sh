@@ -176,3 +176,5 @@ if command -v ruff >/dev/null 2>&1; then
         crates/microscope-lang-python/src/runtime/launch.py \
         scripts/*.py
 fi
+
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'

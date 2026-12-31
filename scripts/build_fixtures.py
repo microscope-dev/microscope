@@ -1692,6 +1692,7 @@ def main() -> int:
     STAMPS.mkdir(parents=True, exist_ok=True)
     if sys.argv[1:]:
         if sys.argv[1:] == ["visualizers"]:
+            SUITE_STAMP.unlink(missing_ok=True)
             build_visualizer_fixtures()
             return 0
         if sys.argv[1:] == ["macho"]:
@@ -1699,6 +1700,7 @@ def main() -> int:
             build_macho_fixtures()
             return 0
         if sys.argv[1:] == ["go"]:
+            SUITE_STAMP.unlink(missing_ok=True)
             with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
                 run_parallel(pool, [*_go_tasks(), task(build_go, Path("scripts/gosym-oracle"), GOSYM_ORACLE)])
                 run_parallel(pool, _go_output_tasks())
@@ -1706,6 +1708,7 @@ def main() -> int:
         if sys.argv[1:] != ["tokio"]:
             print(f"usage: {sys.argv[0]} [go|tokio|macho|visualizers]", file=sys.stderr)
             return 2
+        SUITE_STAMP.unlink(missing_ok=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
             run_parallel(pool, [
                 task(build_c, "gcc", Path("scripts/stack-guard-mappings.c"), STACK_GUARD, "-O2"),
@@ -1726,6 +1729,7 @@ def main() -> int:
         from build_macho_fixtures import build_macho_fixtures
         build_macho_fixtures()
         return 0
+    SUITE_STAMP.unlink(missing_ok=True)
     build_all()
     gc_stale_outputs()
     write_atomic(SUITE_OUTPUTS, "".join(f"{p}\n" for p in sorted(STATE.declared)))
