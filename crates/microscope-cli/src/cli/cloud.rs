@@ -416,7 +416,7 @@ fn decode_body_bytes(raw: &[u8], gzip: bool, limit: u64) -> String {
 
     if !gzip {
         let cap = usize::try_from(limit).unwrap_or(usize::MAX);
-        return String::from_utf8_lossy(&raw[..raw.len().min(cap)]).into_owned();
+        return String::from_utf8_lossy(raw.get(..cap).unwrap_or(raw)).into_owned();
     }
     let mut decoder = flate2::read::GzDecoder::new(raw).take(limit);
     let mut out = Vec::new();
