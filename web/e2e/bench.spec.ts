@@ -310,10 +310,16 @@ test("bench web renders a -L parameter sweep matrix and switches active case on 
       // sleep-ok: workload (controlled 40ms slowdown for the 'heavy' sweep case only)
       'if [ "$1" = "heavy" ]; then sleep 0.04; fi; printf "%s\\n" "$1"',
     );
-    const cand = await makeScript(dir, "cand.sh", 'printf "%s\\n" "$1"');
+    const cand = await makeScript(
+      dir,
+      "cand.sh",
+      // sleep-ok: workload (controlled 40ms regression for 'light' so the sweep has mixed Slower + Faster verdicts)
+      'if [ "$1" = "light" ]; then sleep 0.04; fi; printf "%s\\n" "$1"',
+    );
     const sweepJson = path.join(dir, "sweep.json");
 
-    // Exit code may be 0 (Faster) or 5 (Inconclusive on the fast 'light' case); accept both.
+    // Exit code reflects the aggregate sweep verdict: 0 (Faster / Practically equivalent),
+    // 5 (Inconclusive), or 6 (Slower). Reject tool/CLI/invalid-measurement codes (1, 2, 4).
     try {
       await execFileAsync(
         microscopeBinary,
@@ -342,7 +348,7 @@ test("bench web renders a -L parameter sweep matrix and switches active case on 
       );
     } catch (err: unknown) {
       const code = (err as { code?: number }).code;
-      if (code !== 5) throw err;
+      if (code !== 5 && code !== 6) throw err;
     }
 
     const app = await localApp([sweepJson]);
@@ -353,6 +359,7 @@ test("bench web renders a -L parameter sweep matrix and switches active case on 
       await expect(matrix).toBeVisible();
       await expect(matrix.getByRole("cell", { name: "light" })).toBeVisible();
       await expect(matrix.getByRole("cell", { name: "heavy" })).toBeVisible();
+      await expect(page.getByTestId("bench-verdict")).toHaveText("Slower");
 
       // Click the 'heavy' row and confirm the detail panel switches to its Faster verdict.
       await matrix.getByRole("row", { name: /heavy/u }).click();
