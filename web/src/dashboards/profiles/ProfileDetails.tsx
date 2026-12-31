@@ -70,6 +70,7 @@ function CaptureDetails(props: {
     props.name,
     props.source.range,
     runtime.mode === "local" ? localSources() : NO_SOURCES,
+    props.source.showAllFrames,
   );
   const { head, base, query, set } = session;
   const capture = () => session.shown().capture;
@@ -101,6 +102,14 @@ function CaptureDetails(props: {
             </select>
           </label>
         </Show>
+        <label class={styles.field}>
+          <input
+            type="checkbox"
+            checked={query().allFrames}
+            onChange={(e) => set({ allFrames: e.currentTarget.checked })}
+          />{" "}
+          Show all frames
+        </label>
         <label class={styles.field}>
           Thread in {capture().name}
           <select

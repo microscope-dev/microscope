@@ -81,6 +81,8 @@ function Card(props: {
   zoom: (window: WindowNs) => void;
   retry: () => void;
   choose: (data: Result, index: number, description: string) => void;
+  showAllFrames: boolean;
+  onShowAllFrames: (all: boolean) => void;
 }) {
   const [raw, toggle] = createSignal(false);
   const [preview, setPreview] = createSignal<Size>();
@@ -163,6 +165,16 @@ function Card(props: {
                 {count()} {props.panel.profile ? "frames" : "rows"}
                 {data()?.truncated ? ", truncated" : ""}
               </small>
+              <Show when={props.panel.profile}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={props.showAllFrames}
+                    onChange={(e) => props.onShowAllFrames(e.currentTarget.checked)}
+                  />{" "}
+                  Show all frames
+                </label>
+              </Show>
               <Button variant="ghost" onClick={() => toggle((v) => !v)}>
                 {raw() ? "Chart" : "Data"}
               </Button>
@@ -329,6 +341,7 @@ export function Board(props: {
   });
   const [picked, inspect] = createSignal("");
   const [frame, showFrame] = createSignal<Frame>();
+  const [showAllFrames, setShowAllFrames] = createSignal(false);
   const [availableHeight, setAvailableHeight] = createSignal(480);
   let gridElement: HTMLDivElement | undefined;
   const singleRowProfile = createMemo(
@@ -351,7 +364,10 @@ export function Board(props: {
           opening ??= profiles.open(source.inputs);
           await opening;
         }
-        return profiles.read(profileScope(bound, selected), signal);
+        return profiles.read(
+          { ...profileScope(bound, selected), showAllFrames: untrack(showAllFrames) },
+          signal,
+        );
       }
       if (source.kind === "capture")
         throw new Error("SQL requires a telemetry run or a hosted project");
@@ -394,25 +410,29 @@ export function Board(props: {
   ]);
   let previous: Focus = {};
   let shown: string | undefined;
+  let previousAllFrames = false;
   createEffect(
-    () => [readable(), focus(), time(), scope()] as const,
-    ([panels, next, window, bound]) => {
+    () => [readable(), focus(), time(), scope(), showAllFrames()] as const,
+    ([panels, next, window, bound, allFrames]) => {
       const moved = shown !== undefined && shown !== window;
       shown = window;
       if (moved) {
         previous = next;
+        previousAllFrames = allFrames;
         readAt = Date.now();
         inspect("");
         showFrame();
         reads.update(panels, "window");
         return;
       }
+      const framesToggled = previousAllFrames !== allFrames;
+      previousAllFrames = allFrames;
       const bucketChanged =
         previous.bucket?.fromNs !== next.bucket?.fromNs ||
         previous.bucket?.toNs !== next.bucket?.toNs;
       reads.update(panels, (query) =>
         query.profile
-          ? bucketChanged || previous.span !== next.span || previous.fn !== next.fn
+          ? framesToggled || bucketChanged || previous.span !== next.span || previous.fn !== next.fn
           : JSON.stringify(sqlFocus(query.sql, previous, bound)) !==
             JSON.stringify(sqlFocus(query.sql, next, bound)),
       );
@@ -562,6 +582,8 @@ export function Board(props: {
               zoom={props.zoom}
               retry={refresh}
               choose={(data, index, description) => choose(panel, data, index, description)}
+              showAllFrames={showAllFrames()}
+              onShowAllFrames={setShowAllFrames}
             />
           )}
         </For>
