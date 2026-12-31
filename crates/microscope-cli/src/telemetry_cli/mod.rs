@@ -2,12 +2,15 @@
 //! local collection mode (`run`).
 
 pub mod commands;
+pub mod cross_signal;
+pub mod fleet_visual;
 pub mod format;
 pub mod run_extra;
 pub mod run_local;
 #[cfg(test)]
 mod tests;
 pub mod uds_server;
+pub mod visual;
 
 pub use format::{
     CliJsonEnvelope, CliNdjsonHeader, CliNdjsonRow, WindowRfc3339, exit_code_for_rows, format_cell,
@@ -52,6 +55,15 @@ pub const EXIT_EMPTY: u8 = 3;
 /// Exit code when a target program cannot be launched (missing or not executable).
 pub const EXIT_NOT_FOUND: u8 = 127;
 
+/// Graphical terminal rendering mode for `--visual`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VisualMode {
+    /// Emit a crisp visual inline in terminal scrollback and exit.
+    Inline,
+    /// Open an interactive alt-screen terminal viewer.
+    Interactive,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
     /// Aligned columns (default on a TTY).
@@ -79,6 +91,10 @@ impl OutputFormat {
 
 /// Where a query reads, the time it covers, and how it prints. Shared by
 /// every telemetry query command.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent clap CLI boolean flags shared across telemetry commands"
+)]
 #[derive(Args, Clone, Debug, Default)]
 pub struct QueryTargetArgs {
     /// Read this local run, by its id or its directory, instead of the
@@ -141,6 +157,31 @@ pub struct QueryTargetArgs {
     /// Print the SQL the command runs and its plan, without running it.
     #[arg(long, help_heading = "Output")]
     pub explain: bool,
+
+    /// Render the query graphically in a Kitty-capable terminal (`inline` or
+    /// `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["json", "format", "explain", "selection_json"],
+        help_heading = "Output"
+    )]
+    pub visual: Option<VisualMode>,
+
+    /// Emit the active visualization `Selection` as typed JSON to stdout
+    /// without requiring a TTY (leaves `--json` report schemas unchanged).
+    #[arg(
+        long = "selection-json",
+        conflicts_with_all = ["json", "format", "explain", "visual"],
+        help_heading = "Output"
+    )]
+    pub selection_json: bool,
+
+    /// Target a specific bucket, span, log row, or key for `--selection-json`
+    /// or initial `--visual` focus.
+    #[arg(long, value_name = "KEY", help_heading = "Output")]
+    pub select: Option<String>,
 }
 
 impl QueryTargetArgs {
@@ -856,6 +897,60 @@ fn uds_send_request(
         bail!("{err_label} (HTTP {status}): {msg}");
     }
     Ok((body_reader, cancel))
+}
+
+/// Fetches a live `OTel` receiver status snapshot from `<run_dir>/query.sock`
+/// when querying a running `microscope run`, returning `None` when unavailable.
+#[must_use]
+pub fn fetch_local_telemetry_status(
+    target: &QueryTarget,
+) -> Option<microscope_telemetry::normalizer::TelemetryStatusSnapshot> {
+    let QueryTarget::LocalUds { sock_path, .. } = target else {
+        return None;
+    };
+    uds_get_json(sock_path, "/api/telemetry/status").ok()
+}
+
+fn uds_get_json<T: for<'de> Deserialize<'de>>(sock_path: &Path, path: &str) -> Result<T> {
+    let mut stream = connect_socket(sock_path)
+        .with_context(|| format!("failed to connect to {}", sock_path.display()))?;
+    stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let header = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(header.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line)?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("malformed HTTP status from UDS: {status_line:?}"))?;
+
+    let mut chunked = false;
+    let mut hdr = String::new();
+    loop {
+        hdr.clear();
+        let n = reader.read_line(&mut hdr)?;
+        if n == 0 || hdr == "\r\n" || hdr == "\n" {
+            break;
+        }
+        if hdr.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && hdr.to_ascii_lowercase().contains("chunked")
+        {
+            chunked = true;
+        }
+    }
+    let mut body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
+    let mut resp_bytes = Vec::new();
+    std::io::Read::read_to_end(&mut body_reader, &mut resp_bytes)?;
+    if status >= 400 {
+        let text = String::from_utf8_lossy(&resp_bytes);
+        bail!("UDS GET {path} failed (HTTP {status}): {text}");
+    }
+    serde_json::from_slice(&resp_bytes).context("invalid JSON response from local query socket")
 }
 
 fn uds_post_json<T: for<'de> Deserialize<'de>>(

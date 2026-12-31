@@ -58,7 +58,7 @@ fn render_report_file(
 
     let options = if args.pprof.is_some() {
         LoadOptions::pprof()
-    } else if args.json || args.visual.is_some() {
+    } else if args.json || args.visual.is_some() || args.selection_json {
         LoadOptions::full()
     } else if args.runs {
         LoadOptions::runs()
@@ -73,6 +73,9 @@ fn render_report_file(
     };
 
     let prepared = PreparedProfile::load(file, args, options)?;
+    if args.selection_json {
+        return super::visual::write_profile_selection_json(&prepared, args, out);
+    }
     if let Some(visual_mode) = args.visual {
         match visual_mode {
             VisualArg::Inline => {

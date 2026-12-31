@@ -149,8 +149,31 @@ pub struct ScopeArgs {
     pub compare: Option<String>,
 
     /// Print the server's answer as JSON.
-    #[arg(long, help_heading = "Output")]
+    #[arg(long, conflicts_with_all = ["visual", "selection_json"], help_heading = "Output")]
     pub json: bool,
+
+    /// Render the fleet profile graphically (`inline` or `interactive`).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["json", "selection_json"],
+        help_heading = "Output"
+    )]
+    pub visual: Option<crate::telemetry_cli::VisualMode>,
+
+    /// Emit the active fleet profile `Selection` as typed JSON to stdout
+    /// without requiring a TTY (leaves `--json` server schemas unchanged).
+    #[arg(
+        long = "selection-json",
+        conflicts_with_all = ["json", "visual"],
+        help_heading = "Output"
+    )]
+    pub selection_json: bool,
+
+    /// Target a specific frame, series, machine, or dimension row for `--selection-json`.
+    #[arg(long, value_name = "KEY", help_heading = "Output")]
+    pub select: Option<String>,
 }
 
 pub fn run_command(command: &ProfilesCommand) -> ExitCode {
@@ -190,6 +213,21 @@ fn execute(command: &ProfilesCommand) -> Result<()> {
     };
 
     let resp = post_json_authed(&agent, &server, &token, path, &Value::Object(body))?;
+    let kind = fleet_visual_kind(command);
+    if scope_args.selection_json {
+        let sel = crate::telemetry_cli::fleet_visual::fleet_selection(
+            kind,
+            &resp,
+            scope_args.select.as_deref(),
+        )
+        .ok_or_else(|| anyhow::anyhow!("no fleet profile data available to select"))?;
+        return crate::telemetry_cli::visual::write_selection_json(&sel);
+    }
+    if let Some(mode) = scope_args.visual
+        && crate::telemetry_cli::fleet_visual::try_render_fleet_visual(kind, &resp, mode)?
+    {
+        return Ok(());
+    }
     let text = if scope_args.json {
         serde_json::to_string_pretty(&resp)?
     } else {
@@ -1051,6 +1089,19 @@ fn format_metric(val: f64, unit: &str) -> String {
         "cores" => format!("{val:.3} cores"),
         "" => format!("{val:.2}"),
         other => format!("{val:.2} {other}"),
+    }
+}
+
+const fn fleet_visual_kind(
+    command: &ProfilesCommand,
+) -> crate::telemetry_cli::fleet_visual::FleetVisualKind {
+    use crate::telemetry_cli::fleet_visual::FleetVisualKind;
+    match command {
+        ProfilesCommand::Flame { tree, .. } => FleetVisualKind::Flame { tree: *tree },
+        ProfilesCommand::OverTime { .. } => FleetVisualKind::OverTime,
+        ProfilesCommand::ByMachine { .. } => FleetVisualKind::ByMachine,
+        ProfilesCommand::Breakdown { .. } => FleetVisualKind::Breakdown,
+        ProfilesCommand::Dimensions { .. } => FleetVisualKind::Dimensions,
     }
 }
 

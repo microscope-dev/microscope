@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{DataResult, RowsData};
+use super::{ColumnSpec, DataResult, RowsData};
+use crate::selection::TimeIntervalNs;
 use crate::tree::tree_to_columnar;
 use crate::{Column, ColumnData, Error, HostValue, Table};
 pub(super) fn flat_cell(value: &serde_json::Value) -> HostValue {
@@ -43,6 +44,257 @@ pub(super) fn parse_number(value: &serde_json::Value, role: &str) -> Result<f64,
     match n {
         Some(v) if v.is_finite() => Ok(v),
         _ => Err(Error::Invalid(format!("Expected a finite {role}"))),
+    }
+}
+
+/// Parses a JSON integer or decimal string timestamp as exact `i128` nanoseconds
+/// without `f64` precision loss above `2^53 - 1`.
+#[must_use]
+pub fn parse_timestamp_i128(value: &serde_json::Value) -> Option<i128> {
+    parse_i128_value(value)
+}
+
+/// Filters `data` to rows whose `time_col` timestamp falls strictly in the
+/// half-open `i128` interval `[interval.from_ns, interval.to_ns)`.
+#[must_use]
+pub fn filter_rows_by_interval(
+    data: &RowsData,
+    time_col: usize,
+    interval: TimeIntervalNs,
+) -> RowsData {
+    let rows = data
+        .rows
+        .iter()
+        .filter(|row| {
+            row.get(time_col)
+                .and_then(parse_i128_value)
+                .is_some_and(|ts| interval.contains(ts))
+        })
+        .cloned()
+        .collect();
+    RowsData {
+        columns: data.columns.clone(),
+        rows,
+        from_ns: Some(interval.from_ns.to_string()),
+        to_ns: Some(interval.to_ns.to_string()),
+        resolution: data.resolution.clone(),
+        truncated: data.truncated,
+    }
+}
+
+/// Input point for cumulative/delta counter series normalization.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CounterSample {
+    pub ts_ns: i128,
+    pub start_ts_ns: Option<i128>,
+    pub value: f64,
+    pub is_delta: bool,
+}
+
+/// Normalizes cumulative or delta counter samples into non-negative increases.
+///
+/// Handles counter resets (`value < prev` or `start_ts_ns` change) without
+/// emitting negative deltas.
+#[must_use]
+pub fn normalize_counter_series(samples: &[CounterSample]) -> Vec<(i128, f64)> {
+    let mut ordered: Vec<(usize, CounterSample)> = samples.iter().copied().enumerate().collect();
+    ordered.sort_by(|a, b| a.1.ts_ns.cmp(&b.1.ts_ns).then_with(|| a.0.cmp(&b.0)));
+
+    let mut out = Vec::with_capacity(ordered.len());
+    let mut prev_val: Option<f64> = None;
+    let mut prev_start: Option<i128> = None;
+    for (_, s) in ordered {
+        if !s.value.is_finite() {
+            continue;
+        }
+        let delta = if s.is_delta {
+            s.value.max(0.0)
+        } else {
+            let reset =
+                prev_start.is_some() && s.start_ts_ns.is_some() && prev_start != s.start_ts_ns;
+            let inc = match prev_val {
+                None => s.value.max(0.0),
+                Some(_) if reset => s.value.max(0.0),
+                Some(prev) if s.value < prev => s.value.max(0.0),
+                Some(prev) => s.value - prev,
+            };
+            prev_val = Some(s.value);
+            prev_start = s.start_ts_ns;
+            inc
+        };
+        out.push((s.ts_ns, delta));
+    }
+    out
+}
+
+/// Materialized histogram bucket `(lower, upper]` with exact count and display label.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistogramBucket {
+    pub lower: f64,
+    pub upper: f64,
+    pub count: u64,
+    pub label: String,
+}
+
+/// Formats a histogram bucket `(lower, upper]` with an optional unit (e.g. `"(250, 500] ms"`).
+#[must_use]
+pub fn format_bucket_label(lower: f64, upper: f64, unit: &str) -> String {
+    let fmt_bound = |v: f64| -> String {
+        if v == f64::NEG_INFINITY {
+            "-inf".to_owned()
+        } else if v == f64::INFINITY {
+            "+inf".to_owned()
+        } else if (v - v.round()).abs() < 1e-9 && v.abs() < 1e12 {
+            #[expect(clippy::cast_possible_truncation, reason = "bounded integer-like f64")]
+            {
+                format!("{}", v.round() as i64)
+            }
+        } else {
+            format!("{v:.3}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        }
+    };
+    let core = if lower.is_infinite() && lower.is_sign_negative() {
+        format!("(-inf, {}]", fmt_bound(upper))
+    } else if upper.is_infinite() && upper.is_sign_positive() {
+        format!("({}, +inf)", fmt_bound(lower))
+    } else {
+        format!("({}, {}]", fmt_bound(lower), fmt_bound(upper))
+    };
+    if unit.is_empty() {
+        core
+    } else {
+        format!("{core} {unit}")
+    }
+}
+
+/// Materializes explicit-bucket histogram counts into [`HistogramBucket`] entries.
+#[must_use]
+pub fn explicit_histogram_buckets(
+    bounds: &[f64],
+    counts: &[u64],
+    unit: &str,
+) -> Vec<HistogramBucket> {
+    let mut out = Vec::with_capacity(counts.len());
+    for (idx, &count) in counts.iter().enumerate() {
+        let lower = if idx == 0 {
+            0.0
+        } else {
+            bounds.get(idx - 1).copied().unwrap_or(0.0)
+        };
+        let upper = bounds.get(idx).copied().unwrap_or(f64::INFINITY);
+        out.push(HistogramBucket {
+            lower,
+            upper,
+            count,
+            label: format_bucket_label(lower, upper, unit),
+        });
+    }
+    out
+}
+
+/// Materializes an `OTel` exponential histogram into [`HistogramBucket`] entries
+/// using `base = 2^(2^(-scale))`, clamping `scale` to `[-10, 20]`.
+#[must_use]
+pub fn exponential_histogram_buckets(
+    scale: i8,
+    zero_count: u64,
+    positive_offset: i32,
+    positive_counts: &[u64],
+    negative_offset: i32,
+    negative_counts: &[u64],
+    unit: &str,
+) -> Vec<HistogramBucket> {
+    let clamped_scale = i32::from(scale.clamp(-10, 20));
+    let base = 2.0_f64.powi(-clamped_scale).exp2();
+    let mut out = Vec::new();
+    for (i, &count) in negative_counts.iter().enumerate().rev() {
+        if count == 0 {
+            continue;
+        }
+        let Ok(idx_i32) = i32::try_from(i) else {
+            continue;
+        };
+        let exp = negative_offset.saturating_add(idx_i32);
+        let lo = -base.powi(exp.saturating_add(1));
+        let hi = -base.powi(exp);
+        if lo.is_finite() && hi.is_finite() {
+            out.push(HistogramBucket {
+                lower: lo,
+                upper: hi,
+                count,
+                label: format_bucket_label(lo, hi, unit),
+            });
+        }
+    }
+    if zero_count > 0 {
+        out.push(HistogramBucket {
+            lower: 0.0,
+            upper: 0.0,
+            count: zero_count,
+            label: format_bucket_label(0.0, 0.0, unit),
+        });
+    }
+    for (i, &count) in positive_counts.iter().enumerate() {
+        if count == 0 {
+            continue;
+        }
+        let Ok(idx_i32) = i32::try_from(i) else {
+            continue;
+        };
+        let exp = positive_offset.saturating_add(idx_i32);
+        let lo = base.powi(exp);
+        let hi = base.powi(exp.saturating_add(1));
+        if lo.is_finite() && hi.is_finite() {
+            out.push(HistogramBucket {
+                lower: lo,
+                upper: hi,
+                count,
+                label: format_bucket_label(lo, hi, unit),
+            });
+        }
+    }
+    out
+}
+
+/// Converts [`HistogramBucket`] entries into [`RowsData`] ready for `Projection::Histogram`.
+#[must_use]
+pub fn histogram_buckets_to_rows(
+    buckets: &[HistogramBucket],
+    unit: &str,
+    interval: Option<TimeIntervalNs>,
+) -> RowsData {
+    let mut rows = Vec::with_capacity(buckets.len());
+    for b in buckets {
+        let rep = if b.upper.is_finite() {
+            b.upper
+        } else if b.lower.is_finite() {
+            b.lower
+        } else {
+            0.0
+        };
+        rows.push(vec![serde_json::json!(rep), serde_json::json!(b.count)]);
+    }
+    RowsData {
+        columns: vec![
+            ColumnSpec {
+                name: "bucket".to_owned(),
+                col_type: "f64".to_owned(),
+                unit: (!unit.is_empty()).then(|| unit.to_owned()),
+            },
+            ColumnSpec {
+                name: "count".to_owned(),
+                col_type: "u64".to_owned(),
+                unit: None,
+            },
+        ],
+        rows,
+        from_ns: interval.map(|iv| iv.from_ns.to_string()),
+        to_ns: interval.map(|iv| iv.to_ns.to_string()),
+        resolution: None,
+        truncated: false,
     }
 }
 
@@ -174,10 +426,6 @@ pub(super) fn spacing(xs: &[f64]) -> f64 {
     if stride.is_finite() { stride } else { 1.0 }
 }
 
-pub(super) fn is_valid_trace_id(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) && !s.bytes().all(|b| b == b'0')
-}
-
 fn is_all_zeros(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b == b'0')
 }
@@ -287,8 +535,13 @@ pub(super) fn nest_waterfall(rows: &mut [ProjectedRow]) -> Result<Vec<usize>, Er
     roots.sort_by(|&a, &b| x_of(rows, a).total_cmp(&x_of(rows, b)));
 
     let mut order = Vec::with_capacity(rows.len());
+    let mut visited = vec![false; rows.len()];
     let mut stack: Vec<(usize, usize)> = roots.iter().rev().map(|&i| (i, 0)).collect();
     while let Some((idx, depth)) = stack.pop() {
+        if visited[idx] {
+            return Err(Error::Invalid("waterfall: cyclic span parents".to_owned()));
+        }
+        visited[idx] = true;
         #[expect(clippy::cast_precision_loss, reason = "span depth fits in f64")]
         rows[idx].insert("depth".to_owned(), HostValue::Num(depth as f64));
         order.push(idx);

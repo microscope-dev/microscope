@@ -87,6 +87,11 @@ pub trait InteractiveController {
         ControllerAction::None
     }
 
+    /// Periodic poll-loop tick (e.g. for draining background live-tail buffers).
+    fn on_tick(&mut self) -> ControllerAction {
+        ControllerAction::None
+    }
+
     /// Returns 1–2 plain-text bottom status strip lines (will be control-byte sanitized).
     fn status_lines(&self) -> (String, Option<String>);
 }
@@ -702,6 +707,14 @@ pub fn run_interactive_viewer<C: InteractiveController>(
                 }
                 _ => {}
             }
+        }
+
+        match controller.on_tick() {
+            ControllerAction::None => {}
+            ControllerAction::RedrawStatus => need_redraw_status = true,
+            ControllerAction::RedrawFrame => need_redraw_frame = true,
+            ControllerAction::Quit => break 'event_loop,
+            ControllerAction::Suspend => need_suspend = true,
         }
 
         // 4. Handle SIGTSTP / Ctrl-Z suspend -> SIGCONT re-probe & redraw.

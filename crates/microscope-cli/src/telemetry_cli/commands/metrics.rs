@@ -177,12 +177,45 @@ pub fn detect_histogram_series(
 }
 
 /// Runs `microscope metrics`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "dispatches series listing, histogram auto-detection, visual/selection modes, and SQL rendering"
+)]
 #[must_use]
 pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
     let Ok(metrics_sql) = build_metrics_sql(args).inspect_err(|e| eprintln!("error: {e:#}")) else {
         return ExitCode::from(EXIT_USAGE);
     };
     let Some(name) = args.name.as_deref() else {
+        if args.target.visual.is_some() || args.target.selection_json {
+            let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
+                Ok(v) => v,
+                Err(code) => return code,
+            };
+            let res = match execute_query(&target, &metrics_sql, from_ns, to_ns) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    return ExitCode::from(EXIT_ERR);
+                }
+            };
+            match super::super::visual::handle_metrics_visual_or_selection(
+                &target,
+                None,
+                args.service.as_deref(),
+                (from_ns, to_ns),
+                false,
+                Some(&res),
+                &args.target,
+            ) {
+                Ok(Some(code)) => return code,
+                Ok(None) => return render_and_finish(&res, args.target.output_format()),
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    return ExitCode::from(EXIT_ERR);
+                }
+            }
+        }
         return run_single_sql(&metrics_sql, &args.target);
     };
     let Ok(hist_sql) = build_histograms_sql(args).inspect_err(|e| eprintln!("error: {e:#}")) else {
@@ -194,6 +227,46 @@ pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
     };
     let kind_is_hist =
         detect_histogram_series(&target, name, args.service.as_deref(), from_ns, to_ns);
+    if args.target.visual.is_some() || args.target.selection_json {
+        let is_hist = kind_is_hist == Some(true);
+        let fallback = if is_hist {
+            execute_query(&target, &hist_sql, from_ns, to_ns).ok()
+        } else {
+            match execute_query(&target, &metrics_sql, from_ns, to_ns) {
+                Ok(r) if r.rows.is_empty() && kind_is_hist != Some(false) => {
+                    execute_query(&target, &hist_sql, from_ns, to_ns)
+                        .ok()
+                        .or(Some(r))
+                }
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    return ExitCode::from(EXIT_ERR);
+                }
+            }
+        };
+        let treat_as_hist = is_hist || fallback.as_ref().is_some_and(|r| r.table == "histograms");
+        match super::super::visual::handle_metrics_visual_or_selection(
+            &target,
+            Some(name),
+            args.service.as_deref(),
+            (from_ns, to_ns),
+            treat_as_hist,
+            fallback.as_ref(),
+            &args.target,
+        ) {
+            Ok(Some(code)) => return code,
+            Ok(None) => {
+                if let Some(res) = fallback {
+                    return render_and_finish(&res, args.target.output_format());
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        }
+    }
     if args.target.explain || kind_is_hist == Some(true) {
         let sql = if kind_is_hist == Some(true) {
             &hist_sql

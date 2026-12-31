@@ -755,10 +755,23 @@ pub struct ReportArgs {
         long,
         value_enum,
         value_name = "MODE",
-        conflicts_with_all = ["json", "pprof", "runs", "syscalls", "syscall_filter", "summary", "disassemble"],
+        conflicts_with_all = ["json", "pprof", "runs", "syscalls", "syscall_filter", "summary", "disassemble", "selection_json"],
         help_heading = "Output"
     )]
     pub(super) visual: Option<VisualArg>,
+
+    /// Emit the active profile `Selection` as typed JSON to stdout without
+    /// requiring a TTY (leaves `--json` report schemas unchanged).
+    #[arg(
+        long = "selection-json",
+        conflicts_with_all = ["json", "pprof", "visual", "runs", "syscalls", "syscall_filter", "summary", "disassemble"],
+        help_heading = "Output"
+    )]
+    pub(super) selection_json: bool,
+
+    /// Target a specific frame key or symbol name for `--selection-json`.
+    #[arg(long, value_name = "KEY", help_heading = "Output")]
+    pub(super) select: Option<String>,
 
     #[command(flatten)]
     pub settings: crate::args::SettingsArgs,
@@ -965,6 +978,8 @@ impl ReportArgs {
             json: false,
             pprof: None,
             visual: None,
+            selection_json: false,
+            select: None,
             settings: crate::args::SettingsArgs::default(),
             cache: crate::args::CacheArgs::default(),
         }

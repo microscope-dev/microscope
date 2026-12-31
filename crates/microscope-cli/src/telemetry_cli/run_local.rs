@@ -584,6 +584,7 @@ async fn run_local_inner(
     })
     .await
     .context("telemetry runtime startup task panicked")??;
+    uds_server.attach_telemetry_stats(Arc::clone(&rt.stats));
 
     let cmd_strings: Vec<String> = args
         .command

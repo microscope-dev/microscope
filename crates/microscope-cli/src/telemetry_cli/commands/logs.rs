@@ -6,8 +6,10 @@ use anyhow::Result;
 use clap::Args;
 use microscope_sql::Severity;
 
-use super::super::{EXIT_USAGE, QueryTargetArgs, sql_quote, validate_field_expr};
-use super::{run_follow_sql, run_single_sql};
+use super::super::{
+    EXIT_ERR, EXIT_USAGE, QueryTargetArgs, execute_query, sql_quote, validate_field_expr,
+};
+use super::{render_and_finish, resolve_target_and_window, run_follow_sql, run_single_sql};
 
 const LOGS_EXAMPLES: &str = "\
 Examples:
@@ -114,6 +116,48 @@ pub fn build_logs_sql(args: &LogsArgs) -> Result<String> {
 /// Runs `microscope logs`.
 #[must_use]
 pub fn run_logs(args: &LogsArgs) -> ExitCode {
+    if (args.target.visual.is_some() || args.target.selection_json) && !args.target.explain {
+        let mut vis_args = args.clone();
+        for extra in ["trace_id", "span_id"] {
+            if !vis_args.target.fields.iter().any(|f| f == extra) {
+                vis_args.target.fields.push(extra.to_owned());
+            }
+        }
+        let sql = match build_logs_sql(&vis_args) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let res = match execute_query(&target, &sql, from_ns, to_ns) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        };
+        let follow_sql = args.follow.then_some(sql.as_str());
+        match super::super::visual::handle_logs_visual_or_selection(
+            &target,
+            (from_ns, to_ns),
+            &res,
+            follow_sql,
+            &args.target,
+        ) {
+            Ok(Some(code)) => return code,
+            Ok(None) => return render_and_finish(&res, args.target.output_format()),
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        }
+    }
+
     let sql = match build_logs_sql(args) {
         Ok(s) => s,
         Err(e) => {

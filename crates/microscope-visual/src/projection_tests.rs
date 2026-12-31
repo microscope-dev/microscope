@@ -1058,4 +1058,203 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn counter_resets_and_explicit_exponential_histograms_proptest(
+        raw_values in prop::collection::vec((0_i128..50, 0.0_f64..1000.0, any::<bool>(), 0_i128..3), 1..32),
+        explicit_counts in prop::collection::vec(0_u64..100, 6..=6),
+        exp_scale in -2_i8..=4_i8,
+        exp_pos in prop::collection::vec(0_u64..50, 1..8),
+        exp_zero in 0_u64..20,
+    ) {
+        let base_ts: i128 = 1_700_000_000_000_000_000;
+        let samples: Vec<crate::project::CounterSample> = raw_values
+            .iter()
+            .map(|&(dt, value, is_delta, epoch_id)| crate::project::CounterSample {
+                ts_ns: base_ts + dt * 1_000_000,
+                start_ts_ns: Some(base_ts + epoch_id * 10_000_000_000),
+                value,
+                is_delta,
+            })
+            .collect();
+        let norm = crate::project::normalize_counter_series(&samples);
+        prop_assert_eq!(norm.len(), samples.len());
+        for (_, delta) in &norm {
+            prop_assert!(delta.is_finite() && *delta >= 0.0, "negative/non-finite delta {delta}");
+        }
+        for pair in norm.windows(2) {
+            prop_assert!(pair[0].0 <= pair[1].0, "timestamps must be non-decreasing");
+        }
+
+        // Explicit histogram projection preserves total count.
+        let bounds = [50.0, 100.0, 250.0, 500.0, 1000.0];
+        let buckets = crate::project::explicit_histogram_buckets(&bounds, &explicit_counts, "ms");
+        let total_explicit: u64 = buckets.iter().map(|b| b.count).sum();
+        prop_assert_eq!(total_explicit, explicit_counts.iter().sum::<u64>());
+        prop_assert_eq!(&buckets[3].label, "(250, 500] ms");
+        let iv = crate::TimeIntervalNs::new(base_ts, base_ts + 1_000_000_000).expect("interval");
+        let rows = crate::project::histogram_buckets_to_rows(&buckets, "ms", Some(iv));
+        let proj = project(
+            Projection::Histogram,
+            &BTreeMap::new(),
+            &DataResult::Rows(rows),
+            600.0,
+            0.0,
+            200.0,
+            None,
+            &BTreeMap::new(),
+        )
+        .expect("histogram projection");
+        prop_assert_eq!(proj.row_count, buckets.len());
+
+        // Exponential histogram projection preserves total non-zero count and finite bounds.
+        let exp_buckets = crate::project::exponential_histogram_buckets(
+            exp_scale, exp_zero, 0, &exp_pos, 0, &[], "ms",
+        );
+        let expected_exp_total = exp_zero + exp_pos.iter().sum::<u64>();
+        let got_exp_total: u64 = exp_buckets.iter().map(|b| b.count).sum();
+        prop_assert_eq!(got_exp_total, expected_exp_total);
+        for b in &exp_buckets {
+            prop_assert!(b.lower.is_finite() && b.upper.is_finite() && b.lower <= b.upper);
+        }
+    }
+
+    #[test]
+    fn tied_logs_multiline_c0_esc_sanitized_and_half_open_i128_filter(
+        base_ns in 1_700_000_000_000_000_000_i128..1_800_000_000_000_000_000_i128,
+        payloads in prop::collection::vec("[a-zA-Z0-9\n\r\t\x00\x07\x1b]{1,24}", 2..12),
+    ) {
+        let end_ns = base_ns + 1_000_000_000;
+        let interval = crate::TimeIntervalNs::new(base_ns, end_ns).expect("half-open");
+        let mut rows = Vec::new();
+        // Out-of-range low (T - 1)
+        rows.push(vec![
+            serde_json::Value::String((base_ns - 1).to_string()),
+            serde_json::json!("INFO"),
+            serde_json::json!("before-start"),
+            serde_json::json!("checkout"),
+            serde_json::json!(""),
+        ]);
+        // Tied in-range logs at exact `base_ns` with C0/ESC/multiline payloads
+        for (i, raw) in payloads.iter().enumerate() {
+            let body = format!("\x1b[31m{raw}\x1b_Ga=T;\x1b\\\nline{i}\r\x07");
+            rows.push(vec![
+                serde_json::Value::String(base_ns.to_string()),
+                serde_json::json!("ERROR"),
+                serde_json::Value::String(body),
+                serde_json::json!("checkout"),
+                serde_json::json!(""),
+            ]);
+        }
+        // Exclusive-end (T + 10^9) must be excluded!
+        rows.push(vec![
+            serde_json::Value::String(end_ns.to_string()),
+            serde_json::json!("INFO"),
+            serde_json::json!("at-exclusive-end"),
+            serde_json::json!("checkout"),
+            serde_json::json!(""),
+        ]);
+        let data = RowsData {
+            columns: vec![
+                ColumnSpec { name: "ts".to_owned(), col_type: "timestamp".to_owned(), unit: Some("ns".to_owned()) },
+                ColumnSpec { name: "severity".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "body".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "service".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "trace_id".to_owned(), col_type: "string".to_owned(), unit: None },
+            ],
+            rows,
+            from_ns: None,
+            to_ns: None,
+            resolution: None,
+            truncated: false,
+        };
+        let filtered = crate::project::filter_rows_by_interval(&data, 0, interval);
+        prop_assert_eq!(filtered.rows.len(), payloads.len());
+        let proj = project(
+            Projection::Logs,
+            &BTreeMap::new(),
+            &DataResult::Rows(filtered),
+            600.0,
+            0.0,
+            400.0,
+            None,
+            &BTreeMap::new(),
+        )
+        .expect("project sanitized tied logs");
+        prop_assert_eq!(proj.row_count, payloads.len());
+        let HostValue::Record(members) = proj.input else {
+            prop_assert!(false);
+            unreachable!();
+        };
+        let table = members.iter().find_map(|(k, v)| match (k.as_str(), v) {
+            ("rows", HostValue::Table(t)) => Some(t),
+            _ => None,
+        }).expect("rows table");
+        let msg_col = table.columns.iter().find(|c| c.name == "message").expect("message col");
+        if let crate::ColumnData::Str { values, .. } = &msg_col.data {
+            for (i, msg) in values.iter().enumerate() {
+                prop_assert!(!msg.contains('\x1b'), "ESC leaked in log {i}: {msg:?}");
+                prop_assert!(!msg.contains('\n') && !msg.contains('\r'), "newline leaked in log {i}: {msg:?}");
+                prop_assert!(
+                    msg.chars().all(|c| (c as u32) >= 0x20 && (c as u32) != 0x7f),
+                    "C0/DEL leaked in log {i}: {msg:?}"
+                );
+                prop_assert!(msg.contains(&format!("line{i}")), "order broken at {i}: {msg:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn waterfall_arbitrary_span_dags_never_loop_on_root_attached_cycles(
+        parent_map in prop::collection::vec(0_usize..8, 2..7),
+    ) {
+        let n = parent_map.len();
+        let mut rows = Vec::with_capacity(n);
+        for (i, &p) in parent_map.iter().enumerate() {
+            let parent = if i == 0 {
+                serde_json::Value::Null
+            } else if p >= n {
+                serde_json::json!("missing-parent")
+            } else {
+                serde_json::json!(format!("s{p}"))
+            };
+            rows.push(vec![
+                serde_json::Value::String((1_700_000_000_000_000_000_i128 + i as i128 * 1000).to_string()),
+                serde_json::json!(500),
+                serde_json::json!(format!("span_{i}")),
+                serde_json::json!(format!("s{i}")),
+                parent,
+                serde_json::json!("4bf92f3577b34da6a3ce929d0e0e4736"),
+            ]);
+        }
+        let data = RowsData {
+            columns: vec![
+                ColumnSpec { name: "ts".to_owned(), col_type: "timestamp".to_owned(), unit: Some("ns".to_owned()) },
+                ColumnSpec { name: "duration_ns".to_owned(), col_type: "duration".to_owned(), unit: Some("ns".to_owned()) },
+                ColumnSpec { name: "name".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "span_id".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "parent_id".to_owned(), col_type: "string".to_owned(), unit: None },
+                ColumnSpec { name: "trace_id".to_owned(), col_type: "string".to_owned(), unit: None },
+            ],
+            rows,
+            from_ns: None,
+            to_ns: None,
+            resolution: None,
+            truncated: false,
+        };
+        // Must terminate cleanly (either Ok with all n rows or Err for cyclic parents), never hang.
+        match project(
+            Projection::Waterfall,
+            &BTreeMap::new(),
+            &DataResult::Rows(data),
+            600.0,
+            0.0,
+            400.0,
+            None,
+            &BTreeMap::new(),
+        ) {
+            Ok(ok) => prop_assert_eq!(ok.indices.len(), n),
+            Err(e) => prop_assert!(e.to_string().contains("cyclic"), "unexpected error: {e}"),
+        }
+    }
 }

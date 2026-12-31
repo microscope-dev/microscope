@@ -206,8 +206,106 @@ pub enum TelemetryEvent {
     Histogram(RawHistogram),
 }
 
+/// Hard cap on distinct keys stored in each [`TelemetryStatusSnapshot`] map so
+/// high-cardinality source/reason labels cannot cause unbounded status growth.
+pub const MAX_STATUS_MAP_KEYS: usize = 128;
+const STATUS_OVERFLOW_KEY: &str = "_overflow";
+
+/// Explicit availability for self-telemetry status metrics so missing or
+/// unreachable readings render as `"unavailable"`, never `"0"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "value", rename_all = "lowercase")]
+pub enum MetricAvailability<T> {
+    Available(T),
+    Unavailable,
+}
+
+impl<T> MetricAvailability<T> {
+    #[must_use]
+    pub fn from_option(opt: Option<T>) -> Self {
+        opt.map_or(Self::Unavailable, Self::Available)
+    }
+
+    #[must_use]
+    pub const fn value(&self) -> Option<&T> {
+        match self {
+            Self::Available(v) => Some(v),
+            Self::Unavailable => None,
+        }
+    }
+}
+
+/// Formats an optional telemetry status counter, rendering `None` as
+/// `"unavailable"` rather than `"0"`.
+#[must_use]
+pub fn format_optional_metric(value: Option<u64>) -> String {
+    value.map_or_else(|| "unavailable".to_owned(), |v| v.to_string())
+}
+
+/// Formats a [`MetricAvailability<u64>`], rendering `Unavailable` as `"unavailable"`.
+#[must_use]
+pub fn format_metric_availability(value: MetricAvailability<u64>) -> String {
+    format_optional_metric(value.value().copied())
+}
+
+/// Formats receiver freshness relative to `now_ns`, rendering `None` as `"unavailable"`.
+#[must_use]
+pub fn format_freshness_ns(last_accepted_ns: Option<i64>, now_ns: i64) -> String {
+    let Some(ts) = last_accepted_ns else {
+        return "unavailable".to_owned();
+    };
+    let age_ns = now_ns.saturating_sub(ts).max(0);
+    if age_ns < 1_000_000 {
+        "<1ms".to_owned()
+    } else if age_ns < 1_000_000_000 {
+        format!("{}ms", age_ns / 1_000_000)
+    } else {
+        format!("{}s", age_ns / 1_000_000_000)
+    }
+}
+
+fn bounded_add_pair(map: &mut BTreeMap<(String, String), u64>, source: &str, reason: &str, n: u64) {
+    let key = (source.to_owned(), reason.to_owned());
+    let target = if map.contains_key(&key) || map.len() + 1 < MAX_STATUS_MAP_KEYS {
+        key
+    } else {
+        (
+            STATUS_OVERFLOW_KEY.to_owned(),
+            STATUS_OVERFLOW_KEY.to_owned(),
+        )
+    };
+    let entry = map.entry(target).or_insert(0);
+    *entry = entry.saturating_add(n);
+}
+
+fn bounded_key(map_len: usize, contains: bool, key: &str) -> String {
+    if contains || map_len + 1 < MAX_STATUS_MAP_KEYS {
+        key.to_owned()
+    } else {
+        STATUS_OVERFLOW_KEY.to_owned()
+    }
+}
+
+fn bounded_add_single(map: &mut BTreeMap<String, u64>, key: &str, n: u64) {
+    let target = bounded_key(map.len(), map.contains_key(key), key);
+    let entry = map.entry(target).or_insert(0);
+    *entry = entry.saturating_add(n);
+}
+
+fn bounded_insert_string(map: &mut BTreeMap<String, String>, key: &str, value: String) {
+    let target = bounded_key(map.len(), map.contains_key(key), key);
+    map.insert(target, value);
+}
+
+fn bounded_max_ts(map: &mut BTreeMap<String, i64>, key: &str, ts_ns: i64) {
+    let target = bounded_key(map.len(), map.contains_key(key), key);
+    map.entry(target)
+        .and_modify(|prev| *prev = (*prev).max(ts_ns))
+        .or_insert(ts_ns);
+}
+
 /// Snapshot of self-telemetry drop, truncation, redaction, and receiver states
-/// surfaced in `microscope agent status`.
+/// surfaced in `microscope agent status` and `GET /api/telemetry/status`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TelemetryStatusSnapshot {
     pub receivers: BTreeMap<String, String>,
@@ -218,6 +316,69 @@ pub struct TelemetryStatusSnapshot {
     pub redactions: BTreeMap<String, u64>,
     pub counter_entries: usize,
     pub counter_evictions: u64,
+    #[serde(default)]
+    pub last_accepted_ns: Option<i64>,
+    #[serde(default)]
+    pub signal_freshness_ns: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub receiver_freshness_ns: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub queue_depth: Option<usize>,
+    #[serde(default)]
+    pub queue_capacity: Option<usize>,
+    #[serde(default)]
+    pub snapshot_ts_ns: Option<i64>,
+}
+
+impl TelemetryStatusSnapshot {
+    #[must_use]
+    pub fn total_drops(&self) -> u64 {
+        self.drops
+            .values()
+            .copied()
+            .fold(0_u64, u64::saturating_add)
+    }
+
+    #[must_use]
+    pub fn total_refused(&self) -> u64 {
+        self.refused
+            .values()
+            .copied()
+            .fold(0_u64, u64::saturating_add)
+    }
+
+    #[must_use]
+    pub fn total_truncations(&self) -> u64 {
+        self.truncations
+            .values()
+            .copied()
+            .fold(0_u64, u64::saturating_add)
+    }
+
+    #[must_use]
+    pub fn queue_depth_availability(&self) -> MetricAvailability<u64> {
+        MetricAvailability::from_option(self.queue_depth.map(|v| v as u64))
+    }
+
+    #[must_use]
+    pub fn queue_capacity_availability(&self) -> MetricAvailability<u64> {
+        MetricAvailability::from_option(self.queue_capacity.map(|v| v as u64))
+    }
+
+    /// Formats queue occupancy as `"{depth}/{capacity}"` or `"unavailable"` when unknown.
+    #[must_use]
+    pub fn queue_occupancy_label(&self) -> String {
+        match (self.queue_depth, self.queue_capacity) {
+            (Some(depth), Some(cap)) => format!("{depth}/{cap}"),
+            _ => "unavailable".to_owned(),
+        }
+    }
+
+    /// Formats freshness relative to `now_ns`, rendering missing freshness as `"unavailable"`.
+    #[must_use]
+    pub fn freshness_label(&self, now_ns: i64) -> String {
+        format_freshness_ns(self.last_accepted_ns, now_ns)
+    }
 }
 
 /// Thread-safe self-metrics counters shared across all receivers and the normalizer.
@@ -235,12 +396,17 @@ struct StatsInner {
     redactions: BTreeMap<String, u64>,
     counter_entries: usize,
     counter_evictions: u64,
+    last_accepted_ns: Option<i64>,
+    signal_freshness_ns: BTreeMap<String, i64>,
+    receiver_freshness_ns: BTreeMap<String, i64>,
+    queue_depth: Option<usize>,
+    queue_capacity: Option<usize>,
 }
 
 impl TelemetryStats {
     pub fn set_receiver_status(&self, name: &str, status: impl Into<String>) {
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        g.receivers.insert(name.to_owned(), status.into());
+        bounded_insert_string(&mut g.receivers, name, status.into());
     }
 
     pub fn record_drop(&self, source: &str, reason: &str, n: u64) {
@@ -248,11 +414,7 @@ impl TelemetryStats {
             return;
         }
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = g
-            .drops
-            .entry((source.to_owned(), reason.to_owned()))
-            .or_insert(0);
-        *entry = entry.saturating_add(n);
+        bounded_add_pair(&mut g.drops, source, reason, n);
         drop(g);
     }
 
@@ -262,11 +424,7 @@ impl TelemetryStats {
             return;
         }
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = g
-            .refused
-            .entry((source.to_owned(), reason.to_owned()))
-            .or_insert(0);
-        *entry = entry.saturating_add(n);
+        bounded_add_pair(&mut g.refused, source, reason, n);
         drop(g);
     }
 
@@ -275,11 +433,7 @@ impl TelemetryStats {
             return;
         }
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = g
-            .truncations
-            .entry((source.to_owned(), reason.to_owned()))
-            .or_insert(0);
-        *entry = entry.saturating_add(n);
+        bounded_add_pair(&mut g.truncations, source, reason, n);
         drop(g);
     }
 
@@ -288,9 +442,41 @@ impl TelemetryStats {
             return;
         }
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = g.redactions.entry(rule.to_owned()).or_insert(0);
-        *entry = entry.saturating_add(n);
+        bounded_add_single(&mut g.redactions, rule, n);
         drop(g);
+    }
+
+    /// Records freshness timestamp for an accepted event batch from `receiver` / `signal`.
+    pub fn record_accepted(&self, receiver: &str, signal: Option<&str>, ts_ns: i64) {
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.last_accepted_ns = Some(g.last_accepted_ns.map_or(ts_ns, |prev| prev.max(ts_ns)));
+        if !receiver.is_empty() {
+            bounded_max_ts(&mut g.receiver_freshness_ns, receiver, ts_ns);
+        }
+        if let Some(sig) = signal
+            && !sig.is_empty()
+        {
+            bounded_max_ts(&mut g.signal_freshness_ns, sig, ts_ns);
+        }
+    }
+
+    /// Updates observed ingest queue occupancy `(depth, capacity)`.
+    pub fn update_queue_occupancy(&self, depth: usize, capacity: usize) {
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.queue_depth = Some(depth);
+        g.queue_capacity = Some(capacity);
+    }
+
+    #[must_use]
+    pub fn last_accepted_ns(&self) -> Option<i64> {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.last_accepted_ns
+    }
+
+    #[must_use]
+    pub fn queue_occupancy(&self) -> (Option<usize>, Option<usize>) {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        (g.queue_depth, g.queue_capacity)
     }
 
     pub fn update_counter_state(&self, entries: usize, evictions: u64) {
@@ -355,6 +541,12 @@ impl TelemetryStats {
             redactions: g.redactions.clone(),
             counter_entries: g.counter_entries,
             counter_evictions: g.counter_evictions,
+            last_accepted_ns: g.last_accepted_ns,
+            signal_freshness_ns: g.signal_freshness_ns.clone(),
+            receiver_freshness_ns: g.receiver_freshness_ns.clone(),
+            queue_depth: g.queue_depth,
+            queue_capacity: g.queue_capacity,
+            snapshot_ts_ns: Some(unix_now_ns()),
         }
     }
 }
@@ -683,6 +875,14 @@ impl Normalizer {
             }
             (sender.project.take(), env, None)
         };
+
+        let signal_label = match &ev {
+            TelemetryEvent::Log(_) => "logs",
+            TelemetryEvent::Span(_) => "traces",
+            TelemetryEvent::Metric(_) | TelemetryEvent::Histogram(_) => "metrics",
+        };
+        self.stats
+            .record_accepted("normalizer", Some(signal_label), unix_now_ns());
 
         match ev {
             TelemetryEvent::Log(mut raw) => {

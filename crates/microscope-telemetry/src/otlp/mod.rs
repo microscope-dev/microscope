@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     identity::PidIdentityResolver,
-    normalizer::{TelemetryEvent, TelemetryStats},
+    normalizer::{TelemetryEvent, TelemetryStats, unix_now_ns},
     otlp_json::{decode_otlp_logs_json, decode_otlp_metrics_json, decode_otlp_traces_json},
     peer_identity::LoopbackPeer,
 };
@@ -56,7 +56,7 @@ pub(super) fn try_push_events(
     if total == 0 {
         return PushOutcome::Accepted;
     }
-    let (accepted, rejected) = {
+    let (accepted, rejected, depth, max_cap) = {
         let guard = tx.lock().unwrap_or_else(PoisonError::into_inner);
         let max_cap = guard.max_capacity();
         if total <= max_cap {
@@ -69,9 +69,14 @@ pub(super) fn try_push_events(
                 }
                 Err(err) => Err(err),
             };
+            let depth = max_cap.saturating_sub(guard.capacity());
             drop(guard);
+            stats.update_queue_occupancy(depth, max_cap);
             return match res {
-                Ok(()) => PushOutcome::Accepted,
+                Ok(()) => {
+                    stats.record_accepted(source, None, unix_now_ns());
+                    PushOutcome::Accepted
+                }
                 Err(mpsc::error::TrySendError::Full(())) => {
                     stats.record_refused(source, "queue_full", total as u64);
                     PushOutcome::Refused
@@ -95,16 +100,21 @@ pub(super) fn try_push_events(
                 rejected += 1;
             }
         }
-        (accepted, rejected)
+        let depth = max_cap.saturating_sub(guard.capacity());
+        drop(guard);
+        (accepted, rejected, depth, max_cap)
     };
+    stats.update_queue_occupancy(depth, max_cap);
 
     if accepted == 0 {
         stats.record_refused(source, "queue_full", total as u64);
         PushOutcome::Refused
     } else if rejected > 0 {
+        stats.record_accepted(source, None, unix_now_ns());
         stats.record_drop(source, "batch_exceeds_queue", rejected as u64);
         PushOutcome::OversizedPartial { rejected }
     } else {
+        stats.record_accepted(source, None, unix_now_ns());
         PushOutcome::Accepted
     }
 }

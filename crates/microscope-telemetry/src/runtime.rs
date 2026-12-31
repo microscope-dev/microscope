@@ -68,7 +68,9 @@ impl TelemetryRuntime {
         let stats = Arc::new(TelemetryStats::default());
         let pod_ips: PodIpMap = Arc::new(RwLock::new(std::collections::BTreeMap::new()));
         let dynamic_scrapes: DynamicScrapeTargets = Arc::new(RwLock::new(Vec::new()));
-        let (tx, rx) = mpsc::channel::<TelemetryEvent>(cfg.channel_capacity());
+        let channel_cap = cfg.channel_capacity();
+        stats.update_queue_occupancy(0, channel_cap);
+        let (tx, rx) = mpsc::channel::<TelemetryEvent>(channel_cap);
         let requests: otlp::RequestSender = Arc::new(Mutex::new(tx.clone()));
         let (stop_tx, stop_rx) = watch::channel(false);
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -461,6 +463,7 @@ fn spawn_normalizer(
                         break;
                     }
                 }
+                stats_norm.update_queue_occupancy(rx.len(), rx.max_capacity());
 
                 if last_cut.elapsed() >= chunk_interval {
                     // Finish the requests already queued, so that no cut splits one.

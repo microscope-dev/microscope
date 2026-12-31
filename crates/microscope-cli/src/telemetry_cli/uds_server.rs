@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -20,11 +20,11 @@ use axum::{
     extract::State,
     http::{HeaderValue, StatusCode, header},
     response::Response,
-    routing::post,
+    routing::{get, post},
 };
 use http_body::Frame;
 use microscope_sql::{PlanOptions, TimeWindow, Value, check, parse, plan};
-use microscope_telemetry::normalizer::unix_now_ns;
+use microscope_telemetry::normalizer::{TelemetryStats, unix_now_ns};
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::UnixListener,
@@ -45,6 +45,7 @@ pub struct UdsQueryState {
     pub store: Arc<Mutex<LocalStore>>,
     pub updates: broadcast::Sender<()>,
     pub shutdown: watch::Receiver<bool>,
+    pub telemetry_stats: Arc<OnceLock<Arc<TelemetryStats>>>,
 }
 
 /// Wire request for `POST /api/query/sql` and `POST /api/query/sql/follow`.
@@ -144,6 +145,7 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
 pub struct UdsServerHandle {
     sock_path: PathBuf,
     stop_tx: watch::Sender<bool>,
+    telemetry_stats: Arc<OnceLock<Arc<TelemetryStats>>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -154,6 +156,16 @@ impl UdsServerHandle {
         store: Arc<Mutex<LocalStore>>,
         updates: broadcast::Sender<()>,
     ) -> Result<Self> {
+        Self::spawn_with_stats(sock_path, store, updates, None)
+    }
+
+    /// Spawns the `axum` HTTP-over-UDS server on `sock_path` with optional `OTel` receiver stats.
+    pub fn spawn_with_stats(
+        sock_path: &Path,
+        store: Arc<Mutex<LocalStore>>,
+        updates: broadcast::Sender<()>,
+        telemetry: Option<Arc<TelemetryStats>>,
+    ) -> Result<Self> {
         if sock_path.exists() {
             let _ = std::fs::remove_file(sock_path);
         }
@@ -161,14 +173,20 @@ impl UdsServerHandle {
             .and_then(|(address, _directory)| UnixListener::bind(address))
             .with_context(|| format!("failed to bind query socket {}", sock_path.display()))?;
         let (stop_tx, stop_rx) = watch::channel(false);
+        let telemetry_stats = Arc::new(OnceLock::new());
+        if let Some(s) = telemetry {
+            let _ = telemetry_stats.set(s);
+        }
         let state = UdsQueryState {
             store,
             updates,
             shutdown: stop_rx.clone(),
+            telemetry_stats: Arc::clone(&telemetry_stats),
         };
         let app = Router::new()
             .route("/api/query/sql", post(handle_sql))
             .route("/api/query/sql/follow", post(handle_sql_follow))
+            .route("/api/telemetry/status", get(handle_telemetry_status))
             .with_state(state);
 
         let mut shutdown_wait = stop_rx;
@@ -183,8 +201,14 @@ impl UdsServerHandle {
         Ok(Self {
             sock_path: sock_path.to_path_buf(),
             stop_tx,
+            telemetry_stats,
             task: Some(task),
         })
+    }
+
+    /// Attaches the live [`TelemetryStats`] handle once the telemetry runtime starts.
+    pub fn attach_telemetry_stats(&self, stats: Arc<TelemetryStats>) {
+        let _ = self.telemetry_stats.set(stats);
     }
 
     /// Stops the UDS server and deletes `query.sock`.
@@ -201,6 +225,27 @@ impl Drop for UdsServerHandle {
     fn drop(&mut self) {
         let _ = self.stop_tx.send(true);
         let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
+async fn handle_telemetry_status(State(state): State<UdsQueryState>) -> Response {
+    let Some(telemetry) = state.telemetry_stats.get() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "telemetry status unavailable",
+        );
+    };
+    let snap = telemetry.snapshot();
+    match serde_json::to_vec(&snap) {
+        Ok(bytes) => {
+            let mut resp = Response::new(Body::from(bytes));
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            resp
+        }
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

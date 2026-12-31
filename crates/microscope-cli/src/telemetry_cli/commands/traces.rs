@@ -19,7 +19,9 @@ use super::super::{
     EXIT_EMPTY, EXIT_ERR, EXIT_OK, EXIT_USAGE, ExecutedQuery, OutputFormat, QueryTarget,
     QueryTargetArgs, execute_query, row_to_object, sql_quote, validate_field_expr,
 };
-use super::{finish_stdout, resolve_target_and_window, run_resolved_sql, run_single_sql};
+use super::{
+    finish_stdout, render_and_finish, resolve_target_and_window, run_resolved_sql, run_single_sql,
+};
 use crate::cli::{
     auth::http_agent,
     cloud::{CONTROL_TIMEOUT, fetch_projects, post_json_authed, resolve_org_id},
@@ -109,6 +111,49 @@ pub fn build_traces_sql(args: &TracesArgs) -> Result<String> {
 pub fn run_traces(args: &TracesArgs) -> ExitCode {
     if let Some(trace_id) = &args.trace_id {
         return run_trace(trace_id, &args.target);
+    }
+
+    if (args.target.visual.is_some() || args.target.selection_json) && !args.target.explain {
+        let mut vis_args = args.clone();
+        for extra in ["span_id", "parent_id", "pid", "tid"] {
+            if !vis_args.target.fields.iter().any(|f| f == extra) {
+                vis_args.target.fields.push(extra.to_owned());
+            }
+        }
+        let sql = match build_traces_sql(&vis_args) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
+        let res = match execute_query(&target, &sql, from_ns, to_ns) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        };
+        match super::super::visual::handle_traces_visual_or_selection(
+            &target,
+            from_ns,
+            to_ns,
+            &res,
+            args.target.visual,
+            args.target.selection_json,
+            args.target.select.as_deref(),
+        ) {
+            Ok(Some(code)) => return code,
+            Ok(None) => return render_and_finish(&res, args.target.output_format()),
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        }
     }
 
     let sql = match build_traces_sql(args) {
@@ -206,7 +251,7 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
     }
 
     let spans_sql = format!(
-        "SELECT ts, duration, service, name, status, status_message, events, span_id, parent_id, pid, tid, host \
+        "SELECT ts, duration, service, name, status, status_message, events, trace_id, span_id, parent_id, pid, tid, host \
          FROM spans WHERE trace_id = {} ORDER BY ts ASC LIMIT 1000",
         sql_quote(tid_clean)
     );
@@ -237,6 +282,24 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
             return ExitCode::from(EXIT_ERR);
         }
     };
+    if target_args.visual.is_some() || target_args.selection_json {
+        match super::super::visual::handle_traces_visual_or_selection(
+            &target,
+            from_ns,
+            to_ns,
+            &spans_res,
+            target_args.visual,
+            target_args.selection_json,
+            target_args.select.as_deref(),
+        ) {
+            Ok(Some(code)) => return code,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        }
+    }
     let logs_res =
         execute_query(&target, &logs_sql, from_ns, to_ns).unwrap_or_else(|_| ExecutedQuery {
             engine: spans_res.engine.clone(),

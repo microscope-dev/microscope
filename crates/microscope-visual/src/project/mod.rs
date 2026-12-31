@@ -14,13 +14,18 @@ pub use fit::{
     ColumnSpec, DataResult, FitProblem, FitResult, MAX_MARKS, ProjectedSlice, Projection,
     ROW_HEIGHT, RowsData, fit,
 };
-pub use pack::{prepare_custom_input, rows_to_columnar};
+pub use pack::{
+    CounterSample, HistogramBucket, explicit_histogram_buckets, exponential_histogram_buckets,
+    filter_rows_by_interval, format_bucket_label, histogram_buckets_to_rows,
+    normalize_counter_series, parse_timestamp_i128, prepare_custom_input, rows_to_columnar,
+};
 
+use crate::selection::{is_valid_trace_id, sanitize_display_text};
 use fit::bind;
 use pack::{
     ProjectedRow, collect_times_from_host, flat_cell, host_as_string, host_time_difference,
-    host_to_number, is_valid_trace_id, nest_waterfall, pack_rows_table, parse_number, range_record,
-    spacing, time_difference, units_record, window_rows,
+    host_to_number, nest_waterfall, pack_rows_table, parse_number, range_record, spacing,
+    time_difference, units_record, window_rows,
 };
 /// Projects `result` for a built-in `mark`, returning a columnar `HostValue::Table`
 /// input record ready for `encode_value` and `views/visualizers-wasm`.
@@ -254,6 +259,11 @@ pub fn project(
         let mut extra = Vec::new();
         let table = if mark == Projection::Logs {
             for row in &mut rows {
+                for key in ["message", "severity", "service"] {
+                    if let Some(HostValue::Str(s)) = row.get_mut(key) {
+                        *s = sanitize_display_text(s);
+                    }
+                }
                 let trace_str = row
                     .remove("trace")
                     .as_ref()

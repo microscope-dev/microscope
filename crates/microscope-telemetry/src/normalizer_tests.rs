@@ -501,3 +501,121 @@ fn normalizer_uses_dynamic_project_sanitizers_and_stamps_policy_version() {
     assert_eq!(beta_chunk.meta.policy, 7);
     assert!(beta_chunk.spans[0].attrs["note"].contains("TOPSECRET"));
 }
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "compact table test covering unavailable vs 0, backpressure vs drops, bounded keys, and legacy JSON compat"
+)]
+#[test]
+fn otel_receiver_status_table_unavailable_vs_zero_and_bounded_keys() {
+    struct Case {
+        name: &'static str,
+        value: Option<u64>,
+        expected_label: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "missing metric renders unavailable never zero",
+            value: None,
+            expected_label: "unavailable",
+        },
+        Case {
+            name: "observed zero renders 0",
+            value: Some(0),
+            expected_label: "0",
+        },
+        Case {
+            name: "positive metric renders exact count",
+            value: Some(42),
+            expected_label: "42",
+        },
+    ];
+    for c in cases {
+        assert_eq!(
+            format_optional_metric(c.value),
+            c.expected_label,
+            "case: {}",
+            c.name
+        );
+        assert_eq!(
+            format_metric_availability(MetricAvailability::from_option(c.value)),
+            c.expected_label,
+            "availability case: {}",
+            c.name
+        );
+    }
+
+    // Fresh TelemetryStats starts with unknown freshness & occupancy -> "unavailable", not "0".
+    let stats = TelemetryStats::default();
+    let empty_snap = stats.snapshot();
+    assert_eq!(empty_snap.queue_occupancy_label(), "unavailable");
+    assert_eq!(
+        empty_snap.freshness_label(1_700_000_000_000_000_000),
+        "unavailable"
+    );
+    assert_eq!(
+        empty_snap.queue_depth_availability(),
+        MetricAvailability::Unavailable
+    );
+
+    // Retryable backpressure refusals remain distinct from permanent drops and truncations.
+    stats.record_refused("otlp_http", "queue_full", 5);
+    stats.record_drop("otlp_http", "batch_exceeds_queue", 2);
+    stats.record_truncation("normalizer", "log_body", 3);
+    stats.record_accepted("otlp_http", Some("traces"), 1_700_000_000_000_000_000);
+    stats.update_queue_occupancy(4, 1024);
+
+    let snap = stats.snapshot();
+    assert_eq!(snap.total_refused(), 5);
+    assert_eq!(snap.total_drops(), 2);
+    assert_eq!(snap.total_truncations(), 3);
+    assert_eq!(snap.queue_occupancy_label(), "4/1024");
+    assert_eq!(snap.freshness_label(1_700_000_000_250_000_000), "250ms");
+    assert_eq!(
+        snap.receiver_freshness_ns.get("otlp_http"),
+        Some(&1_700_000_000_000_000_000)
+    );
+    assert_eq!(
+        snap.signal_freshness_ns.get("traces"),
+        Some(&1_700_000_000_000_000_000)
+    );
+
+    // High-cardinality keys fold into `_overflow`, keeping every snapshot map <= MAX_STATUS_MAP_KEYS.
+    for i in 0..(MAX_STATUS_MAP_KEYS + 40) {
+        stats.record_drop("src", &format!("reason_{i}"), 1);
+        stats.record_refused("src", &format!("refuse_{i}"), 1);
+        stats.record_truncation("src", &format!("trunc_{i}"), 1);
+        stats.record_redaction(&format!("rule_{i}"), 1);
+        stats.set_receiver_status(&format!("rx_{i}"), "listening");
+        stats.record_accepted(
+            &format!("rx_{i}"),
+            Some(&format!("sig_{i}")),
+            1000 + i64::try_from(i).unwrap_or(0),
+        );
+    }
+    let bounded = stats.snapshot();
+    assert!(bounded.drops.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.refused.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.truncations.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.redactions.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.receivers.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.receiver_freshness_ns.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.signal_freshness_ns.len() <= MAX_STATUS_MAP_KEYS);
+    assert!(bounded.drops.contains_key("_overflow._overflow"));
+
+    // Legacy TelemetryStatusSnapshot JSON (without new fields) still deserializes cleanly.
+    let legacy_json = r#"{
+        "receivers": {"otlp_http": "listening 127.0.0.1:4318"},
+        "drops": {},
+        "truncations": {},
+        "redactions": {},
+        "counter_entries": 1,
+        "counter_evictions": 0
+    }"#;
+    let decoded: TelemetryStatusSnapshot =
+        serde_json::from_str(legacy_json).expect("legacy snapshot deserialization");
+    assert_eq!(decoded.last_accepted_ns, None);
+    assert_eq!(decoded.queue_depth, None);
+    assert_eq!(decoded.queue_capacity, None);
+    assert_eq!(decoded.queue_occupancy_label(), "unavailable");
+}

@@ -106,6 +106,23 @@ impl ProfileInteractiveController {
         self.focus_stack.last().map(String::as_str)
     }
 
+    /// Returns the typed [`microscope_visual::Selection`] for the currently active frame,
+    /// matching `microscope profile --selection-json`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn active_selection(&self) -> Option<microscope_visual::Selection> {
+        let idx = self.active_frame?;
+        let key = self.tree.frames.get(idx).map(|f| f.key.as_str());
+        super::visual::build_profile_selection(
+            &self.tree,
+            self.has_base,
+            self.use_tree,
+            self.current_focus(),
+            key,
+            self.data_rev,
+        )
+    }
+
     fn frame_index_for_row(&self, row: usize) -> Option<usize> {
         self.last_indices.get(row).copied()
     }
@@ -737,6 +754,10 @@ mod tests {
             ProfileInteractiveController::new(sample_tree(), false, true, Some("parse_json"))
                 .expect("init controller");
         assert_eq!(ctrl.active_frame, Some(1));
+        let sel = ctrl.active_selection().expect("active selection");
+        assert_eq!(sel.key, "f1");
+        assert_eq!(sel.view_id, "profile.tree");
+        assert_eq!(sel.caller_chain, vec!["main", "parse_json"]);
         let (line1, _) = ctrl.status_lines();
         assert!(
             line1.contains("main -> parse_json"),

@@ -123,6 +123,67 @@ pub fn apply_path_offset(select: &str, path_offset: usize) -> Option<String> {
     Some(out)
 }
 
+/// Returns `true` iff `s` is a valid non-zero 32-character ASCII hex `OTel` trace ID.
+#[must_use]
+pub fn is_valid_trace_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()) && !s.bytes().all(|b| b == b'0')
+}
+
+/// Neutralizes ANSI/CSI/OSC/APC/DCS escape sequences and C0/C1/multiline
+/// control characters so untrusted log bodies and span labels render safely
+/// on a single line without terminal escape injection.
+#[must_use]
+pub fn sanitize_display_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                // CSI: ESC [ ... final byte 0x40..=0x7E
+                Some('[') => {
+                    let _ = chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC / APC / DCS / PM / SOS: terminated by BEL or ST (ESC \)
+                Some(']' | '_' | 'P' | '^' | 'X') => {
+                    let _ = chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                // 2-byte ESC sequence
+                Some(_) => {
+                    let _ = chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if matches!(ch, '\n' | '\r' | '\t') {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            continue;
+        }
+        let code = ch as u32;
+        if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Joins a root debugger expression `root` (e.g. `"life"`) with a visualizer
 /// select path `select` (e.g. `"cells[1311]"` or `"[3]"`) into `"life.cells[1311]"`
 /// or `"life[3]"`.

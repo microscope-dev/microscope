@@ -387,6 +387,78 @@ pub fn try_render_inline(prepared: &PreparedProfile, args: &ReportArgs) -> Resul
     Ok(outcome == InlineOutcome::Rendered)
 }
 
+/// Resolves the canonical [`microscope_visual::Selection`] for a profile frame
+/// (shared identically between `--selection-json` and [`ProfileInteractiveController`]).
+#[must_use]
+pub fn build_profile_selection(
+    tree: &ProfileTree,
+    has_base: bool,
+    use_tree: bool,
+    focus: Option<&str>,
+    select: Option<&str>,
+    dataset_revision: u64,
+) -> Option<microscope_visual::Selection> {
+    if tree.frames.is_empty() {
+        return None;
+    }
+    let view_id = if has_base {
+        "profile.differential"
+    } else if use_tree {
+        "profile.tree"
+    } else {
+        "profile.flame"
+    };
+    let target_query = select.or(focus);
+    let frame_idx = target_query
+        .and_then(|q| {
+            tree.frames
+                .iter()
+                .position(|f| f.key == q)
+                .or_else(|| {
+                    resolve_focus_key(tree, q)
+                        .and_then(|k| tree.frames.iter().position(|f| f.key == k))
+                })
+                .or_else(|| q.parse::<usize>().ok().filter(|&i| i < tree.frames.len()))
+        })
+        .unwrap_or(0);
+    crate::telemetry_cli::cross_signal::selection_for_profile_tree(
+        tree,
+        frame_idx,
+        None,
+        None,
+        view_id,
+        dataset_revision,
+    )
+}
+
+/// Writes the typed [`microscope_visual::Selection`] JSON for `prepared` to `out`
+/// without requiring a TTY or touching existing `--json` report schemas.
+pub fn write_profile_selection_json(
+    prepared: &PreparedProfile,
+    args: &ReportArgs,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let tree = build_profile_tree(prepared, args);
+    if let Some(focus) = args.focus.as_deref()
+        && !tree.frames.is_empty()
+        && resolve_focus_key(&tree, focus).is_none()
+    {
+        anyhow::bail!("no frame matching `{focus}`");
+    }
+    let selection = build_profile_selection(
+        &tree,
+        prepared.base.is_some(),
+        args.tree,
+        args.focus.as_deref(),
+        args.select.as_deref(),
+        1,
+    )
+    .ok_or_else(|| anyhow::anyhow!("no profile frames available to select"))?;
+    serde_json::to_writer_pretty(&mut *out, &selection)?;
+    out.write_all(b"\n")?;
+    Ok(())
+}
+
 /// Attempts to open the interactive alt-screen Kitty terminal viewer over `prepared`.
 ///
 /// Returns `Ok(true)` if the interactive session ran to completion, or `Ok(false)`
