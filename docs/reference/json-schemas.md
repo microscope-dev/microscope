@@ -152,7 +152,7 @@ For older captures that lack recorder build metadata or per-repetition records:
 
 Stable diagnostic codes include: `single_run_comparison`, `one_sided_repetitions`, `within_run_variance`, `metric_spread_unavailable`, `effective_clock_divergence`, `arguments_mismatch`, `cpu_model_mismatch`, `cpu_affinity_mismatch`, `sampling_source_mismatch`, `kernel_stacks_mismatch`, `coverage_mismatch`, `hw_counters_mismatch`, `low_sample_count`, `kernel_stacks_unsampled`, `low_coverage`, and `shared_code_alias`.
 
-## 3. Paired benchmark (`microscope bench --baseline ./before --candidate ./after --json`)
+## 3. Paired benchmark (`microscope bench ./before ./after --json`)
 
 ```json
 {
@@ -227,3 +227,5 @@ Stable diagnostic codes include: `single_run_comparison`, `one_sided_repetitions
 ```
 
 When verification fails (in calibration, warmup, measured pairs, or follow-up profiling), `workload_equivalence` is `"verification_failed"` (never `"verified_by_..."`), `overall_verdict` is `"invalid"` (exit code `4`), and `winner` is omitted. When `--profile` fails after valid timing pairs, `pairs` and `stats` timings are retained intact while `profile_explanation` reports `"available": false`, `"status": "unavailable"`, `"phase": "profile"`, and `"failure"` with the build, exit code/signal/timeout, and detail.
+
+When `-L` / `--param` parameter sweeps are used (for example `microscope bench ./before ./after -L size=64,1024 --json -- --size {size}`), the JSON root has `"kind": "bench_sweep"`, `"parameters": [{ "name": "size", "values": ["64", "1024"] }]`, `"cases": [{ "case_index": 1, "parameters": { "size": "64" }, "label": "size=64", "report": { ... } }]`, and `"overall_verdict"`. Both single reports and sweeps can be re-rendered or re-evaluated offline with `microscope bench show bench.json --threshold 5.0` or explored in the browser with `microscope web bench.json` or `--web`.

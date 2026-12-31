@@ -3,6 +3,7 @@
 
 mod assets;
 mod auth;
+mod bench;
 pub mod frame;
 mod hub;
 mod lsp;
@@ -227,6 +228,16 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     .await
 }
 
+fn is_bench_target(path: &Path) -> bool {
+    if path.is_dir() {
+        return path.join("bench.json").is_file();
+    }
+    path.is_file()
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+}
+
 fn resolve_viewer_target(args: &WebArgs) -> Result<Target> {
     if let Some(run_arg) = args.run.as_deref() {
         if !args.captures.is_empty() || args.base.is_some() {
@@ -238,6 +249,13 @@ fn resolve_viewer_target(args: &WebArgs) -> Result<Target> {
     }
 
     if args.base.is_some() || !args.captures.is_empty() {
+        if args.base.is_none()
+            && args.captures.len() == 1
+            && let Some(single) = args.captures.first()
+            && is_bench_target(single)
+        {
+            return Ok(Target::bench(single)?);
+        }
         if args.dashboard.is_some() {
             return Err(anyhow!("--dashboard applies to a local run, not a capture"));
         }
@@ -283,7 +301,10 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
     if let Some((command, arguments)) = load_request(&target)? {
         hub.load(command, arguments).await?;
     }
-    if !matches!(target, Target::Run { .. } | Target::Captures(_)) {
+    if !matches!(
+        target,
+        Target::Run { .. } | Target::Captures(_) | Target::Bench { .. }
+    ) {
         tokio::spawn(watch_views(views.clone(), seen, hub.clone()));
     }
 
@@ -304,6 +325,8 @@ pub async fn start_background(target: Target, opts: ServeOptions) -> Result<Runn
 
     let router = if matches!(app.target, Target::Run { .. }) {
         runs::routes()
+    } else if matches!(app.target, Target::Bench { .. }) {
+        bench::routes()
     } else {
         Router::new()
             .route("/api/ws", get(socket))
@@ -380,7 +403,7 @@ fn utf8(text: &std::ffi::OsStr, what: &str) -> Result<String> {
 /// The DAP request that loads the target, if it is something to debug.
 fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
     Ok(match target {
-        Target::Launcher | Target::Captures(_) | Target::Run { .. } => None,
+        Target::Launcher | Target::Captures(_) | Target::Run { .. } | Target::Bench { .. } => None,
         Target::Launch(launch) => {
             let mut environment = serde_json::Map::new();
             for (name, value) in &launch.environment {

@@ -46,6 +46,7 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
     ready: "Stopped",
   },
   { route: "/app/dashboards", mode: "local", path: "/app/dashboards" },
+  { route: "/app/bench", mode: "local", path: "/app/bench" },
   { route: "/app/visualizers", mode: "local", path: "/app/visualizers" },
   { route: "/app/visualizers/:id", mode: "local", path: "/app/visualizers/flame" },
   {

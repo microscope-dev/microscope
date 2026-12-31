@@ -263,6 +263,28 @@ async fn run_debug_web(args: &DebugArgs) -> ExitCode {
     run_web_target(target, args.web.serve_options(args.views_dir.clone())).await
 }
 
+async fn run_bench_with_web(args: &cli::bench::BenchArgs, color: Option<ColorChoice>) -> ExitCode {
+    let (code, web_info) = cli::bench::run_bench_with_path(args, color);
+    let Some((report_path, web_opts)) = web_info else {
+        return code;
+    };
+    if !web_opts.web {
+        return code;
+    }
+    let target = match web::Target::bench(&report_path) {
+        Ok(target) => target,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Err(error) = web::serve(target, web_opts.serve_options(None)).await {
+        eprintln!("error: {error:#}");
+        return ExitCode::FAILURE;
+    }
+    code
+}
+
 async fn run_record_with_web(
     args: &cli::profile::RecordArgs,
     color: Option<ColorChoice>,
@@ -324,7 +346,7 @@ async fn async_main() -> ExitCode {
     match &args.tool {
         Tool::Run(run_args) => telemetry_cli::run_local::run_local(run_args).await,
         Tool::Record(record) => run_record_with_web(record, color).await,
-        Tool::Bench(bench) => cli::bench::run_bench(bench, color),
+        Tool::Bench(bench) => run_bench_with_web(bench, color).await,
         Tool::Debug(debug) => {
             if let Some(DebugCommand::Views(views)) = &debug.subcommand {
                 return outcome(run_views(views, color).await);

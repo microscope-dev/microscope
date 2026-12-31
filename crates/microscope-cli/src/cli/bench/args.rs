@@ -17,6 +17,7 @@ Examples:
   microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
   microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
   microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
+  microscope bench ./before ./after --profile --web
   microscope bench show bench.json --threshold 5.0
   microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 
@@ -405,6 +406,9 @@ pub struct BenchArgs {
     /// Write a Markdown summary table (suitable for PR descriptions) to FILE.
     #[arg(long = "export-markdown", value_name = "FILE", help_heading = "Output")]
     pub export_markdown: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub web: crate::web::WebOptArgs,
 
     #[command(flatten)]
     pub settings: crate::args::SettingsArgs,

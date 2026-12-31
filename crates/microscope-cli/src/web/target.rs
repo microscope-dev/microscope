@@ -25,6 +25,10 @@ pub enum Target {
         directory: PathBuf,
         dashboard: Option<serde_json::Value>,
     },
+    /// A saved `microscope bench` report (single comparison or `-L` sweep).
+    Bench {
+        report_path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +52,28 @@ enum Kind {
 pub struct TargetError(String);
 
 impl Target {
+    pub fn bench(path: &Path) -> Result<Self, TargetError> {
+        let resolved = if path.is_dir() {
+            let inside = path.join("bench.json");
+            if !inside.is_file() {
+                return Err(TargetError(format!(
+                    "directory {} does not contain a bench.json report",
+                    path.display()
+                )));
+            }
+            inside
+        } else {
+            path.to_path_buf()
+        };
+        let report_path = resolved
+            .canonicalize()
+            .map_err(|e| TargetError(format!("{}: {e}", resolved.display())))?;
+        // Validate that the file parses as a valid bench report or sweep.
+        crate::cli::bench::show::load_artifact(&report_path)
+            .map_err(|e| TargetError(format!("{e:#}")))?;
+        Ok(Self::Bench { report_path })
+    }
+
     pub fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, TargetError> {
         let directory = run
             .canonicalize()
@@ -211,6 +237,7 @@ impl Target {
             Self::Core { .. } => "core",
             Self::Captures(_) => "captures",
             Self::Run { .. } => "run",
+            Self::Bench { .. } => "bench",
         }
     }
 
@@ -220,6 +247,7 @@ impl Target {
             Self::Launcher => "/app/debug/start",
             Self::Launch(_) | Self::Attach(_) | Self::Core { .. } => "/app/debug/s/local",
             Self::Captures(_) | Self::Run { .. } => "/app/dashboards/local",
+            Self::Bench { .. } => "/app/bench",
         }
     }
 }

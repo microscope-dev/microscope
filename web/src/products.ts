@@ -1,5 +1,6 @@
 import { accountProduct } from "./account/product";
 import { adminProduct } from "./admin/product";
+import { benchProduct } from "./bench/product";
 import { visualizersProduct } from "./dashboards/gallery/product";
 import { dashboardsProduct } from "./dashboards/product";
 import { debuggerProduct } from "./debugger/product";
@@ -15,6 +16,7 @@ export const PRODUCTS: readonly Product[] = [
   projectsProduct,
   debuggerProduct,
   dashboardsProduct,
+  benchProduct,
   visualizersProduct,
   machinesProduct,
   orgsProduct,

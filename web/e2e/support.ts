@@ -114,7 +114,10 @@ export interface LocalApp extends App {
 
 function isViewerArgs(args: readonly string[]): boolean {
   if (args.length === 0) return false;
-  return args.some((arg) => arg === "--run" || arg === "--base" || arg.endsWith(".usprof"));
+  return args.some(
+    (arg) =>
+      arg === "--run" || arg === "--base" || arg.endsWith(".usprof") || arg.endsWith(".json"),
+  );
 }
 
 /** Runs `microscope web` (captures/runs) or `microscope debug --web` (debugger) on a free port. */

@@ -46,14 +46,35 @@ pub struct ShowArgs {
     /// Write a Markdown summary table to FILE.
     #[arg(long = "export-markdown", value_name = "FILE")]
     pub export_markdown: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub web: crate::web::WebOptArgs,
+}
+
+#[derive(serde::Deserialize)]
+struct KindProbe {
+    kind: Option<String>,
 }
 
 /// Loads a `BenchArtifact` (`BenchReport` or `BenchSweepReport`) from disk.
+///
+/// Dispatches explicitly on `"kind": "bench_sweep"` rather than `#[serde(untagged)]`
+/// deserialization so `i128` delta fields round-trip cleanly and parse errors name
+/// the exact offending field.
 pub fn load_artifact(path: &Path) -> Result<BenchArtifact> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("reading benchmark report {}", path.display()))?;
-    serde_json::from_str::<BenchArtifact>(&text)
-        .with_context(|| format!("parsing benchmark report JSON {}", path.display()))
+    let probe: KindProbe = serde_json::from_str(&text)
+        .with_context(|| format!("parsing benchmark report JSON {}", path.display()))?;
+    if probe.kind.as_deref() == Some("bench_sweep") {
+        let sweep: super::report::BenchSweepReport = serde_json::from_str(&text)
+            .with_context(|| format!("parsing benchmark sweep JSON {}", path.display()))?;
+        Ok(BenchArtifact::Sweep(sweep))
+    } else {
+        let report: BenchReport = serde_json::from_str(&text)
+            .with_context(|| format!("parsing benchmark report JSON {}", path.display()))?;
+        Ok(BenchArtifact::Single(Box::new(report)))
+    }
 }
 
 /// Re-evaluates all raw pair observations in `report` against `threshold_pct`
@@ -105,6 +126,7 @@ pub fn reevaluate_artifact(artifact: &mut BenchArtifact, threshold_pct: f64) {
 }
 
 /// Loads and optionally re-evaluates a benchmark artifact from `args`.
+#[cfg(test)]
 pub fn load_and_prepare(args: &ShowArgs, runs_root: Option<&Path>) -> Result<BenchArtifact> {
     let path = store::resolve_bench_report_in(&args.report, runs_root)?;
     let mut artifact = load_artifact(&path)?;
@@ -115,11 +137,22 @@ pub fn load_and_prepare(args: &ShowArgs, runs_root: Option<&Path>) -> Result<Ben
 }
 
 #[must_use]
-pub fn run_show(args: &ShowArgs, color: Option<ColorChoice>) -> ExitCode {
-    let artifact = match load_and_prepare(args, store::bench_runs_root().as_deref()) {
+pub fn run_show_with_path(
+    args: &ShowArgs,
+    color: Option<ColorChoice>,
+) -> (ExitCode, Option<PathBuf>) {
+    let resolved_path =
+        match store::resolve_bench_report_in(&args.report, store::bench_runs_root().as_deref()) {
+            Ok(p) => p,
+            Err(error) => return (crate::cli::failed(&error), None),
+        };
+    let mut artifact = match load_artifact(&resolved_path) {
         Ok(a) => a,
-        Err(error) => return crate::cli::failed(&error),
+        Err(error) => return (crate::cli::failed(&error), None),
     };
+    if let Some(threshold) = args.threshold {
+        reevaluate_artifact(&mut artifact, threshold);
+    }
 
     if let Some(path) = &args.output {
         let res = serde_json::to_string_pretty(&artifact)
@@ -128,7 +161,7 @@ pub fn run_show(args: &ShowArgs, color: Option<ColorChoice>) -> ExitCode {
                 std::fs::write(path, format!("{json}\n")).map_err(anyhow::Error::from)
             });
         if let Err(error) = res {
-            return crate::cli::failed(&error);
+            return (crate::cli::failed(&error), None);
         }
     }
     if let Some(md_path) = &args.export_markdown {
@@ -136,7 +169,7 @@ pub fn run_show(args: &ShowArgs, color: Option<ColorChoice>) -> ExitCode {
         let res = write_artifact_markdown(&artifact, &mut md)
             .and_then(|()| std::fs::write(md_path, md).map_err(anyhow::Error::from));
         if let Err(error) = res {
-            return crate::cli::failed(&error);
+            return (crate::cli::failed(&error), None);
         }
     }
 
@@ -153,9 +186,13 @@ pub fn run_show(args: &ShowArgs, color: Option<ColorChoice>) -> ExitCode {
         write_artifact_text(&artifact, &renderers.stdout(), &mut out)
     };
     if let Err(error) = write_res {
-        return crate::cli::failed(&error);
+        return (crate::cli::failed(&error), None);
     }
-    ExitCode::from(artifact.overall_verdict().exit_code())
+    let web_path = args.output.clone().unwrap_or(resolved_path);
+    (
+        ExitCode::from(artifact.overall_verdict().exit_code()),
+        Some(web_path),
+    )
 }
 
 pub fn write_artifact_text(

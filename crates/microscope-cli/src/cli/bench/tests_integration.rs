@@ -383,6 +383,43 @@ fn bench_show_rerenders_and_reevaluates_threshold_offline() {
     let loaded_fast = super::show::load_and_prepare(&sf, None).unwrap();
     assert_eq!(loaded_fast.overall_verdict(), Verdict::Faster);
 
+    // Regression: reports containing ProfileExplanation with signed i128 deltas round-trip cleanly.
+    report.candidates[0].profile_explanation = Some(super::report::ProfileExplanation {
+        available: true,
+        status: "available".to_owned(),
+        phase: "profile".to_owned(),
+        failure: None,
+        baseline_profile: Some("/tmp/base.usprof".to_owned()),
+        candidate_profile: Some("/tmp/cand.usprof".to_owned()),
+        unit: "nanoseconds".to_owned(),
+        work_denominator: 1,
+        total_before_ns: 20_000_000.0,
+        total_after_ns: 14_000_000.0,
+        total_delta_ns: -6_000_000.0,
+        raw_total_before_ns: 20_000_000,
+        raw_total_after_ns: 14_000_000,
+        raw_total_delta_ns: -6_000_000,
+        unmatched_symbols: 0,
+        note: "synthetic".to_owned(),
+        top_changes: vec![super::report::ProfileDeltaRow {
+            function: "hot_fn".to_owned(),
+            base_name: None,
+            status: "changed".to_owned(),
+            before_own_ns: 10_000_000.0,
+            after_own_ns: 4_000_000.0,
+            delta_own_ns: -6_000_000.0,
+            raw_before_own_ns: 10_000_000,
+            raw_after_own_ns: 4_000_000,
+            raw_delta_own_ns: -6_000_000,
+            share_before_pct: 50.0,
+            share_after_pct: 28.6,
+            sampled_estimate: true,
+        }],
+    });
+    std::fs::write(&saved_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    let with_prof = super::show::load_artifact(&saved_path).unwrap();
+    assert!(matches!(with_prof, super::report::BenchArtifact::Single(_)));
+
     let mut md = Vec::new();
     super::show::write_artifact_markdown(&loaded_fast, &mut md).unwrap();
     let md_text = String::from_utf8(md).unwrap();

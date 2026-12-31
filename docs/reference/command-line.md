@@ -289,6 +289,13 @@ microscope bench [OPTIONS] [TARGET]... [-- <ARG>...]
 - `-o`, `--output <FILE>`: Write full machine-readable JSON results to FILE while still printing the human-readable report to stdout.
 - `--export-markdown <FILE>`: Write a Markdown summary table (suitable for PR descriptions) to FILE.
 
+**Web UI**
+
+- `--web`: Open the browser UI for this session.
+- `--port <PORT>`: Listen on PORT for --web. By default 7341, or any free port when it is taken.
+- `--host <ADDRESS>`: Listen on ADDRESS for --web, such as 0.0.0.0 to share with the local network (default: 127.0.0.1).
+- `--no-open`: With --web, print the link without opening a browser.
+
 **Settings**
 
 - `--config <FILE>`: Read FILE instead of the user's settings file.
@@ -308,6 +315,7 @@ microscope bench ./before ./after -w 3 -r 30 --cpu 2 -n scalar -n avx2 -- --inpu
 microscope bench --shell './app --mode=old' './app --mode=new' -n old -n new
 microscope bench ./before ./after --check-output --profile -o bench.json --export-markdown bench.md -- --input fixture.bin
 microscope bench ./before ./after -L size=64,1024,65536 -- --size {size}
+microscope bench ./before ./after --profile --web
 microscope bench show bench.json --threshold 5.0
 microscope bench ./before ./opt1 ./opt2 --json -- --input fixture.bin
 ```
@@ -342,6 +350,13 @@ microscope bench show [OPTIONS] [FILE|RUN]
 - `--markdown`: Print a GitHub-flavored Markdown summary table to stdout.
 - `-o`, `--output <FILE>`: Write the (possibly re-evaluated) JSON report to FILE.
 - `--export-markdown <FILE>`: Write a Markdown summary table to FILE.
+
+**Web UI**
+
+- `--web`: Open the browser UI for this session.
+- `--port <PORT>`: Listen on PORT for --web. By default 7341, or any free port when it is taken.
+- `--host <ADDRESS>`: Listen on ADDRESS for --web, such as 0.0.0.0 to share with the local network (default: 127.0.0.1).
+- `--no-open`: With --web, print the link without opening a browser.
 
 ## microscope debug
 
