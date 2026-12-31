@@ -14,6 +14,12 @@ use crate::support::Reaped;
 use crate::support::ScratchDir;
 
 const WATCH_EVERY: Duration = Duration::from_millis(50);
+// Official stripped Bun 1.4.5 links legacy `__libc_csu_init`, which clobbers
+// `%rbp` with no `.eh_frame` and reliably produces one truncated startup sample
+// per launch. Keep the sample floor high enough that a single startup sample
+// stays well under `TIER_MAX_TRUNCATION_RATE` even under CPU load.
+const TIER_MIN_SAMPLES: u16 = 100;
+const TIER_MAX_TRUNCATION_RATE: f64 = 0.02;
 
 fn bun_bin(version: &str) -> Option<PathBuf> {
     if version == "latest"
@@ -122,7 +128,7 @@ fn collect_self_code_functions(
     totals
 }
 
-fn truncation_rate(profile: &Profile) -> f64 {
+fn truncation_counts(profile: &Profile) -> (u32, u32, f64) {
     let mut total = 0_u32;
     let mut truncated = 0_u32;
     for stack in profile.stacks() {
@@ -131,11 +137,16 @@ fn truncation_rate(profile: &Profile) -> f64 {
             truncated = truncated.saturating_add(1);
         }
     }
-    if total == 0 {
+    let rate = if total == 0 {
         0.0
     } else {
         f64::from(truncated) / f64::from(total)
-    }
+    };
+    (truncated, total, rate)
+}
+
+fn truncation_rate(profile: &Profile) -> f64 {
+    truncation_counts(profile).2
 }
 
 fn write_ts_workload(dir: &Path) -> PathBuf {
@@ -306,7 +317,7 @@ console.log(acc);
                 cmd.env(k, v);
             }
             let profile = record_bun_until(cmd, Duration::from_secs(15), |profile| {
-                profile.samples() >= 30
+                profile.samples() >= usize::from(TIER_MIN_SAMPLES)
                     && collect_code_functions(profile, Granularity::Function)
                         .keys()
                         .any(|k| k == "tierLeaf" || k == "tierCaller")
@@ -316,14 +327,25 @@ console.log(acc);
                 funcs.keys().any(|k| k == "tierLeaf" || k == "tierCaller"),
                 "Bun {ver} tier {tier}: expected tierLeaf/tierCaller in --stacks code, got {funcs:?}"
             );
-            let rate = truncation_rate(&profile);
+            let (truncated, total, rate) = truncation_counts(&profile);
             assert!(
-                rate <= 0.02,
-                "Bun {ver} tier {tier}: truncation rate {:.2}% too high",
+                rate <= TIER_MAX_TRUNCATION_RATE,
+                "Bun {ver} tier {tier}: truncation rate {:.2}% ({truncated}/{total}) too high",
                 rate * 100.0
             );
         }
     }
+}
+
+#[test]
+fn tier_sample_floor_tolerates_single_startup_truncation() {
+    let single_startup_rate = 1.0 / f64::from(TIER_MIN_SAMPLES);
+    assert!(
+        single_startup_rate <= TIER_MAX_TRUNCATION_RATE,
+        "TIER_MIN_SAMPLES ({TIER_MIN_SAMPLES}) must be large enough that one startup truncation ({:.2}%) stays within {:.2}%",
+        single_startup_rate * 100.0,
+        TIER_MAX_TRUNCATION_RATE * 100.0,
+    );
 }
 
 #[test]
