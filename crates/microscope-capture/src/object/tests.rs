@@ -1683,6 +1683,12 @@ proptest! {
         let orig_off_durs: Vec<u64> = capture.off_cpu.duration.clone();
 
         round_capture_times(&mut capture, TimeUnit::Us);
+        capture.validate().expect("rounded capture must stay valid");
+        let after_first = capture.clone();
+        round_capture_times(&mut capture, TimeUnit::Us);
+        prop_assert_eq!(&capture.zones, &after_first.zones);
+        prop_assert_eq!(&capture.syscalls, &after_first.syscalls);
+        prop_assert_eq!(&capture.off_cpu, &after_first.off_cpu);
         for s in &capture.samples {
             prop_assert_eq!(s.time % 1_000, 0);
         }

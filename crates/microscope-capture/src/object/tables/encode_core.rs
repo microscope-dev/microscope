@@ -764,13 +764,14 @@ fn encode_zones(
     if table.is_empty() {
         return Ok(());
     }
-    let mut starts = Vec::with_capacity(table.len());
-    let mut ends = Vec::with_capacity(table.len());
-    for (&s, &e) in table.start.iter().zip(&table.end) {
-        let (rs, re) = super::round_interval_preserving_duration(s, e, ctx.time_unit);
-        starts.push(rs);
-        ends.push(re);
-    }
+    let mut starts = table.start.clone();
+    let mut ends = table.end.clone();
+    super::round_zone_ranges_preserving_duration(
+        &mut starts,
+        &mut ends,
+        &capture.zone_ranges,
+        ctx.time_unit,
+    );
     let base = starts.first().copied().unwrap_or(0);
     let mut w = TableWriter::new(
         SectionKind::Zones,

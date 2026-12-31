@@ -387,6 +387,49 @@ fn round_intervals_preserving_duration(starts: &mut [i64], ends: &mut [i64], uni
     }
 }
 
+pub(super) fn round_zone_ranges_preserving_duration(
+    starts: &mut [i64],
+    ends: &mut [i64],
+    ranges: &crate::capture::ZoneRangesTable,
+    unit: TimeUnit,
+) {
+    if unit == TimeUnit::Ns {
+        return;
+    }
+    let len = starts.len().min(ends.len());
+    if ranges.is_empty() {
+        round_intervals_preserving_duration(starts, ends, unit);
+        return;
+    }
+    for range in ranges {
+        let lo = (range.start as usize).min(len);
+        let hi = lo.saturating_add(range.count as usize).min(len);
+        let (Some(s_slice), Some(e_slice)) = (starts.get_mut(lo..hi), ends.get_mut(lo..hi)) else {
+            continue;
+        };
+        let mut prev_end: Option<i64> = None;
+        for (s_slot, e_slot) in s_slice.iter_mut().zip(e_slice.iter_mut()) {
+            let s = *s_slot;
+            let e = *e_slot;
+            if s == UNSEEN || e == UNSEEN {
+                let (rs, re) = round_interval_preserving_duration(s, e, unit);
+                *s_slot = rs;
+                *e_slot = re;
+                continue;
+            }
+            let dur = e.saturating_sub(s).max(0);
+            let mut new_s = unit.round_down(s);
+            if let Some(pe) = prev_end {
+                new_s = new_s.max(pe);
+            }
+            let new_e = new_s.saturating_add(dur);
+            *s_slot = new_s;
+            *e_slot = new_e;
+            prev_end = Some(new_e);
+        }
+    }
+}
+
 pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
     if unit == TimeUnit::Ns {
         return;
@@ -401,7 +444,14 @@ pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
     transform_intervals(&mut capture.threads.start, &mut capture.threads.end, round);
     // Quantize interval start wall-clock timestamps to `unit` while preserving nanosecond
     // durations so sub-microsecond zones, syscalls, and off-CPU spans never collapse to 0 ns.
-    round_intervals_preserving_duration(&mut capture.zones.start, &mut capture.zones.end, unit);
+    // Within each `(thread, depth)` zone range, clamp each start to `prev_end` so sequential
+    // sub-unit zones never overlap after rounding.
+    round_zone_ranges_preserving_duration(
+        &mut capture.zones.start,
+        &mut capture.zones.end,
+        &capture.zone_ranges,
+        unit,
+    );
     round_intervals_preserving_duration(
         &mut capture.syscalls.entered,
         &mut capture.syscalls.exited,

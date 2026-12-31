@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 76d4186be8be2e1c7e71e8bcaab44aee7cfe324e701f075914bb83c0fb5597ac # shrinks to sample_ts = [1000000], sub_us_syscalls = [(1000000, 1)], sub_us_zones = [(44492327, 1), (44492000, 1)], sub_us_off_cpu = [(1000000, 1)]
+cc de5dec4bc13d45c82085a08d5d176ac9ea805493fff587a6615b1c9c1900cfd2 # shrinks to unit_idx = 2, proc_specs = [(1, [(1000000, 1)], [], [(39570191, 1), (39000000, 1)], [])], sanitizer_fired = 0
