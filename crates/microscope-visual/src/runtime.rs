@@ -62,6 +62,7 @@ impl VisualEngine {
     }
 }
 
+#[derive(Clone)]
 pub struct CompiledVisualModule {
     engine: Engine,
     module: Module,

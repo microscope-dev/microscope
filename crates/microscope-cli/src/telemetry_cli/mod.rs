@@ -1,7 +1,11 @@
 //! Telemetry query CLI (`sql`, `logs`, `traces`, `metrics`) and
 //! local collection mode (`run`).
 
+pub mod board;
+pub mod board_chrome;
+pub mod board_focus;
 pub mod board_layout;
+pub mod board_query;
 pub mod commands;
 pub mod cross_signal;
 pub mod dashboard;
@@ -9,6 +13,7 @@ pub mod fleet_visual;
 pub mod format;
 pub mod run_extra;
 pub mod run_local;
+pub mod run_watcher;
 #[cfg(test)]
 mod tests;
 pub mod uds_server;
@@ -930,6 +935,15 @@ fn uds_send_request<Req: Serialize>(
 pub fn fetch_local_telemetry_status(
     target: &QueryTarget,
 ) -> Option<microscope_telemetry::normalizer::TelemetryStatusSnapshot> {
+    fetch_local_telemetry_status_full(target).map(|s| s.snapshot)
+}
+
+/// Fetches the local UDS `/api/telemetry/status` payload including any
+/// advertised `--dashboard` file path.
+#[must_use]
+pub fn fetch_local_telemetry_status_full(
+    target: &QueryTarget,
+) -> Option<uds_server::LocalTelemetryStatus> {
     let QueryTarget::LocalUds { sock_path, .. } = target else {
         return None;
     };

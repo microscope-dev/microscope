@@ -33,6 +33,7 @@ pub enum KeyEvent {
     Esc,
     Backspace,
     Tab,
+    BackTab,
     Up,
     Down,
     Left,
@@ -470,6 +471,7 @@ fn parse_csi_nav_or_focus(final_byte: u8, params: &str) -> Option<TermEvent> {
         b'D' => KeyEvent::Left,
         b'H' => KeyEvent::Home,
         b'F' => KeyEvent::End,
+        b'Z' => KeyEvent::BackTab,
         b'~' => match params.split(';').next().unwrap_or("") {
             "1" | "7" => KeyEvent::Home,
             "4" | "8" => KeyEvent::End,
@@ -563,7 +565,11 @@ fn parse_kitty_key_u(params: &str) -> Option<KeyEvent> {
         13 | 57_414 => Some(KeyEvent::Enter),
         27 => Some(KeyEvent::Esc),
         127 | 8 => Some(KeyEvent::Backspace),
-        9 => Some(KeyEvent::Tab),
+        9 => Some(if shift {
+            KeyEvent::BackTab
+        } else {
+            KeyEvent::Tab
+        }),
         // Filter Kitty Private Use Area functional/modifier codepoints (U+E000..=U+F8FF).
         0xE000..=0xF8FF => None,
         _ => {

@@ -274,6 +274,15 @@ impl TelemetryVisualController {
     ) -> Result<Self, microscope_visual::Error> {
         let engine = VisualEngine::new();
         let compiled = engine.compile(BUILT_IN_VISUALIZERS_WASM)?;
+        Ok(Self::new_with_compiled(target, initial_view, compiled))
+    }
+
+    #[must_use]
+    pub fn new_with_compiled(
+        target: QueryTarget,
+        initial_view: TelemetryView,
+        compiled: CompiledVisualModule,
+    ) -> Self {
         let has_profile = target_has_profile(&target);
         let receiver_status = fetch_local_telemetry_status(&target);
         let mut seen_log_set = BTreeSet::new();
@@ -286,7 +295,7 @@ impl TelemetryVisualController {
                 }
             }
         }
-        Ok(Self {
+        Self {
             target,
             compiled,
             view: initial_view,
@@ -304,7 +313,7 @@ impl TelemetryVisualController {
             seen_log_set,
             seen_log_order,
             notice: None,
-        })
+        }
     }
 
     fn record_seen_log(&mut self, item: &LogItem) -> bool {
@@ -1079,6 +1088,21 @@ impl InteractiveController for TelemetryVisualController {
     }
 }
 
+fn run_interactive_telemetry_view(
+    target: &QueryTarget,
+    view: TelemetryView,
+) -> Result<Option<ExitCode>> {
+    if !inline_tty_preflight() {
+        return Ok(None);
+    }
+    let mut ctrl =
+        TelemetryVisualController::new(target.clone(), view).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(
+        (run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed)
+            .then_some(ExitCode::from(EXIT_OK)),
+    )
+}
+
 /// Handles `--selection-json` or `--visual` for `microscope sql`.
 pub fn handle_sql_visual_or_selection(
     target: &QueryTarget,
@@ -1127,24 +1151,18 @@ pub fn handle_sql_visual_or_selection(
                 }
             }
             VisualMode::Interactive => {
-                if inline_tty_preflight() {
-                    let mut ctrl = TelemetryVisualController::new(
-                        target.clone(),
-                        TelemetryView::Query {
-                            view_id: format!("sql.{}", res.table),
-                            projection: Projection::Table,
-                            query: res.clone(),
-                            fields: BTreeMap::new(),
-                            options: BTreeMap::new(),
-                            selected: row_idx,
-                            scroll_px: 0.0,
-                        },
-                    )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    if run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed {
-                        return Ok(Some(ExitCode::from(EXIT_OK)));
-                    }
-                }
+                return run_interactive_telemetry_view(
+                    target,
+                    TelemetryView::Query {
+                        view_id: format!("sql.{}", res.table),
+                        projection: Projection::Table,
+                        query: res.clone(),
+                        fields: BTreeMap::new(),
+                        options: BTreeMap::new(),
+                        selected: row_idx,
+                        scroll_px: 0.0,
+                    },
+                );
             }
         }
     }
@@ -1219,19 +1237,13 @@ pub fn handle_metrics_visual_or_selection(
                         }
                     }
                     VisualMode::Interactive => {
-                        if inline_tty_preflight() {
-                            let mut ctrl = TelemetryVisualController::new(
-                                target.clone(),
-                                TelemetryView::Histogram {
-                                    buckets,
-                                    selected: sel_idx,
-                                },
-                            )
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
-                            if run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed {
-                                return Ok(Some(ExitCode::from(EXIT_OK)));
-                            }
-                        }
+                        return run_interactive_telemetry_view(
+                            target,
+                            TelemetryView::Histogram {
+                                buckets,
+                                selected: sel_idx,
+                            },
+                        );
                     }
                 }
             }
@@ -1292,24 +1304,18 @@ pub fn handle_metrics_visual_or_selection(
                 }
             }
             VisualMode::Interactive => {
-                if inline_tty_preflight() {
-                    let mut ctrl = TelemetryVisualController::new(
-                        target.clone(),
-                        TelemetryView::Query {
-                            view_id: "metrics".to_owned(),
-                            projection,
-                            query: res.clone(),
-                            fields,
-                            options: BTreeMap::new(),
-                            selected: row_idx,
-                            scroll_px: 0.0,
-                        },
-                    )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    if run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed {
-                        return Ok(Some(ExitCode::from(EXIT_OK)));
-                    }
-                }
+                return run_interactive_telemetry_view(
+                    target,
+                    TelemetryView::Query {
+                        view_id: "metrics".to_owned(),
+                        projection,
+                        query: res.clone(),
+                        fields,
+                        options: BTreeMap::new(),
+                        selected: row_idx,
+                        scroll_px: 0.0,
+                    },
+                );
             }
         }
     }
@@ -1362,21 +1368,15 @@ pub fn handle_traces_visual_or_selection(
                 }
             }
             VisualMode::Interactive => {
-                if inline_tty_preflight() {
-                    let mut ctrl = TelemetryVisualController::new(
-                        target.clone(),
-                        TelemetryView::Waterfall {
-                            spans,
-                            selected: sel_idx,
-                            scope_interval: interval,
-                            scroll_px: 0.0,
-                        },
-                    )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    if run_interactive_viewer(&mut ctrl)? == InteractiveOutcome::Completed {
-                        return Ok(Some(ExitCode::from(EXIT_OK)));
-                    }
-                }
+                return run_interactive_telemetry_view(
+                    target,
+                    TelemetryView::Waterfall {
+                        spans,
+                        selected: sel_idx,
+                        scope_interval: interval,
+                        scroll_px: 0.0,
+                    },
+                );
             }
         }
     }

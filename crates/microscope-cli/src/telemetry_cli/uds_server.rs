@@ -46,6 +46,16 @@ pub struct UdsQueryState {
     pub updates: broadcast::Sender<()>,
     pub shutdown: watch::Receiver<bool>,
     pub telemetry_stats: Arc<OnceLock<Arc<TelemetryStats>>>,
+    pub dashboard_path: Arc<OnceLock<PathBuf>>,
+}
+
+/// Wire payload returned by `GET /api/telemetry/status` on the local UDS server.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTelemetryStatus {
+    #[serde(flatten)]
+    pub snapshot: microscope_telemetry::normalizer::TelemetryStatusSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_path: Option<String>,
 }
 
 /// Wire request for `POST /api/query/histograms`.
@@ -173,6 +183,7 @@ pub struct UdsServerHandle {
     sock_path: PathBuf,
     stop_tx: watch::Sender<bool>,
     telemetry_stats: Arc<OnceLock<Arc<TelemetryStats>>>,
+    dashboard_path: Arc<OnceLock<PathBuf>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -204,11 +215,13 @@ impl UdsServerHandle {
         if let Some(s) = telemetry {
             let _ = telemetry_stats.set(s);
         }
+        let dashboard_path = Arc::new(OnceLock::new());
         let state = UdsQueryState {
             store,
             updates,
             shutdown: stop_rx.clone(),
             telemetry_stats: Arc::clone(&telemetry_stats),
+            dashboard_path: Arc::clone(&dashboard_path),
         };
         let app = Router::new()
             .route("/api/query/sql", post(handle_sql))
@@ -230,6 +243,7 @@ impl UdsServerHandle {
             sock_path: sock_path.to_path_buf(),
             stop_tx,
             telemetry_stats,
+            dashboard_path,
             task: Some(task),
         })
     }
@@ -237,6 +251,12 @@ impl UdsServerHandle {
     /// Attaches the live [`TelemetryStats`] handle once the telemetry runtime starts.
     pub fn attach_telemetry_stats(&self, stats: Arc<TelemetryStats>) {
         let _ = self.telemetry_stats.set(stats);
+    }
+
+    /// Advertises the `--dashboard <FILE>` passed to `microscope run` so companion
+    /// terminal dashboards inherit it automatically.
+    pub fn set_dashboard_path(&self, path: PathBuf) {
+        let _ = self.dashboard_path.set(path);
     }
 
     /// Stops the UDS server and deletes `query.sock`.
@@ -324,8 +344,11 @@ async fn handle_telemetry_status(State(state): State<UdsQueryState>) -> Response
             "telemetry status unavailable",
         );
     };
-    let snap = telemetry.snapshot();
-    match serde_json::to_vec(&snap) {
+    let payload = LocalTelemetryStatus {
+        snapshot: telemetry.snapshot(),
+        dashboard_path: state.dashboard_path.get().map(|p| p.display().to_string()),
+    };
+    match serde_json::to_vec(&payload) {
         Ok(bytes) => {
             let mut resp = Response::new(Body::from(bytes));
             resp.headers_mut().insert(

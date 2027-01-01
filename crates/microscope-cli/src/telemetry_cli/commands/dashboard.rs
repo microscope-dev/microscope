@@ -11,15 +11,19 @@ use microscope_telemetry::normalizer::unix_now_ns;
 use crate::cli::auth::http_agent;
 use crate::cli::cloud::{CONTROL_TIMEOUT, ca_file, fetch_projects, resolve_org_id, signed_in};
 
+use super::super::board::{
+    DashboardController, DashboardControllerOptions, RefreshPolicy, parse_refresh_policy,
+};
 use super::super::dashboard::{
     BUILTIN_DASHBOARD_NAMES, DashboardSpec, adapt_dashboard_buckets, discover_project_dashboards,
     fetch_remote_dashboard, fetch_remote_dashboards_list, load_builtin_dashboard,
     load_service_health_dashboard, parse_and_validate_dashboard, run_dashboard_panels,
 };
+use super::super::run_watcher::RunSourceMode;
 use super::super::visual::require_visual_or_exit;
 use super::super::{
-    EXIT_ERR, EXIT_OK, EXIT_USAGE, QueryTarget, QueryTargetArgs, resolve_query_target,
-    resolve_time_window,
+    EXIT_ERR, EXIT_OK, EXIT_USAGE, QueryTarget, QueryTargetArgs, VisualMode, resolve_query_target,
+    resolve_time_window, runs_root_dir,
 };
 
 const DASHBOARD_EXAMPLES: &str = "\
@@ -164,7 +168,10 @@ fn run_list(args: &DashboardListArgs) -> Result<ExitCode> {
     Ok(ExitCode::from(EXIT_OK))
 }
 
-fn load_dashboard_spec(source: Option<&str>, target: &QueryTarget) -> Result<DashboardSpec> {
+fn load_dashboard_spec(
+    source: Option<&str>,
+    target: Option<&QueryTarget>,
+) -> Result<DashboardSpec> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let root = crate::cli::config::project_root(&cwd);
 
@@ -193,13 +200,13 @@ fn load_dashboard_spec(source: Option<&str>, target: &QueryTarget) -> Result<Das
         return parse_and_validate_dashboard(&raw);
     }
 
-    if let QueryTarget::Remote {
+    if let Some(QueryTarget::Remote {
         server,
         token,
         ca_file,
         org,
         ..
-    } = target
+    }) = target
     {
         let (srv, _) = microscope_cloud_wire::wire::Server::parse(server)?;
         let org_id = org.as_deref().and_then(|s| s.parse::<i64>().ok());
@@ -225,6 +232,84 @@ fn load_dashboard_spec(source: Option<&str>, target: &QueryTarget) -> Result<Das
     );
 }
 
+const fn is_follow_latest_mode(target: &QueryTargetArgs) -> bool {
+    target.run.is_none() && !target.remote && target.project.is_none() && target.org.is_none()
+}
+
+fn run_interactive_board(args: &DashboardArgs, refresh_policy: RefreshPolicy) -> ExitCode {
+    let fixed_window =
+        if args.target.since.is_some() || args.target.from.is_some() || args.target.to.is_some() {
+            match resolve_time_window(&args.target, unix_now_ns()) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    eprintln!("error: {e:#}");
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            }
+        } else {
+            None
+        };
+
+    let (source_mode, spec_target) = if is_follow_latest_mode(&args.target) {
+        let runs_dir = match runs_root_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        };
+        (RunSourceMode::FollowLatest { runs_dir }, None)
+    } else {
+        match resolve_query_target(&args.target) {
+            Ok(t) => (RunSourceMode::Pinned(t.clone()), Some(t)),
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                return ExitCode::from(EXIT_ERR);
+            }
+        }
+    };
+
+    let spec = match load_dashboard_spec(args.source.as_deref(), spec_target.as_ref()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return ExitCode::from(EXIT_ERR);
+        }
+    };
+
+    let opts = DashboardControllerOptions {
+        spec,
+        explicit_source: args.source.is_some(),
+        source_mode,
+        service: args.service.clone(),
+        fixed_window,
+        initial_preset_idx: 3,
+        refresh_policy,
+        scale_override: args.scale,
+        embedded_run: None,
+    };
+    let mut ctrl = match DashboardController::new(opts) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(EXIT_ERR);
+        }
+    };
+    match ctrl.run_interactive(args.scale) {
+        Ok(crate::present::kitty::InteractiveOutcome::Completed) => ExitCode::from(EXIT_OK),
+        Ok(crate::present::kitty::InteractiveOutcome::Fallback) => {
+            eprintln!(
+                "error: terminal could not sustain interactive --visual=interactive dashboard"
+            );
+            ExitCode::from(crate::present::kitty::EXIT_UNSUPPORTED_VISUAL)
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(EXIT_ERR)
+        }
+    }
+}
+
 /// Runs `microscope dashboard`.
 #[must_use]
 pub fn run_dashboard(args: &DashboardArgs) -> ExitCode {
@@ -244,6 +329,18 @@ pub fn run_dashboard(args: &DashboardArgs) -> ExitCode {
         return code;
     }
 
+    let refresh_policy = match parse_refresh_policy(args.refresh.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+
+    if args.target.visual == Some(VisualMode::Interactive) && args.panel.is_none() {
+        return run_interactive_board(args, refresh_policy);
+    }
+
     let (from_ns, to_ns) = match resolve_time_window(&args.target, unix_now_ns()) {
         Ok(w) => w,
         Err(e) => {
@@ -259,7 +356,7 @@ pub fn run_dashboard(args: &DashboardArgs) -> ExitCode {
         }
     };
 
-    let spec = match load_dashboard_spec(args.source.as_deref(), &target) {
+    let spec = match load_dashboard_spec(args.source.as_deref(), Some(&target)) {
         Ok(spec) => {
             if matches!(
                 target,

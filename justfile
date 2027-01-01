@@ -192,13 +192,13 @@ test *ARGS:
         fi
         if (( $# == 0 )); then
             ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads"
-            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual --test-threads "$test_threads"
+            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual --test terminal_dashboard --test-threads "$test_threads"
             CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
         elif (( has_target_selection )); then
             ./scripts/nextest.sh "${profile_args[@]}" --test-threads "$test_threads" "$@"
         else
             ./scripts/nextest.sh "${profile_args[@]}" --workspace --exclude microscope --lib --tests --test-threads "$test_threads" "$@"
-            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual --test-threads "$test_threads" "$@"
+            ./scripts/nextest.sh "${profile_args[@]}" -p microscope --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual --test terminal_dashboard --test-threads "$test_threads" "$@"
         fi
         exit 0
     fi
@@ -422,7 +422,7 @@ lint:
     cargo fmt --check
     if [[ "$(uname -s)" == Darwin ]]; then
         cargo clippy --workspace --exclude microscope --all-targets -- -D warnings
-        cargo clippy -p microscope --lib --bins --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual -- -D warnings
+        cargo clippy -p microscope --lib --bins --test interfaces --test dap --test terminal_visual --test terminal_telemetry --test terminal_repl_visual --test terminal_dashboard -- -D warnings
     else
         cargo clippy --all-targets --all-features -- -D warnings
     fi
