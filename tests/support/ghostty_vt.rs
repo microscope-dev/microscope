@@ -21,8 +21,13 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// Serializes PTY master/slave creation (`ptsname` uses a non-thread-safe static buffer
+/// on glibc) and `FD_CLOEXEC` + `Command::spawn` across concurrent test threads so child
+/// processes never inherit another test's PTY fds or race on `ptsname`.
+static PTY_FD_LOCK: Mutex<()> = Mutex::new(());
 
 use nix::poll::{PollFd, PollFlags, PollTimeout};
 use nix::sys::termios::{self, Termios};
@@ -708,11 +713,14 @@ impl HeadlessTerm {
 
     /// Reopens a fresh slave fd (needed on macOS after a previous session leader exits).
     pub fn reopen_slave(&mut self) -> io::Result<()> {
+        let _lock = PTY_FD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: `self.slave_path` is a valid NUL-terminated pts path.
         let raw = unsafe {
             nix::libc::open(
                 self.slave_path.as_ptr(),
-                nix::libc::O_RDWR | nix::libc::O_NOCTTY,
+                nix::libc::O_RDWR | nix::libc::O_NOCTTY | nix::libc::O_CLOEXEC,
             )
         };
         if raw < 0 {
@@ -720,7 +728,6 @@ impl HeadlessTerm {
         }
         // SAFETY: `raw` is a newly opened valid file descriptor.
         unsafe {
-            let _ = nix::libc::fcntl(raw, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
             self.slave_keepalive = OwnedFd::from_raw_fd(raw);
         }
         Ok(())
@@ -743,7 +750,9 @@ impl HeadlessTerm {
         envs: &[(&str, &str)],
         backgrounded: bool,
     ) -> io::Result<Child> {
-        let slave_fd = self.slave_keepalive.as_raw_fd();
+        let _lock = PTY_FD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slave_in = self.slave_keepalive.try_clone()?;
         let slave_out = self.slave_keepalive.try_clone()?;
         let slave_err = self.slave_keepalive.try_clone()?;
@@ -770,7 +779,7 @@ impl HeadlessTerm {
                     let tiocsctty = nix::libc::c_ulong::from(nix::libc::TIOCSCTTY);
                     #[cfg(not(target_os = "macos"))]
                     let tiocsctty = nix::libc::TIOCSCTTY;
-                    let _ = nix::libc::ioctl(slave_fd, tiocsctty, 0 as c_int);
+                    let _ = nix::libc::ioctl(0, tiocsctty, 0 as c_int);
                 }
                 Ok(())
             });
@@ -802,6 +811,9 @@ if os.WIFSTOPPED(st):
     sys.exit(128 + os.WSTOPSIG(st))
 sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
 ";
+        let _lock = PTY_FD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let slave_in = self.slave_keepalive.try_clone()?;
         let slave_out = self.slave_keepalive.try_clone()?;
         let slave_err = self.slave_keepalive.try_clone()?;
@@ -860,33 +872,46 @@ while True:
         pass
     sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
 ";
-        let (r_fd, w_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
-        let w_raw = w_fd.as_raw_fd();
-        let slave_in = self.slave_keepalive.try_clone()?;
-        let slave_out = self.slave_keepalive.try_clone()?;
-        let slave_err = self.slave_keepalive.try_clone()?;
+        let (child, r_fd) = {
+            let _lock = PTY_FD_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (r_fd, w_fd) = nix::unistd::pipe().map_err(io::Error::from)?;
+            // SAFETY: marks both pipe ends CLOEXEC before spawning; `pre_exec` clears it on `w_raw` in the child.
+            unsafe {
+                let _ =
+                    nix::libc::fcntl(r_fd.as_raw_fd(), nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
+                let _ =
+                    nix::libc::fcntl(w_fd.as_raw_fd(), nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
+            }
+            let w_raw = w_fd.as_raw_fd();
+            let slave_in = self.slave_keepalive.try_clone()?;
+            let slave_out = self.slave_keepalive.try_clone()?;
+            let slave_err = self.slave_keepalive.try_clone()?;
 
-        let mut cmd = Command::new("python3");
-        cmd.arg("-c")
-            .arg(JOB_SCRIPT)
-            .arg(w_raw.to_string())
-            .arg(program)
-            .args(args)
-            .stdin(Stdio::from(slave_in))
-            .stdout(Stdio::from(slave_out))
-            .stderr(Stdio::from(slave_err));
-        for &(k, v) in envs {
-            cmd.env(k, v);
-        }
-        // SAFETY: clears FD_CLOEXEC on `w_raw` in the freshly forked child so python3 inherits it.
-        unsafe {
-            cmd.pre_exec(move || {
-                let _ = nix::libc::fcntl(w_raw, nix::libc::F_SETFD, 0);
-                Ok(())
-            });
-        }
-        let child = cmd.spawn()?;
-        drop(w_fd);
+            let mut cmd = Command::new("python3");
+            cmd.arg("-c")
+                .arg(JOB_SCRIPT)
+                .arg(w_raw.to_string())
+                .arg(program)
+                .args(args)
+                .stdin(Stdio::from(slave_in))
+                .stdout(Stdio::from(slave_out))
+                .stderr(Stdio::from(slave_err));
+            for &(k, v) in envs {
+                cmd.env(k, v);
+            }
+            // SAFETY: clears FD_CLOEXEC on `w_raw` in the freshly forked child so python3 inherits it.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let _ = nix::libc::fcntl(w_raw, nix::libc::F_SETFD, 0);
+                    Ok(())
+                });
+            }
+            let child = cmd.spawn()?;
+            drop(w_fd);
+            (child, r_fd)
+        };
 
         let line = read_line_polled(&r_fd, Duration::from_secs(5))?;
         let target_pid: u32 = line.trim().parse().map_err(|_| {
@@ -1397,7 +1422,11 @@ fn open_posix_pty(
     cell_px_x: u32,
     cell_px_y: u32,
 ) -> io::Result<(OwnedFd, OwnedFd, CString)> {
-    // SAFETY: standard POSIX PTY master/slave creation.
+    let _lock = PTY_FD_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: standard POSIX PTY master/slave creation serialized by `PTY_FD_LOCK`
+    // (required for glibc `ptsname` static buffer and atomic CLOEXEC before child spawns).
     unsafe {
         let master_raw = nix::libc::posix_openpt(nix::libc::O_RDWR | nix::libc::O_NOCTTY);
         if master_raw < 0 {
@@ -1413,13 +1442,14 @@ fn open_posix_pty(
             return Err(io::Error::last_os_error());
         }
         let slave_path = CStr::from_ptr(name_ptr).to_owned();
-        let slave_raw =
-            nix::libc::open(slave_path.as_ptr(), nix::libc::O_RDWR | nix::libc::O_NOCTTY);
+        let slave_raw = nix::libc::open(
+            slave_path.as_ptr(),
+            nix::libc::O_RDWR | nix::libc::O_NOCTTY | nix::libc::O_CLOEXEC,
+        );
         if slave_raw < 0 {
             return Err(io::Error::last_os_error());
         }
         let slave = OwnedFd::from_raw_fd(slave_raw);
-        let _ = nix::libc::fcntl(slave_raw, nix::libc::F_SETFD, nix::libc::FD_CLOEXEC);
 
         let ws = nix::libc::winsize {
             ws_row: rows,
