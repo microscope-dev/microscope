@@ -242,6 +242,7 @@ struct ReplUi {
     completion_code: std::sync::Mutex<Option<complete::Code>>,
     completion_names: std::sync::Mutex<Option<complete::Names>>,
     visual: std::sync::Mutex<commands::visual::ReplVisualState>,
+    kitty_graphics_used: std::sync::Arc<std::sync::atomic::AtomicBool>,
     unfollowed_exec: std::sync::atomic::AtomicBool,
     /// Scripted commands print their outcome as JSON objects.
     json: std::sync::atomic::AtomicBool,
@@ -259,6 +260,7 @@ impl ReplUi {
             completion_code: std::sync::Mutex::default(),
             completion_names: std::sync::Mutex::default(),
             visual: std::sync::Mutex::default(),
+            kitty_graphics_used: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             unfollowed_exec: std::sync::atomic::AtomicBool::new(false),
             json: std::sync::atomic::AtomicBool::new(false),
         }
@@ -937,8 +939,12 @@ impl Cli {
                 }
 
                 let mut stdout = io::stdout().lock();
-                stdout.write_all(b"\x1b[2J\x1b[H")?;
-                stdout.flush()?;
+                write_clear_screen(
+                    &mut stdout,
+                    self.ui
+                        .kitty_graphics_used
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                )?;
                 Ok(true)
             }
             Control::Quit(output) => {
@@ -1266,6 +1272,20 @@ fn emit(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
+/// Clears the active terminal screen and moves the cursor to row 1, column 1.
+///
+/// Shared by the REPL `clear` command and `Ctrl+L` so both paths clear inline
+/// Kitty graphics placements identically. Only emits the quiet Kitty delete-visible
+/// sequence (`a=d,d=A,q=2`) when Kitty graphics was actually rendered in this session,
+/// keeping non-Kitty terminals free of Kitty APC bytes.
+fn write_clear_screen(out: &mut impl io::Write, clear_kitty_graphics: bool) -> io::Result<()> {
+    if clear_kitty_graphics {
+        out.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
+    }
+    out.write_all(b"\x1b[2J\x1b[H")?;
+    out.flush()
+}
+
 pub fn is_broken_pipe(error: &anyhow::Error) -> bool {
     // serde_json keeps the I/O error it met out of the chain.
     error.chain().any(|cause| {
@@ -1302,5 +1322,18 @@ mod renderers_tests {
             weak_configured.upgrade().is_none(),
             "configured Look leaked"
         );
+    }
+
+    #[test]
+    fn write_clear_screen_gates_kitty_delete_on_session_usage() {
+        let cases: &[(bool, &[u8])] = &[
+            (false, b"\x1b[2J\x1b[H"),
+            (true, b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[2J\x1b[H"),
+        ];
+        for &(clear_kitty, expected) in cases {
+            let mut buf = Vec::new();
+            write_clear_screen(&mut buf, clear_kitty).expect("write clear screen");
+            assert_eq!(buf, expected, "clear_kitty={clear_kitty}");
+        }
     }
 }

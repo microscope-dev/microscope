@@ -1104,3 +1104,152 @@ fn dap_and_non_tty_draw_emit_zero_terminal_escapes() {
         }
     }
 }
+
+fn draw_life_inline_and_wait(term: &mut HeadlessTerm, label: &str) {
+    let before = term.kitty_generation();
+    term.write_input(b"draw -r life life\n")
+        .expect("draw life inline");
+    assert!(
+        term.wait_until(
+            |t| t.kitty_generation() > before
+                && !t.placements().is_empty()
+                && t.screen_text().contains("generation 1")
+                && at_idle_prompt(t),
+            Duration::from_secs(15)
+        ),
+        "failed to render inline life ({label}); screen:\n{}",
+        term.screen_text()
+    );
+}
+
+fn assert_kitty_cleared_at_row_zero(
+    term: &mut HeadlessTerm,
+    gen_before: u64,
+    expected_last_line: &str,
+    label: &str,
+) {
+    assert!(
+        term.wait_until(
+            |t| t.kitty_generation() > gen_before
+                && t.placements().is_empty()
+                && !t.screen_text().contains("generation 1")
+                && t.cursor_pos().1 == 0
+                && t.screen_text()
+                    .lines()
+                    .last()
+                    .is_some_and(|last| last.trim() == expected_last_line),
+            Duration::from_secs(10)
+        ),
+        "{label} must delete Kitty placements and repaint on row 0; placements={} cursor={:?} screen:\n{}",
+        term.placements().len(),
+        term.cursor_pos(),
+        term.screen_text()
+    );
+}
+
+#[test]
+fn repl_ctrl_l_and_clear_both_clear_inline_kitty_graphics() {
+    let bin = microscope_bin();
+    let scratch = ScratchDir::new("repl-ctrl-l-clear");
+    let root = manifest_dir();
+    let built = compiled_visualizers();
+
+    let life_bin = scratch.path().join("life");
+    compile_c_debug_target(&root.join("tests/fixtures/c/life/life.c"), &life_bin, &[]);
+
+    let views_dir = scratch.path().join(".microscope/views");
+    std::fs::create_dir_all(&views_dir).expect("create .microscope/views");
+    let life_views = views_dir.join("life.views");
+    std::fs::copy(root.join("tests/fixtures/c/life/life.views"), &life_views)
+        .expect("copy life.views");
+    std::fs::copy(&built.life_wasm, views_dir.join("life.wasm")).expect("copy life.wasm");
+
+    let home_s = scratch.path().to_str().expect("utf8 scratch");
+    let mut term = HeadlessTerm::new(96, 28, 9, 18, true);
+    let mut child = term
+        .spawn(
+            &bin,
+            &[
+                "debug",
+                "--no-config",
+                life_bin.to_str().expect("utf8 life bin"),
+                "--views",
+                life_views.to_str().expect("utf8 life views"),
+            ],
+            &[
+                ("TERM", "xterm-ghostty"),
+                ("HOME", home_s),
+                ("XDG_CONFIG_HOME", home_s),
+                ("XDG_STATE_HOME", home_s),
+            ],
+            false,
+        )
+        .expect("spawn microscope debug life");
+
+    wait_for_prompt(&mut term, "initial prompt");
+    term.write_input(b"break life.c:55\n").expect("set bp");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("set at") && at_idle_prompt(t),
+            Duration::from_secs(10)
+        ),
+        "failed to set breakpoint; screen:\n{}",
+        term.screen_text()
+    );
+    term.write_input(b"run\n").expect("run life");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("stopped at breakpoint") && at_idle_prompt(t),
+            Duration::from_secs(15)
+        ),
+        "failed to stop at breakpoint; screen:\n{}",
+        term.screen_text()
+    );
+
+    // 1. Draw inline Kitty graphic, type a partial line, then press Ctrl+L.
+    draw_life_inline_and_wait(&mut term, "before Ctrl+L");
+    term.write_input(b"print x").expect("type partial line");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("(microscope) print x"),
+            Duration::from_secs(5)
+        ),
+        "partial line did not echo; screen:\n{}",
+        term.screen_text()
+    );
+    let gen_before_ctrl_l = term.kitty_generation();
+    term.write_input(b"\x0c").expect("send Ctrl+L");
+    assert_kitty_cleared_at_row_zero(
+        &mut term,
+        gen_before_ctrl_l,
+        "(microscope) print x",
+        "Ctrl+L",
+    );
+
+    // 2. Clear partial input (`Ctrl+U`), draw again, and verify `clear` command clears identically.
+    term.write_input(b"\x15").expect("clear line");
+    assert!(
+        term.wait_until(at_idle_prompt, Duration::from_secs(5)),
+        "Ctrl+U did not restore idle prompt; screen:\n{}",
+        term.screen_text()
+    );
+    draw_life_inline_and_wait(&mut term, "before clear");
+    let gen_before_clear = term.kitty_generation();
+    term.write_input(b"clear\n").expect("run clear command");
+    assert_kitty_cleared_at_row_zero(&mut term, gen_before_clear, "(microscope)", "`clear`");
+
+    term.write_input(b"quit\n").expect("quit");
+    assert!(
+        term.wait_until(
+            |t| t.screen_text().contains("kill it and quit?"),
+            Duration::from_secs(5)
+        ),
+        "expected quit confirmation; screen:\n{}",
+        term.screen_text()
+    );
+    term.write_input(b"y\n").expect("confirm quit");
+    assert!(
+        term.wait_for_exit(&mut child, Duration::from_secs(10))
+            .success()
+    );
+}

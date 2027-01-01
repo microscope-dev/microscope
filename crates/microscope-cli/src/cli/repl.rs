@@ -5,7 +5,9 @@
 //! without stalling the Tokio runtime.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -14,7 +16,10 @@ use anyhow::{Context as _, Result, anyhow};
 use rustyline::config::Configurer as _;
 use rustyline::error::ReadlineError;
 use rustyline::history::DefaultHistory;
-use rustyline::{ColorMode, CompletionType, Editor};
+use rustyline::{
+    Cmd, ColorMode, CompletionType, ConditionalEventHandler, Editor, Event, EventContext,
+    EventHandler, KeyEvent, RepeatCount,
+};
 
 use super::commands::{Command, resolve_command};
 use super::complete;
@@ -136,6 +141,7 @@ pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
     let renderers = cli.session.renderers.clone();
     let prompt = cli.prompt();
     let history_size = cli.session.settings.config.history.size;
+    let kitty_graphics_used = Arc::clone(&cli.ui.kitty_graphics_used);
     let context = Arc::new(cli.completion_context().await);
     let editor = thread::Builder::new()
         .name("microscope-line-editor".to_owned())
@@ -146,6 +152,7 @@ pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
                 &renderers,
                 prompt,
                 history_size,
+                kitty_graphics_used,
                 context,
             );
         })?;
@@ -258,12 +265,31 @@ fn quits(cli: &Cli, line: &str) -> bool {
         .is_some_and(|spec| spec.command == Command::Quit)
 }
 
+struct ClearScreenHandler {
+    stdout_control: bool,
+    kitty_graphics_used: Arc<AtomicBool>,
+}
+
+impl ConditionalEventHandler for ClearScreenHandler {
+    fn handle(&self, _: &Event, _: RepeatCount, _: bool, _: &EventContext<'_>) -> Option<Cmd> {
+        if self.stdout_control {
+            let mut stdout = io::stdout().lock();
+            let _ = super::write_clear_screen(
+                &mut stdout,
+                self.kitty_graphics_used.load(Ordering::Relaxed),
+            );
+        }
+        Some(Cmd::ClearScreen)
+    }
+}
+
 fn line_editor(
     input: &tokio::sync::mpsc::Sender<Input>,
     acknowledgements: &mpsc::Receiver<Reply>,
     renderers: &Renderers,
     mut prompt: String,
     history_size: u32,
+    kitty_graphics_used: Arc<AtomicBool>,
     context: Arc<complete::Context>,
 ) {
     let warn = |message: String| {
@@ -285,6 +311,13 @@ fn line_editor(
         context,
         input: input.clone(),
     }));
+    editor.bind_sequence(
+        Event::from(KeyEvent::ctrl('L')),
+        EventHandler::Conditional(Box::new(ClearScreenHandler {
+            stdout_control: renderers.stdout_control,
+            kitty_graphics_used,
+        })),
+    );
     editor.set_completion_type(CompletionType::List);
     editor.set_color_mode(if renderers.stdout().is_colored() {
         ColorMode::Forced

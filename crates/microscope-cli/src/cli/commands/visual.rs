@@ -601,6 +601,7 @@ pub(super) async fn draw(cli: &Cli, rest: &str, spec: &CommandSpec) -> Result<Re
 
         let (outcome, caption_out, controls_out, guest_error) = inline_result;
         if outcome == InlineOutcome::Rendered {
+            cli.ui.kitty_graphics_used.store(true, Ordering::Relaxed);
             let mut state = cli
                 .ui
                 .visual
