@@ -83,9 +83,11 @@ terminals remain unverified until measured directly.
 
 | Route | Platform | `--visual=inline` | `--visual=interactive` | Notes |
 | --- | --- | --- | --- | --- |
-| **Rex** | macOS `arm64` | Verified (`f=100` PNG) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live probe RTT `0.19 ms`, swatch ACK `0.27 ms` |
+| **Rex** | macOS `arm64` | Verified (`f=100` PNG) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live probe RTT `0.19 ms`, swatch ACK `0.27 ms` (`1.0x`) |
+| **Ghostty 1.4.0** | macOS `arm64` | Verified (`f=100` PNG, `2.0x` Retina, light theme) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live probe RTT `1.64 ms`, `720×192` swatch ACK `0.51 ms`; REPL `draw -r heatmap` verified |
+| **Ghostty 1.4.0 over OpenSSH** | macOS `arm64` -> Linux `x86_64` | Verified (`f=100` PNG, `2.0x` Retina) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live SSH probe RTT `57.1 ms`, `720×192` swatch ACK `70.7 ms` |
 | **Headless `libghostty-vt` PTY** | macOS `arm64`, Linux `x86_64` | Verified (`f=100` PNG) | Verified (`?1016`, Kitty keyboard, `SIGTSTP`/`SIGCONT`, `2x -> 1x` resize) | Automated CI UAT in `just verify` |
-| **OpenSSH / `tmux` (no passthrough)** | Linux `x86_64` | Safe text fallback | Safe text fallback | Falls back to text within `150 ms` with zero corrupted escape bytes |
+| **`tmux` inside Ghostty (`allow-passthrough` off / on)** | macOS `arm64`, Linux `x86_64` | Safe text fallback | Safe text fallback | Clean fallback at `~151 ms` with zero leaked escape bytes (`tmux` strips unwrapped Kitty APCs) |
 | **Plain PTY / `TERM=dumb` / pipes / backgrounded pgrp** | macOS `arm64`, Linux `x86_64` | Safe text fallback | Safe text fallback | Emits zero probe/APC bytes when piped, `TERM=dumb`, or non-foreground (zero `SIGTTOU`) |
 
 ### Measured `2160 × 950` (`2x`) CPU pipeline latency
