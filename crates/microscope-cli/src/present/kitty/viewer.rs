@@ -51,6 +51,9 @@ pub enum ControllerAction {
 /// Controller trait implemented by interactive terminal views (profiles, telemetry,
 /// debugger visualizers) to decouple domain state from Kitty protocol/TTY I/O.
 pub trait InteractiveController {
+    /// Fit fixed-size drawings to the grid and deliver mouse positions in scene units.
+    const FIT_SCENE: bool = false;
+
     /// Produces a [`ResolvedScene`] for `(width, height, theme)` tagged with `job_id`.
     ///
     /// Controllers that keep hit-test metadata alongside the scene should stage it
@@ -252,6 +255,7 @@ impl Drop for TerminalGuard {
 }
 
 struct WorkerJob {
+    scale: f32,
     job_id: u64,
     key: RenderKey,
     scene: ResolvedScene,
@@ -282,9 +286,8 @@ impl RenderWorker {
             .spawn(move || {
                 let mut session = RasterSession::new();
                 while let Ok(job) = job_rx.recv() {
-                    let (_, _, scale) = job.key.logical_viewport();
                     let opts = RasterOptions {
-                        scale,
+                        scale: job.scale,
                         ..RasterOptions::default()
                     };
                     let outcome = session.rasterize_scene(&job.scene, opts).and_then(|img| {
@@ -433,12 +436,19 @@ fn dispatch_render_job<C: InteractiveController>(
     next_job_id: &mut u64,
     active_job_id: &mut Option<u64>,
 ) {
-    let (w, h, _) = key.logical_viewport();
+    let (w, h, mut scale) = key.logical_viewport();
     *next_job_id = next_job_id.saturating_add(1);
     let job_id = *next_job_id;
-    if let Ok(Some(scene)) = controller.build_scene(job_id, w, h, key.theme) {
+    if let Ok(Some(mut scene)) = controller.build_scene(job_id, w, h, key.theme) {
         *active_job_id = Some(job_id);
+        let mut key = key;
+        if C::FIT_SCENE {
+            let cell = (f64::from(key.cell_w_px), f64::from(key.cell_h_px));
+            (key.cols, key.chart_rows, scale) =
+                super::fit_scene(&mut scene, key.cols, key.chart_rows, cell);
+        }
         worker.send(WorkerJob {
+            scale,
             job_id,
             key,
             scene,
@@ -679,8 +689,19 @@ pub fn run_interactive_viewer<C: InteractiveController>(
                     ControllerAction::Suspend => need_suspend = true,
                 },
                 TermEvent::Mouse(m) => {
-                    let logical =
-                        map_mouse_to_logical(m, presenter.caps().pixel_mouse, displayed_scene_key);
+                    let logical = if C::FIT_SCENE
+                        && let Some(scene) = &active_scene
+                    {
+                        super::presenter::map_mouse(
+                            m,
+                            presenter.caps().pixel_mouse,
+                            displayed_scene_key,
+                            scene.width,
+                            scene.height,
+                        )
+                    } else {
+                        map_mouse_to_logical(m, presenter.caps().pixel_mouse, displayed_scene_key)
+                    };
                     match controller.on_mouse(m, logical, active_scene.as_ref()) {
                         ControllerAction::None => {}
                         ControllerAction::RedrawStatus => need_redraw_status = true,

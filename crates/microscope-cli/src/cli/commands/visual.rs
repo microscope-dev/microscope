@@ -552,7 +552,7 @@ pub(super) async fn draw(cli: &Cli, rest: &str, spec: &CommandSpec) -> Result<Re
 
             let outcome = render_inline_to_terminal(
                 DEFAULT_INLINE_HEIGHT,
-                |caps: &TerminalCaps, geom: InlineGeometry| {
+                |caps: &TerminalCaps, geom: &mut InlineGeometry| {
                     let palette = palette_for_theme(caps.theme);
                     let request = build_draw_request(
                         &inputs_bg,
@@ -576,12 +576,13 @@ pub(super) async fn draw(cli: &Cli, rest: &str, spec: &CommandSpec) -> Result<Re
                     match answer.payload {
                         Payload::Drawing(drawing) => {
                             caption_out.clone_from(&drawing.caption);
-                            let scene = resolve_scene(&drawing, &palette)?;
+                            let mut scene = resolve_scene(&drawing, &palette)?;
+                            let scale = geom.fit(&mut scene);
                             let mut session = RasterSession::new();
                             let img = session.rasterize_scene(
                                 &scene,
                                 RasterOptions {
-                                    scale: geom.scale,
+                                    scale,
                                     ..RasterOptions::default()
                                 },
                             )?;
@@ -791,7 +792,6 @@ struct HoveredPart {
 
 #[derive(Clone, Debug)]
 struct StagedFrameMeta {
-    viewport: (f64, f64),
     caption: Option<String>,
     controls: Vec<Control>,
 }
@@ -816,7 +816,6 @@ pub struct DebuggerVisualController {
     caption: Option<String>,
     hovered: Option<HoveredPart>,
     selected: Option<SelectedPart>,
-    active_viewport: (f64, f64),
     staged_meta: BTreeMap<u64, StagedFrameMeta>,
     data_rev: u64,
     had_successful_draw: bool,
@@ -857,7 +856,6 @@ impl DebuggerVisualController {
             caption: None,
             hovered: None,
             selected,
-            active_viewport: (640.0, 320.0),
             staged_meta: BTreeMap::new(),
             data_rev: 1,
             had_successful_draw: false,
@@ -952,21 +950,6 @@ impl DebuggerVisualController {
             .unwrap_or(ControllerAction::None)
     }
 
-    fn map_to_scene(&self, logical_pos: (f64, f64), scene: &ResolvedScene) -> (f64, f64) {
-        let (vw, vh) = self.active_viewport;
-        let sx = if vw > 0.0 && scene.width > 0.0 {
-            logical_pos.0 * (scene.width / vw)
-        } else {
-            logical_pos.0
-        };
-        let sy = if vh > 0.0 && scene.height > 0.0 {
-            logical_pos.1 * (scene.height / vh)
-        } else {
-            logical_pos.1
-        };
-        (sx, sy)
-    }
-
     fn active_control_badge(&self) -> Option<String> {
         let control = self.controls.get(self.active_control)?;
         let name = control_name(control);
@@ -986,6 +969,8 @@ impl DebuggerVisualController {
 }
 
 impl InteractiveController for DebuggerVisualController {
+    const FIT_SCENE: bool = true;
+
     fn build_scene(
         &mut self,
         job_id: u64,
@@ -1028,14 +1013,8 @@ impl InteractiveController for DebuggerVisualController {
                 };
                 self.last_error = None;
                 self.had_successful_draw = true;
-                self.staged_meta.insert(
-                    job_id,
-                    StagedFrameMeta {
-                        viewport: (width, height),
-                        caption,
-                        controls,
-                    },
-                );
+                self.staged_meta
+                    .insert(job_id, StagedFrameMeta { caption, controls });
                 while self.staged_meta.len() > 16 {
                     let _ = self.staged_meta.pop_first();
                 }
@@ -1051,7 +1030,6 @@ impl InteractiveController for DebuggerVisualController {
 
     fn on_frame_activated(&mut self, job_id: u64) {
         if let Some(meta) = self.staged_meta.remove(&job_id) {
-            self.active_viewport = meta.viewport;
             self.caption = meta.caption;
             self.controls = meta.controls;
             if self.active_control >= self.controls.len() {
@@ -1098,10 +1076,12 @@ impl InteractiveController for DebuggerVisualController {
         logical_pos: Option<(f64, f64)>,
         scene: Option<&ResolvedScene>,
     ) -> ControllerAction {
-        let (Some(pos), Some(sc)) = (logical_pos, scene) else {
+        let (Some((sx, sy)), Some(sc)) = (logical_pos, scene) else {
+            if self.hovered.take().is_some() {
+                return ControllerAction::RedrawStatus;
+            }
             return ControllerAction::None;
         };
-        let (sx, sy) = self.map_to_scene(pos, sc);
         match ev.kind {
             MouseKind::Move(_) => {
                 let next_hover = hit_at(sc, sx, sy).map(|hit| HoveredPart {

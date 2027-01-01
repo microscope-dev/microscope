@@ -28,12 +28,22 @@ pub struct InlineGeometry {
     pub logical_height: f64,
     /// Device pixel ratio (`1.0` or `2.0`).
     pub scale: f32,
+    pub(crate) cell_px: (f64, f64),
     /// Grid columns occupied by the placement (`c=`).
     pub cols: u16,
     /// Grid rows occupied by the placement (`r=`, clamped to `<= ws_row - 1`).
     pub rows: u16,
     /// Full terminal viewport height in rows (`ws_row`).
     pub ws_row: u16,
+}
+
+impl InlineGeometry {
+    /// Shrink the placement to the drawing and return its device pixel scale.
+    pub(crate) fn fit(&mut self, scene: &mut microscope_visual::ResolvedScene) -> f32 {
+        let scale;
+        (self.cols, self.rows, scale) = super::fit_scene(scene, self.cols, self.rows, self.cell_px);
+        scale
+    }
 }
 
 /// Outcome of attempting an inline terminal visualization.
@@ -107,6 +117,7 @@ pub fn compute_inline_geometry(
         logical_width,
         logical_height,
         scale,
+        cell_px: (col_px, row_px),
         cols: ws.cols,
         rows,
         ws_row: ws.rows,
@@ -142,7 +153,7 @@ pub fn render_inline_to_terminal<F>(
 where
     F: FnOnce(
         &TerminalCaps,
-        InlineGeometry,
+        &mut InlineGeometry,
     ) -> Result<Option<RasterImage>, microscope_visual::Error>,
 {
     if !inline_tty_preflight() {
@@ -180,7 +191,7 @@ fn run_inline_session<F>(
 where
     F: FnOnce(
         &TerminalCaps,
-        InlineGeometry,
+        &mut InlineGeometry,
     ) -> Result<Option<RasterImage>, microscope_visual::Error>,
 {
     let mut engine = ProtocolEngine::new();
@@ -196,11 +207,11 @@ where
         return Ok(InlineOutcome::FallbackToText);
     };
 
-    let Some(geom) = compute_inline_geometry(ws, &caps, desired_logical_height) else {
+    let Some(mut geom) = compute_inline_geometry(ws, &caps, desired_logical_height) else {
         return Ok(InlineOutcome::FallbackToText);
     };
 
-    let Ok(Some(img)) = render(&caps, geom) else {
+    let Ok(Some(img)) = render(&caps, &mut geom) else {
         return Ok(InlineOutcome::FallbackToText);
     };
 

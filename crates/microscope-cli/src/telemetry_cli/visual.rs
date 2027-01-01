@@ -183,10 +183,12 @@ pub fn try_render_inline_projection(
     let clamped_rows = desired_rows.clamp(4, INLINE_MAX_LEVELS);
     #[expect(clippy::cast_precision_loss, reason = "clamped_rows <= 22")]
     let desired_h = (clamped_rows as f64).mul_add(LEVEL_HEIGHT, 48.0);
-    let outcome =
-        render_inline_to_terminal(desired_h, |caps: &TerminalCaps, geom: InlineGeometry| {
-            rasterize_projection(projection, fields, data, options, caps.theme, geom)
-        })?;
+    let outcome = render_inline_to_terminal(
+        desired_h,
+        |caps: &TerminalCaps, geom: &mut InlineGeometry| {
+            rasterize_projection(projection, fields, data, options, caps.theme, *geom)
+        },
+    )?;
     Ok(outcome == InlineOutcome::Rendered)
 }
 
