@@ -151,6 +151,11 @@ impl Drop for EmbeddedDashboardHandle {
     }
 }
 
+const POST_RUN_SPANS_SQL: &str = "SELECT ts, duration, service, name, status, trace_id, span_id, parent_id FROM spans ORDER BY ts ASC LIMIT 120";
+const POST_RUN_LOGS_SQL: &str =
+    "SELECT ts, severity, service, body, trace_id, span_id FROM logs ORDER BY ts DESC LIMIT 80";
+const POST_RUN_METRICS_SQL: &str = "SELECT name, service, count(*) AS points, avg(value) AS avg_value FROM metrics GROUP BY name, service ORDER BY points DESC LIMIT 30";
+
 /// Emits a compact post-run inline Kitty chart into scrollback after `microscope run --visual=inline`
 /// finishes flushing its `DuckDB` store.
 pub fn emit_post_run_inline_visual(
@@ -189,12 +194,8 @@ pub fn emit_post_run_inline_visual(
     }
 
     // 2. Otherwise try spans waterfall.
-    if let Ok(executed) = execute_query(
-        &target,
-        "SELECT ts, duration, service, name, status, trace_id, span_id, parent_span_id FROM spans ORDER BY ts ASC LIMIT 120",
-        from_ns,
-        to_ns,
-    ) && !executed.rows.is_empty()
+    if let Ok(executed) = execute_query(&target, POST_RUN_SPANS_SQL, from_ns, to_ns)
+        && !executed.rows.is_empty()
     {
         let spans = spans_from_query(&executed, Some(interval));
         let rows = spans_to_waterfall_rows(&spans, Some(interval));
@@ -210,12 +211,8 @@ pub fn emit_post_run_inline_visual(
     }
 
     // 3. Otherwise try captured logs / child stdout+stderr.
-    if let Ok(executed) = execute_query(
-        &target,
-        "SELECT ts, severity, service, body, trace_id, span_id FROM logs ORDER BY ts DESC LIMIT 80",
-        from_ns,
-        to_ns,
-    ) && !executed.rows.is_empty()
+    if let Ok(executed) = execute_query(&target, POST_RUN_LOGS_SQL, from_ns, to_ns)
+        && !executed.rows.is_empty()
     {
         let logs = logs_from_query(&executed, Some(interval));
         let rows = logs_to_rows(&logs, Some(interval));
@@ -231,12 +228,8 @@ pub fn emit_post_run_inline_visual(
     }
 
     // 4. Otherwise try metrics summary table.
-    if let Ok(executed) = execute_query(
-        &target,
-        "SELECT name, service, count(*) AS points, avg(value) AS avg_value FROM metrics GROUP BY name, service ORDER BY points DESC LIMIT 30",
-        from_ns,
-        to_ns,
-    ) && !executed.rows.is_empty()
+    if let Ok(executed) = execute_query(&target, POST_RUN_METRICS_SQL, from_ns, to_ns)
+        && !executed.rows.is_empty()
     {
         let rows = executed_query_to_rows(&executed);
         let _ = try_render_inline_projection(
@@ -301,6 +294,25 @@ pub(super) async fn wait_for_child_with_flag(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{POST_RUN_LOGS_SQL, POST_RUN_METRICS_SQL, POST_RUN_SPANS_SQL};
+
+    #[test]
+    fn post_run_inline_sql_queries_typecheck_against_schema() {
+        for (label, sql) in [
+            ("spans", POST_RUN_SPANS_SQL),
+            ("logs", POST_RUN_LOGS_SQL),
+            ("metrics", POST_RUN_METRICS_SQL),
+        ] {
+            let parsed = microscope_sql::parse(sql)
+                .unwrap_or_else(|e| panic!("post-run {label} SQL failed to parse: {e}"));
+            microscope_sql::check(parsed)
+                .unwrap_or_else(|e| panic!("post-run {label} SQL failed schema check: {e}"));
         }
     }
 }
