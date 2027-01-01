@@ -819,6 +819,7 @@ fn encode_off_cpu(
     );
 
     let mut start = 0_usize;
+    let mut range_prev_end: Option<i64> = None;
     while start < total {
         let end = (start + DEFAULT_PAGE_ROWS).min(total);
         let len = end - start;
@@ -832,14 +833,26 @@ fn encode_off_cpu(
         let mut prev_end = base;
         for (local_idx, row) in slice.iter().enumerate() {
             let global_idx = start + local_idx;
-            let s = quantize(row.time);
-            let dur = row.duration;
-            let e = s.saturating_add_unsigned(dur);
-            min_t = min_t.min(s);
-            max_t = max_t.max(e);
             let range_reset = resets
                 .as_mut()
                 .is_some_and(|cursor| cursor.is_reset(global_idx));
+            if range_reset {
+                range_prev_end = None;
+            }
+            let mut s = quantize(row.time);
+            if time_unit != TimeUnit::Ns
+                && s != crate::capture::records::UNSEEN
+                && let Some(pe) = range_prev_end
+            {
+                s = s.max(pe);
+            }
+            let dur = row.duration;
+            let e = s.saturating_add_unsigned(dur);
+            if s != crate::capture::records::UNSEEN {
+                range_prev_end = Some(e);
+            }
+            min_t = min_t.min(s);
+            max_t = max_t.max(e);
             let anchor = if local_idx == 0 || range_reset {
                 base
             } else {

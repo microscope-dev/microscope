@@ -1730,3 +1730,110 @@ proptest! {
         prop_assert_eq!(dec.capture.off_cpu.duration, orig_off_durs);
     }
 }
+
+#[test]
+fn nested_zones_preserve_parent_containment_and_same_us_off_cpu_never_merges() {
+    use crate::capture::Zone;
+
+    let mut f = CaptureFixture::empty();
+    f.process(10, Some("app"), 1_000);
+    let tid = f.thread(10, 10, Some("main"), 1_000);
+    let module = f.module("/bin/app", None, [3; 16], 4096);
+    let b = f.builder_mut();
+    let site_a = b.site("zone_a", "app.rs", 1, module, 1);
+    let site_b = b.site("zone_b", "app.rs", 2, module, 1);
+    let site_c = b.site("zone_c", "app.rs", 3, module, 1);
+
+    // Depth 0: A=[1_000, 1_100], B=[1_200, 1_600]; Depth 1 inside B: C=[1_300, 1_400].
+    b.zone(
+        tid,
+        Zone {
+            start: 1_000,
+            end: 1_100,
+            site: site_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_200,
+            end: 1_600,
+            site: site_b,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_300,
+            end: 1_400,
+            site: site_c,
+            flags: 0,
+            value: NONE,
+        },
+    );
+
+    // Two sequential sub-µs off-CPU spans in the same µs bucket (total 200 ns).
+    b.off_cpu(tid, 10_000, 100, false, 0);
+    b.off_cpu(tid, 10_300, 100, false, 0);
+
+    let mut cap = f.finish();
+    round_capture_times(&mut cap, TimeUnit::Us);
+    cap.validate().expect("rounded capture must stay valid");
+
+    let by_site = |site: u32| {
+        cap.zones
+            .iter()
+            .find(|z| z.site == site)
+            .expect("zone present")
+    };
+    let za = by_site(site_a);
+    let zb = by_site(site_b);
+    let zc = by_site(site_c);
+    assert_eq!(za.end - za.start, 100);
+    assert_eq!(zb.end - zb.start, 400);
+    assert_eq!(zc.end - zc.start, 100);
+    assert!(
+        zb.start <= zc.start && zc.end <= zb.end,
+        "child zone C ({:?}..{:?}) must stay nested inside parent zone B ({:?}..{:?}), not drift into A ({:?}..{:?})",
+        zc.start,
+        zc.end,
+        zb.start,
+        zb.end,
+        za.start,
+        za.end,
+    );
+    assert!(za.end <= zb.start);
+
+    // Off-CPU spans must not collapse onto the same start time and merge away half their time.
+    let o0_end = cap.off_cpu.time[0].saturating_add_unsigned(cap.off_cpu.duration[0]);
+    assert!(
+        o0_end <= cap.off_cpu.time[1],
+        "same-us off-cpu spans must stay non-overlapping: [{}, {}] vs [{}, {}]",
+        cap.off_cpu.time[0],
+        o0_end,
+        cap.off_cpu.time[1],
+        cap.off_cpu.time[1].saturating_add_unsigned(cap.off_cpu.duration[1]),
+    );
+    let total_off_cpu: u64 = crate::analysis::off_cpu(
+        &cap,
+        &crate::analysis::Query {
+            range: Some((0, 20_000)),
+            ..crate::analysis::Query::default()
+        },
+        1,
+    )
+    .iter()
+    .flat_map(|lane| lane.preempted.iter().chain(lane.blocked.iter()))
+    .sum();
+    assert_eq!(total_off_cpu, 200);
+
+    // Idempotence: a second rounding pass must be a no-op.
+    let after_first = cap.clone();
+    round_capture_times(&mut cap, TimeUnit::Us);
+    assert_eq!(cap.zones, after_first.zones);
+    assert_eq!(cap.off_cpu, after_first.off_cpu);
+}
