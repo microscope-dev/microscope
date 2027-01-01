@@ -37,6 +37,7 @@ pub struct Session {
     pub json: bool,
 
     pub views: Vec<PathBuf>,
+    pub views_dir: Option<crate::views::ViewsDir>,
     pub source_paths: SourcePathMap,
 
     pub debug_files: microscope_engine::DebugFileOptions,
@@ -143,19 +144,12 @@ pub fn prepare(
     let target = resolve_target_script(target, &mut launch.arguments)?;
 
     views.extend(args.views.iter().cloned());
-
-    let mut source_paths = SourcePathMap::new();
-    for (from, to) in &args.source_map {
-        source_paths
-            .push(from, to)
-            .context("invalid --source-map rule")?;
-    }
-
-    for rule in &settings.config.source_map {
-        source_paths
-            .push(&rule.from, settings.root.join(&rule.to))
-            .context("invalid [[source-map]] rule")?;
-    }
+    let views_dir = args
+        .views_dir
+        .as_deref()
+        .map(crate::views::ViewsDir::open)
+        .transpose()?;
+    let source_paths = build_source_paths(args, &settings)?;
 
     let debug_info = &settings.config.debug_info;
     let debug_files = microscope_engine::DebugFileOptions {
@@ -189,6 +183,7 @@ pub fn prepare(
         batch: args.batch,
         json: args.json,
         views,
+        views_dir,
         source_paths,
     })
 }
@@ -197,6 +192,21 @@ pub fn read_files(start: &Path, args: &DebugArgs) -> Result<Files> {
     Files::read(start, &args.settings.user_file())
         .map(|files| files.with_overrides(&args.settings.set))
         .map_err(|error| anyhow!("{error}\n(--no-config starts without settings files)"))
+}
+
+fn build_source_paths(args: &DebugArgs, settings: &Settings) -> Result<SourcePathMap> {
+    let mut source_paths = SourcePathMap::new();
+    for (from, to) in &args.source_map {
+        source_paths
+            .push(from, to)
+            .context("invalid --source-map rule")?;
+    }
+    for rule in &settings.config.source_map {
+        source_paths
+            .push(&rule.from, settings.root.join(&rule.to))
+            .context("invalid [[source-map]] rule")?;
+    }
+    Ok(source_paths)
 }
 
 fn chosen_launch<'a>(

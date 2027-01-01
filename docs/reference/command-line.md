@@ -419,10 +419,10 @@ microscope debug [OPTIONS] [PROGRAM] [ARGS]...
 - `--debuginfod`: Download debug files no directory holds from the debuginfod servers `DEBUGINFOD_URLS` lists, sending them the modules' build ids.
 - `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
 - `--views <FILE>`: Present values with the views in FILE, ahead of the project's, the user's, the program's own, and the built-in ones. May be repeated; later files come first.
+- `--views-dir <DIR>`: Load views and renderers from DIR instead of .microscope/views.
 
 **Web UI**
 
-- `--views-dir <DIR>`: With --web, load views and renderers from DIR instead of .microscope/views.
 - `--stop-at-entry`: With --web, stop at the launched program's first instruction.
 - `--web`: Open the browser UI for this session.
 - `--port <PORT>`: Listen on PORT for --web. By default 7341, or any free port when it is taken.

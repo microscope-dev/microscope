@@ -1157,8 +1157,8 @@ fn repl_ctrl_l_and_clear_both_clear_inline_kitty_graphics() {
     let life_bin = scratch.path().join("life");
     compile_c_debug_target(&root.join("tests/fixtures/c/life/life.c"), &life_bin, &[]);
 
-    let views_dir = scratch.path().join(".microscope/views");
-    std::fs::create_dir_all(&views_dir).expect("create .microscope/views");
+    let views_dir = scratch.path().join("custom-views");
+    std::fs::create_dir_all(&views_dir).expect("create custom-views");
     let life_views = views_dir.join("life.views");
     std::fs::copy(root.join("tests/fixtures/c/life/life.views"), &life_views)
         .expect("copy life.views");
@@ -1172,9 +1172,9 @@ fn repl_ctrl_l_and_clear_both_clear_inline_kitty_graphics() {
             &[
                 "debug",
                 "--no-config",
+                "--views-dir",
+                views_dir.to_str().expect("utf8 views dir"),
                 life_bin.to_str().expect("utf8 life bin"),
-                "--views",
-                life_views.to_str().expect("utf8 life views"),
             ],
             &[
                 ("TERM", "xterm-ghostty"),

@@ -560,11 +560,8 @@ impl Cli {
         self.ui.columns()
     }
 
-    pub async fn load_views(&self, project_root: &std::path::Path, paths: &[PathBuf]) -> bool {
-        let warnings = self
-            .session
-            .load_view_sources(&crate::views::ViewsDir::project(project_root), paths)
-            .await;
+    pub async fn load_views(&self, views_dir: &crate::views::ViewsDir, paths: &[PathBuf]) -> bool {
+        let warnings = self.session.load_view_sources(views_dir, paths).await;
         for warning in &warnings {
             self.warn(&format!("views: {warning}"));
         }
@@ -668,8 +665,11 @@ impl Cli {
             self.warn(&warning);
         }
 
-        self.load_views(&self.session.settings.root, &args.views)
-            .await;
+        let views_dir = args
+            .views_dir
+            .clone()
+            .unwrap_or_else(|| crate::views::ViewsDir::project(&self.session.settings.root));
+        self.load_views(&views_dir, &args.views).await;
         self.apply_signal_settings().await?;
 
         let runtime = self.session.settings.config.step.runtime.into();

@@ -294,14 +294,13 @@ pub struct DebugArgs {
     )]
     pub views: Vec<PathBuf>,
 
-    /// With --web, load views and renderers from DIR instead of .microscope/views.
+    /// Load views and renderers from DIR instead of .microscope/views.
     #[arg(
         long = "views-dir",
         value_name = "DIR",
-        requires = "web",
         conflicts_with = "views",
         hide_short_help = true,
-        help_heading = "Web UI"
+        help_heading = "Debug information"
     )]
     pub views_dir: Option<PathBuf>,
 
@@ -1225,5 +1224,37 @@ mod tests {
         };
         assert_eq!(dbg.executable, Some(PathBuf::from("python")));
         assert_eq!(dbg.arguments, os(&["app.py", "-v"]));
+    }
+
+    #[test]
+    fn debug_accepts_views_dir_without_web_and_conflicts_with_views() {
+        let parsed = Args::try_parse_from([
+            "microscope",
+            "debug",
+            "--views-dir",
+            "/tmp/custom-views",
+            "./life",
+        ])
+        .expect("--views-dir should parse without --web");
+        let Tool::Debug(dbg) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(dbg.views_dir, Some(PathBuf::from("/tmp/custom-views")));
+        assert!(!dbg.web.web);
+        assert_eq!(dbg.executable, Some(PathBuf::from("./life")));
+
+        assert!(
+            Args::try_parse_from([
+                "microscope",
+                "debug",
+                "--views-dir",
+                "/tmp/custom-views",
+                "--views",
+                "/tmp/life.views",
+                "./life",
+            ])
+            .is_err(),
+            "--views-dir must still conflict with --views"
+        );
     }
 }
