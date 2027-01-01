@@ -10,6 +10,7 @@ mod debug_handler;
 pub(crate) mod debug_modules;
 #[cfg(test)]
 mod debug_tests;
+mod detach;
 pub(crate) mod dyld;
 pub(crate) mod exceptions;
 mod group;
