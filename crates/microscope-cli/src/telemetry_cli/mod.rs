@@ -1,6 +1,7 @@
 //! Telemetry query CLI (`sql`, `logs`, `traces`, `metrics`) and
 //! local collection mode (`run`).
 
+pub mod board_layout;
 pub mod commands;
 pub mod cross_signal;
 pub mod dashboard;

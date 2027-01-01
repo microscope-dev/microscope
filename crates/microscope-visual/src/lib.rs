@@ -60,9 +60,9 @@ pub use project::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use raster::{
-    FaceId, RasterImage, RasterOptions, RasterSession, gpos_pair_kern_fu, gpos_pair_kern_px,
-    measure_text_bounds, rasterize_drawing, rasterize_scene, resolve_glyph, shape_text,
-    truncate_to_width,
+    CompositeFrame, CompositePanel, FaceId, RasterImage, RasterOptions, RasterSession,
+    gpos_pair_kern_fu, gpos_pair_kern_px, measure_text_bounds, rasterize_drawing, rasterize_scene,
+    resolve_glyph, shape_text, truncate_to_width,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::{CompiledVisualModule, VisualEngine};

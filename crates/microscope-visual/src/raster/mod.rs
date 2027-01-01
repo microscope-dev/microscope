@@ -4,15 +4,19 @@
 //! premultiplied RGBA8 equals straight RGBA8 identically and feeds directly
 //! into PNG (`f=100`) and zlib (`f=32,o=z`) wire encoders.
 
+pub mod composite;
 pub mod shapes;
 pub mod text;
 
 use tiny_skia::Pixmap;
 
+use crate::raster::composite::validate_backing_size;
 use crate::raster::shapes::{WriteBudget, paint_shapes};
 use crate::raster::text::TextCache;
 use crate::scene::{ResolvedScene, resolve_scene};
 use crate::{Color, Drawing, Error, MAX_PIXELS, Palette};
+
+pub use composite::{CompositeFrame, CompositePanel};
 
 pub use text::{
     FaceId, PositionedGlyph, ShapedRun, gpos_pair_kern_fu, gpos_pair_kern_px, measure_text_bounds,
@@ -73,51 +77,8 @@ impl RasterSession {
         scene: &ResolvedScene,
         options: RasterOptions,
     ) -> Result<RasterImage, Error> {
-        let scale = if options.scale.is_finite() && options.scale > 0.0 {
-            options.scale.clamp(0.25, 8.0)
-        } else {
-            return Err(Error::Invalid("invalid raster scale".to_owned()));
-        };
-        if !scene.width.is_finite()
-            || !scene.height.is_finite()
-            || scene.width <= 0.0
-            || scene.height <= 0.0
-        {
-            return Err(Error::Invalid("invalid scene dimensions".to_owned()));
-        }
-
-        let max_pixels = options.max_pixels.min(MAX_PIXELS);
-        let raw_w = (scene.width * f64::from(scale)).round();
-        let raw_h = (scene.height * f64::from(scale)).round();
-        if !raw_w.is_finite() || !raw_h.is_finite() || raw_w < 1.0 || raw_h < 1.0 {
-            return Err(Error::Invalid("degenerate raster dimensions".to_owned()));
-        }
-        if raw_w > f64::from(u32::MAX) || raw_h > f64::from(u32::MAX) {
-            return Err(Error::WorkCapExceeded(
-                "raster dimensions overflow u32".to_owned(),
-            ));
-        }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "validated in [1.0, u32::MAX]"
-        )]
-        let width = raw_w as u32;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "validated in [1.0, u32::MAX]"
-        )]
-        let height = raw_h as u32;
-
-        let total_pixels = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or_else(|| Error::WorkCapExceeded("raster pixel count overflow".to_owned()))?;
-        if total_pixels > max_pixels {
-            return Err(Error::WorkCapExceeded(format!(
-                "raster size {width}x{height} ({total_pixels} px) exceeds {max_pixels} px cap"
-            )));
-        }
+        let (scale, width, height, total_pixels) =
+            validate_backing_size(scene.width, scene.height, options)?;
 
         let mut pixmap = Pixmap::new(width, height).ok_or_else(|| {
             Error::WorkCapExceeded(format!("failed to allocate {width}x{height} pixmap"))
