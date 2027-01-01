@@ -28,10 +28,11 @@ pub use inline::{
 };
 pub use parser::{KeyEvent, MAX_SEQ_BYTES, MouseEvent, MouseKind, TermEvent, TerminalParser};
 pub use presenter::{
-    InteractivePresenter, RenderKey, STATUS_ROWS, map_mouse_to_logical, resolve_cell_metrics,
+    InteractivePresenter, RTT_DOWNSCALE_THRESHOLD_MS, RenderKey, STATUS_ROWS, effective_scale_x10,
+    map_mouse_to_logical, resolve_cell_metrics, resolve_cell_metrics_with_scale,
 };
 pub use probe_tool::{TermProbeOptions, TermProbeReport, run_term_probe};
 pub use viewer::{
-    ControllerAction, InteractiveController, InteractiveOutcome, TerminalGuard,
-    run_interactive_viewer,
+    ControllerAction, InteractiveController, InteractiveFrame, InteractiveOptions,
+    InteractiveOutcome, TerminalGuard, run_interactive_viewer, run_interactive_viewer_with_options,
 };

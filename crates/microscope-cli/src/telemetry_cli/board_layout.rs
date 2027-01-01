@@ -171,8 +171,7 @@ pub fn layout_board(
     let mut y = BOARD_PAD;
     let mut row_h: f64 = 0.0;
 
-    for (idx, panel) in panels.iter().enumerate() {
-        let span = effective_spans[idx];
+    for (idx, (panel, &span)) in panels.iter().zip(effective_spans.iter()).enumerate() {
         if col > 0 && col + span > 12 {
             y += row_h + CARD_GAP;
             col = 0;

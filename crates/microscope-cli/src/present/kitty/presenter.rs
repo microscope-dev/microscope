@@ -46,15 +46,48 @@ impl RenderKey {
     }
 }
 
-/// Computes cell pixel dimensions and Retina scale (`1.0` or `2.0`) from probed
-/// capabilities and `TIOCGWINSZ` geometry.
+/// Default probe RTT threshold (ms) above which Retina `2.0x` automatically steps
+/// down to `1.0x` to keep remote SSH dashboard scrolling crisp unless overridden.
+pub const RTT_DOWNSCALE_THRESHOLD_MS: f64 = 20.0;
+
+/// Computes the effective backing pixel scale (`10` = `1.0x`, `20` = `2.0x`).
 #[must_use]
-pub fn resolve_cell_metrics(
+pub fn effective_scale_x10(
+    cell_h_px: u16,
+    scale_override: Option<u8>,
+    probe_rtt_ms: Option<f64>,
+    rtt_downscale_ms: Option<f64>,
+) -> u16 {
+    if let Some(scale) = scale_override {
+        return if scale >= 2 { 20 } else { 10 };
+    }
+    if let (Some(rtt), Some(threshold)) = (probe_rtt_ms, rtt_downscale_ms)
+        && rtt.is_finite()
+        && threshold.is_finite()
+        && rtt > threshold
+    {
+        return 10;
+    }
+    if cell_h_px >= 28 { 20 } else { 10 }
+}
+
+/// Computes cell pixel dimensions and effective backing scale (`10` or `20`) from
+/// probed capabilities, `TIOCGWINSZ` geometry, optional `--scale` override, and
+/// measured probe RTT.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure geometry helper combining winsize, probed caps, and RTT/scale overrides"
+)]
+pub fn resolve_cell_metrics_with_scale(
     cols: u16,
     rows: u16,
     xpixel: u16,
     ypixel: u16,
     caps: &TerminalCaps,
+    scale_override: Option<u8>,
+    probe_rtt_ms: Option<f64>,
+    rtt_downscale_ms: Option<f64>,
 ) -> (u16, u16, u16) {
     let (cw, ch) = if let Some((w, h)) = caps.cell_px {
         (w.max(1), h.max(1))
@@ -68,8 +101,21 @@ pub fn resolve_cell_metrics(
     } else {
         (DEFAULT_CELL_W_PX, DEFAULT_CELL_H_PX)
     };
-    let scale_x10 = if ch >= 28 { 20 } else { 10 };
+    let scale_x10 = effective_scale_x10(ch, scale_override, probe_rtt_ms, rtt_downscale_ms);
     (cw, ch, scale_x10)
+}
+
+/// Computes cell pixel dimensions and Retina scale (`1.0` or `2.0`) from probed
+/// capabilities and `TIOCGWINSZ` geometry.
+#[must_use]
+pub fn resolve_cell_metrics(
+    cols: u16,
+    rows: u16,
+    xpixel: u16,
+    ypixel: u16,
+    caps: &TerminalCaps,
+) -> (u16, u16, u16) {
+    resolve_cell_metrics_with_scale(cols, rows, xpixel, ypixel, caps, None, None, None)
 }
 
 /// Maps a terminal SGR mouse event (`?1016` pixel coordinates or 1-based cell

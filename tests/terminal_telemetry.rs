@@ -18,6 +18,7 @@ use microscope_cli::local_store::LocalStore;
 use microscope_cli::microscope_telemetry::normalizer::{
     NormalizedBatch, TelemetryStats, TelemetryStatusSnapshot, unix_now_ns,
 };
+use microscope_cli::telemetry_cli::dashboard::{ViewObject, ViewSpec};
 use microscope_cli::telemetry_cli::uds_server::UdsServerHandle;
 use microscope_cli::telemetry_cli::visual::{
     DashboardPanelSpec, DashboardSpec, TelemetryView, TelemetryVisualController,
@@ -828,13 +829,13 @@ fn checkout_cross_signal_pty_drilldown_selection_json_parity_and_json_unchanged(
             scene.is_some(),
             "service-health panel `{}` ({}) should produce a ResolvedScene",
             panel.id,
-            panel.view
+            panel.view.mark()
         );
         assert!(
             sel.is_some(),
             "service-health panel `{}` ({}) should produce a Selection",
             panel.id,
-            panel.view
+            panel.view.mark()
         );
     }
     // Also exercise `latency` (`latency-budget`) and `stat` (`summary`) projections explicitly.
@@ -848,8 +849,15 @@ fn checkout_cross_signal_pty_drilldown_selection_json_parity_and_json_unchanged(
                 .to_owned(),
         ),
         profile: None,
-        view: "latency".to_owned(),
-        options: BTreeMap::from([("above".to_owned(), serde_json::json!(250.0))]),
+        view: ViewSpec::Full(ViewObject {
+            mark: "latency".to_owned(),
+            digest: None,
+            fields: BTreeMap::new(),
+            panel_height: None,
+            focus: None,
+            explorer: None,
+            extra: BTreeMap::from([("above".to_owned(), serde_json::json!(250.0))]),
+        }),
     };
     let (lat_scene, _) = render_dashboard_panel(
         &target,
@@ -872,8 +880,7 @@ fn checkout_cross_signal_pty_drilldown_selection_json_parity_and_json_unchanged(
         width: 6,
         sql: Some("SELECT count(*) AS total FROM spans WHERE service = 'checkout'".to_owned()),
         profile: None,
-        view: "stat".to_owned(),
-        options: BTreeMap::new(),
+        view: ViewSpec::Short("stat".to_owned()),
     };
     let (sum_scene, _) = render_dashboard_panel(
         &target,

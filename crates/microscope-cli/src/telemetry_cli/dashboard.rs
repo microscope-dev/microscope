@@ -301,7 +301,7 @@ fn replace_one_minute_bucket(sql: &str, interval: &str) -> Option<String> {
         };
         let args_lower = &open_paren[..close_rel];
         let parts: Vec<&str> = args_lower.split(',').map(str::trim).collect();
-        if parts.len() == 2 && parts[0] == "ts" && parts[1] == "'1 minute'" {
+        if parts.as_slice() == ["ts", "'1 minute'"] {
             out.push_str(&sql[pos..start]);
             out.push_str("time_bucket(ts, '");
             out.push_str(interval);
@@ -325,10 +325,12 @@ fn replace_trailing_per_minute(title: &str, per_label: &str) -> String {
     let lower = title.to_ascii_lowercase();
     let suffix = "per minute";
     if lower.ends_with(suffix) {
-        let prefix_len = title.len() - suffix.len();
-        let boundary = prefix_len == 0
-            || !title.as_bytes()[prefix_len - 1].is_ascii_alphanumeric()
-                && title.as_bytes()[prefix_len - 1] != b'_';
+        let prefix_len = title.len().saturating_sub(suffix.len());
+        let prev = prefix_len
+            .checked_sub(1)
+            .and_then(|i| title.as_bytes().get(i))
+            .copied();
+        let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_');
         if boundary {
             return format!("{}{per_label}", &title[..prefix_len]);
         }
