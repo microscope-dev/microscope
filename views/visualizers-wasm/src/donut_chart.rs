@@ -81,7 +81,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         });
     }
 
-    let width = host_width(ctx, 1200.0);
+    let width = host_width(ctx, 640.0);
     let (cx, cy) = (width / 2.0, HEIGHT / 2.0);
     let outer = f64::min(92.0, HEIGHT / 2.0 - 34.0);
     let inner = outer * 0.62;

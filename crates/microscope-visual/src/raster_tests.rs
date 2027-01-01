@@ -364,6 +364,53 @@ fn non_bg_pixel_count(rgba: &[u8], bg: Color) -> usize {
 }
 
 #[test]
+fn compact_charts_fit_their_content_in_a_wide_viewport() {
+    let compiled = VisualEngine::new()
+        .compile(BUILT_IN_VISUALIZERS_WASM)
+        .unwrap();
+    let draw = |name: &str, input| {
+        let request = context_input(1456.0, ThemeMode::Dark, &Palette::dark(), input);
+        let answer = compiled
+            .draw(
+                compiled.index_of(name).unwrap(),
+                &encode_value(&request),
+                None,
+            )
+            .unwrap();
+        let Payload::Drawing(drawing) = answer.payload else {
+            panic!("expected a drawing for {name}");
+        };
+        drawing
+    };
+    for (name, input) in sample_inputs_for_all_15_builtins() {
+        let expected = match name {
+            "bits" => 150.0..=160.0,
+            "heatmap" => 708.0..=720.0,
+            "donut-chart" => 480.0..=640.0,
+            _ => continue,
+        };
+        let chart = draw(name, input);
+        assert!(expected.contains(&chart.width), "{name}: {}", chart.width);
+    }
+
+    // Eight rows fit. A ninth entry needs a summary row for the two smallest.
+    for count in [8, 9] {
+        let entries = (1..=count)
+            .map(|i| (format!("key{i}"), HostValue::Num(f64::from(i))))
+            .collect();
+        let input = HostValue::Record(vec![("entries".into(), HostValue::Record(entries))]);
+        let chart = draw("bar-chart", input);
+        assert!(chart.height <= 220.0);
+        let caption = chart.caption.unwrap();
+        assert_eq!(
+            caption.contains("top 7 + Other (2 more, total 3)"),
+            count == 9,
+            "{caption}"
+        );
+    }
+}
+
+#[test]
 fn all_15_builtins_render_conformantly_across_themes_and_scales() {
     let engine = VisualEngine::new();
     let compiled = engine
