@@ -1,6 +1,7 @@
 //! The telemetry query commands: `sql`, `logs`, `traces`, `metrics`, and
 //! `schema`.
 
+mod dashboard;
 mod logs;
 mod metrics;
 mod schema;
@@ -22,6 +23,7 @@ use super::{
 
 #[cfg(test)]
 pub(crate) use super::format::render_trace_text;
+pub use dashboard::{DashboardArgs, DashboardCommand, DashboardListArgs, run_dashboard};
 pub use logs::{LogsArgs, build_logs_sql, run_logs};
 #[cfg(test)]
 pub(crate) use metrics::detect_histogram_series;

@@ -360,10 +360,23 @@ pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
 
     let (server, token) = signed_in()?;
     let ca_file = ca_file();
+    let (org_id, resolved_org) = match args.org.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if let Ok(id) = trimmed.parse::<i64>() {
+                (Some(id), Some(id.to_string()))
+            } else {
+                let agent = http_agent(CONTROL_TIMEOUT, ca_file.as_deref())?;
+                let projects = crate::cli::cloud::fetch_projects(&agent, &server, &token)?;
+                let id = crate::cli::cloud::resolve_org_id(&projects, trimmed)?;
+                (Some(id), Some(id.to_string()))
+            }
+        }
+        None => (None, None),
+    };
     let project = match args.project.as_deref() {
         Some(project) => {
             let agent = http_agent(CONTROL_TIMEOUT, ca_file.as_deref())?;
-            let org_id = args.org.as_deref().and_then(|org| org.parse().ok());
             Some(resolve_project_id(
                 &agent, &server, &token, org_id, project,
             )?)
@@ -375,7 +388,7 @@ pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
         server: server.to_string(),
         token,
         ca_file,
-        org: args.org.clone(),
+        org: resolved_org,
         project,
     })
 }
@@ -1036,14 +1049,16 @@ fn remote_post_json<T: for<'de> Deserialize<'de>>(
     let agent = http_agent(CONTROL_TIMEOUT, ca_file)?;
     let url = format!("{}/api/query/sql", server.trim_end_matches('/'));
     let body = serde_json::to_vec(req)?;
-    let resp = agent
+    let mut resp = agent
         .post(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .header("Content-Type", "application/json")
+        .header("Accept-Encoding", "gzip")
         .send(body.as_slice())
         .with_context(|| format!("POST {url} failed"))?;
     let status = resp.status().as_u16();
-    let text = resp.into_body().read_to_string().unwrap_or_default();
+    let text = crate::cli::cloud::read_body_checked(&mut resp, 32 * 1024 * 1024)
+        .unwrap_or_else(|_| String::new());
     if status >= 400 {
         return Err(server_error(&url, status, &text));
     }
@@ -1056,22 +1071,32 @@ fn remote_post_ndjson(
     ca_file: Option<&Path>,
     req: &SqlApiRequest,
 ) -> Result<ExecutedQuery> {
+    use std::io::Read as _;
+
     let agent = http_agent(CONTROL_TIMEOUT, ca_file)?;
     let url = format!("{}/api/query/sql", server.trim_end_matches('/'));
     let body = serde_json::to_vec(req)?;
-    let resp = agent
+    let mut resp = agent
         .post(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .header("Content-Type", "application/json")
+        .header("Accept-Encoding", "gzip")
         .send(body.as_slice())
         .with_context(|| format!("POST {url} failed"))?;
     let status = resp.status().as_u16();
     if status >= 400 {
-        let text = resp.into_body().read_to_string().unwrap_or_default();
+        let text = crate::cli::cloud::read_body_checked(&mut resp, 4 * 1024 * 1024)
+            .unwrap_or_else(|_| String::new());
         return Err(server_error(&url, status, &text));
     }
-    let reader = BufReader::new(resp.into_body().into_reader());
-    collect_ndjson(reader)
+    let gzip = crate::cli::cloud::is_gzip_encoded(&resp);
+    let body_reader = resp.into_body().into_reader();
+    if gzip {
+        let gz = flate2::read::GzDecoder::new(body_reader).take(64 * 1024 * 1024);
+        collect_ndjson(BufReader::new(gz))
+    } else {
+        collect_ndjson(BufReader::new(body_reader))
+    }
 }
 
 fn collect_ndjson<R: BufRead>(reader: R) -> Result<ExecutedQuery> {

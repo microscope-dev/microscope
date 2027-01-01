@@ -382,6 +382,28 @@ pub fn upload_capture(
     Ok(result)
 }
 
+pub fn get_json_authed(
+    agent: &ureq::Agent,
+    server: &Server,
+    token: &str,
+    path: &str,
+) -> Result<serde_json::Value> {
+    let mut resp = agent
+        .get(server.url(path))
+        .header("authorization", &format!("Bearer {token}"))
+        .header("accept-encoding", "gzip")
+        .call()
+        .with_context(|| format!("request to {path} failed"))?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        let text = read_body(&mut resp, 32 * 1024 * 1024);
+        bail!("{path} failed ({status}): {}", extract_error(&text));
+    }
+    let text = read_body_checked(&mut resp, 32 * 1024 * 1024)
+        .with_context(|| format!("could not decode response from {path}"))?;
+    serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
+}
+
 pub fn post_json_authed(
     agent: &ureq::Agent,
     server: &Server,
@@ -407,7 +429,7 @@ pub fn post_json_authed(
     serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
 }
 
-fn is_gzip_encoded(resp: &ureq::http::Response<ureq::Body>) -> bool {
+pub fn is_gzip_encoded(resp: &ureq::http::Response<ureq::Body>) -> bool {
     resp.headers()
         .get_all("content-encoding")
         .iter()
@@ -440,7 +462,10 @@ fn decode_body_bytes(raw: &[u8], gzip: bool, limit: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn read_body_checked(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<String> {
+pub fn read_body_checked(
+    resp: &mut ureq::http::Response<ureq::Body>,
+    limit: u64,
+) -> Result<String> {
     let gzip = is_gzip_encoded(resp);
     let raw = resp
         .body_mut()

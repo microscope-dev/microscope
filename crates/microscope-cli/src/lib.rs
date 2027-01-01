@@ -366,6 +366,7 @@ async fn async_main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Tool::Dashboard(dash_args) => telemetry_cli::commands::run_dashboard(dash_args),
         Tool::Logs(logs_args) => telemetry_cli::commands::run_logs(logs_args),
         Tool::Traces(traces_args) => telemetry_cli::commands::run_traces(traces_args),
         Tool::Metrics(metrics_args) => telemetry_cli::commands::run_metrics(metrics_args),

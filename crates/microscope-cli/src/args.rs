@@ -24,7 +24,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         "Observe & Debug",
         &["run", "record", "bench", "debug", "web", "dap"],
     ),
-    ("Query", &["logs", "traces", "metrics", "profile", "sql"]),
+    (
+        "Query",
+        &["dashboard", "logs", "traces", "metrics", "profile", "sql"],
+    ),
     ("Cloud", &["auth", "upload", "agent"]),
     ("Setup", &["visualizer", "config", "help"]),
 ];
@@ -73,6 +76,10 @@ pub enum Tool {
     /// Serve the Debug Adapter Protocol to an editor.
     #[command(version = microscope_engine::VERSION_WITH_BUILD)]
     Dap(dap::DapArgs),
+
+    /// Open or list telemetry dashboards from production, local runs, or JSON files.
+    #[command(visible_alias = "dashboards")]
+    Dashboard(crate::telemetry_cli::commands::DashboardArgs),
 
     /// Query or follow logs and events.
     Logs(crate::telemetry_cli::commands::LogsArgs),

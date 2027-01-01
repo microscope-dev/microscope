@@ -19,6 +19,7 @@
 
 **Query**
 
+- [`dashboard`](#microscope-dashboard): Open or list telemetry dashboards from production, local runs, or JSON files.
 - [`logs`](#microscope-logs): Query or follow logs and events.
 - [`traces`](#microscope-traces): Find slow or failing spans, or show one whole trace.
 - [`metrics`](#microscope-metrics): List metric series, or show one metric's values and rates.
@@ -605,6 +606,82 @@ Examples:
 microscope dap
 microscope dap --listen 127.0.0.1:4711 --log dap.log
 ```
+
+## microscope dashboard
+
+Open or list telemetry dashboards from production, local runs, or JSON files.
+
+```text
+microscope dashboard [OPTIONS] [DASHBOARD]
+       microscope dashboard <COMMAND>
+```
+
+- [`list`](#microscope-dashboard-list): List available built-in, project-local, and remote server dashboards.
+
+**Arguments**
+
+- `DASHBOARD`: Dashboard ID (e.g. `fleet-overview`, `42`), built-in template (`service-health`, `profile-comparison`, `capture`), or path to a `.json` file. Omit to open the default local dashboard.
+
+**Options**
+
+- `--panel <PANEL_ID>`: Render or select one specific panel ID (e.g. `duration`, `spans`, `cost`).
+- `-s`, `--service <SERVICE>`: Narrow panel queries to this service name.
+- `--refresh <DURATION|off>`: Override auto-refresh interval (e.g. `2s`, `10s`, `off`).
+- `--scale <1|2>`: Override terminal backing pixel scale (`1` or `2`).
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+- `--visual <MODE>`: Render the query graphically in a Kitty-capable terminal (`inline` or `interactive`). Falls back to text on unsupported terminals, pipes, or `TERM=dumb`.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--selection-json`: Emit the active visualization `Selection` as typed JSON to stdout without requiring a TTY (leaves `--json` report schemas unchanged).
+- `--select <KEY>`: Target a specific bucket, span, log row, or key for `--selection-json` or initial `--visual` focus.
+
+Examples:
+
+```text
+microscope dashboard --visual=interactive
+microscope dashboard list --org acme
+microscope dashboard fleet-overview --project prod --visual=interactive
+microscope dashboard 42 --project prod --since 6h --visual=interactive
+microscope dashboard service-health --panel duration --visual=inline
+microscope dashboard ./ops/checkout.json --run latest --visual=interactive
+```
+
+### microscope dashboard list
+
+List available built-in, project-local, and remote server dashboards.
+
+```text
+microscope dashboard list [OPTIONS]
+```
+
+**Options**
+
+- `--org <ORG>`: Query dashboards for this organization (id or name) on the server.
+- `--remote`: List dashboards from the remote server even without `--org`.
+- `--json`: Emit JSON instead of a table.
 
 ## microscope logs
 
