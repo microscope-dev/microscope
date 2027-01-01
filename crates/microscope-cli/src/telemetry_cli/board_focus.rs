@@ -209,10 +209,10 @@ pub fn narrow_executed_query(query: &ExecutedQuery, focus: &BoardFocus) -> Execu
     }
 }
 
-fn intersect_i64(a: (i64, i64), b: (i64, i64)) -> (i64, i64) {
+fn intersect_i64(a: (i64, i64), b: (i64, i64)) -> Option<(i64, i64)> {
     let from = a.0.max(b.0);
-    let to = a.1.min(b.1).max(from);
-    (from, to)
+    let to = a.1.min(b.1);
+    (from <= to).then_some((from, to))
 }
 
 /// Applies `service` and [`BoardFocus`] to a SQL panel query using `microscope_sql` AST narrowing.
@@ -242,7 +242,10 @@ pub fn apply_sql_focus(
         // SQL windows include both ends; subtract 1 ns from half-open `to_ns`.
         let from = i64::try_from(bucket.from_ns).unwrap_or(base_window.0);
         let to = i64::try_from(bucket.to_ns.saturating_sub(1)).unwrap_or(base_window.1);
-        intersect_i64(base_window, (from, to))
+        let Some(hit) = intersect_i64(base_window, (from, to)) else {
+            bail!("Selected bucket is outside the current time window.");
+        };
+        hit
     } else {
         base_window
     };
@@ -277,9 +280,10 @@ pub fn apply_profile_focus(
     {
         let from = interval.from_ns.max(candidate.from_ns);
         let to = interval.to_ns.min(candidate.to_ns);
-        if let Some(next) = TimeIntervalNs::new(from, to) {
-            interval = next;
-        }
+        let Some(next) = TimeIntervalNs::new(from, to) else {
+            bail!("Selected focus interval does not overlap the current window.");
+        };
+        interval = next;
     }
     Ok((service, interval, focus.fn_name.clone()))
 }
@@ -292,6 +296,10 @@ mod tests {
     use crate::telemetry_cli::uds_server::ColumnJson;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "table-driven parity test covering pick, narrow, sql, profile, and disjoint focus bounds"
+    )]
     fn focus_pick_narrow_and_sql_profile_scope_parity_table() {
         let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
         assert!(is_valid_trace_id(trace));
@@ -398,5 +406,21 @@ mod tests {
             iv,
             TimeIntervalNs::new(1_010_000_000_000, 1_010_250_000_000).expect("iv")
         );
+
+        // 6. Disjoint intervals return Err instead of silently shifting/dropping focus
+        let disjoint = BoardFocus {
+            bucket: TimeIntervalNs::new(9_000_000_000_000, 9_060_000_000_000),
+            ..BoardFocus::default()
+        };
+        assert!(
+            apply_sql_focus(
+                "SELECT ts, body FROM logs",
+                &disjoint,
+                None,
+                (0, 2_000_000_000_000),
+            )
+            .is_err()
+        );
+        assert!(apply_profile_focus(None, base_iv, &disjoint).is_err());
     }
 }

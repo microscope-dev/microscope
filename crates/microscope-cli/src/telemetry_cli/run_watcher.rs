@@ -373,21 +373,24 @@ impl RunWatcher {
                             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                         }
-                        let transition = {
-                            let mut guard = state_c
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            match &mode {
-                                RunSourceMode::FollowLatest { runs_dir } => {
-                                    poll_follow_once(runs_dir, &mut guard)
-                                }
-                                RunSourceMode::Pinned(_) => poll_pinned_local_once(&mut guard),
+                        let mut candidate = state_c
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
+                        // Probe filesystem / UDS outside the mutex so UI `snapshot()` never blocks.
+                        let transition = match &mode {
+                            RunSourceMode::FollowLatest { runs_dir } => {
+                                poll_follow_once(runs_dir, &mut candidate)
                             }
+                            RunSourceMode::Pinned(_) => poll_pinned_local_once(&mut candidate),
                         };
-                        if transition.is_some()
-                            && let Some(ref w) = wake
-                        {
-                            w.wake();
+                        if transition.is_some() {
+                            *state_c
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = candidate;
+                            if let Some(ref w) = wake {
+                                w.wake();
+                            }
                         }
                     }
                 })

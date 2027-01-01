@@ -656,6 +656,26 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
         "expected actionable message on silent PTY, got:\n{}",
         silent_term.screen_text()
     );
+
+    let mut tmux_term = HeadlessTerm::silent(120, 40, 18, 36);
+    let mut tmux_child = tmux_term
+        .spawn(
+            &bin,
+            &["dashboard", "--visual=interactive"],
+            &[
+                ("TERM", "tmux-256color"),
+                ("TMUX", "/tmp/tmux-1000/default,1,0"),
+            ],
+            false,
+        )
+        .expect("spawn tmux pty");
+    let tmux_status = tmux_term.wait_for_exit(&mut tmux_child, Duration::from_secs(5));
+    assert_eq!(tmux_status.code(), Some(2));
+    assert!(
+        tmux_term.screen_text().contains("tmux"),
+        "expected tmux-specific guidance on TMUX silent PTY, got:\n{}",
+        tmux_term.screen_text()
+    );
 }
 
 #[test]
@@ -851,4 +871,128 @@ fn run_visual_interactive_inline_and_prespawn_fail_fast() {
     assert_eq!(int_term.slave_termios(), saved_termios);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn open_fd_count() -> usize {
+    #[cfg(target_os = "macos")]
+    let dir = "/dev/fd";
+    #[cfg(target_os = "linux")]
+    let dir = "/proc/self/fd";
+    std::fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
+#[test]
+#[ignore = "soak: run via just stress"]
+fn soak_100x_scroll_resize_hotswap_expand_quit_zero_leaks() {
+    let xdg_state = temp_dir("dashboard-soak");
+    let runs_root = xdg_state.join("microscope").join("runs");
+    let run1 = runs_root.join("20270101-000001-soak1");
+    let store1 = populate_local_run(&run1, "soak_hot_v1", 6_000_000);
+    drop(store1);
+
+    let bin = microscope_bin();
+    let xdg_s = xdg_state.to_str().expect("utf8");
+    let fd_baseline = open_fd_count();
+
+    // 1. 100 rapid scroll / resize / expand / collapse interactions in one live session.
+    let mut term = HeadlessTerm::new(165, 46, 18, 36, true);
+    let mut child = term
+        .spawn(
+            &bin,
+            &["dashboard", "--visual=interactive"],
+            &[("XDG_STATE_HOME", xdg_s), ("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn soak dashboard");
+    let pid = child.id();
+
+    assert!(
+        term.wait_until(
+            |t| {
+                let txt = t.screen_text();
+                t.kitty_generation() >= 1
+                    && !t.placements().is_empty()
+                    && txt.contains("Service health")
+                    && !txt.contains("0/8 ready")
+            },
+            Duration::from_secs(10),
+        ),
+        "soak initial frame failed"
+    );
+
+    for step in 0..100u32 {
+        if step == 50 {
+            // Mid-soak run hot-swap onto a newer run directory.
+            let run2 = runs_root.join("20270101-000002-soak2");
+            let store2 = populate_local_run(&run2, "soak_hot_v2", 8_000_000);
+            drop(store2);
+        }
+        match step % 5 {
+            0 => {
+                let _ = term.write_input(b"jj");
+            }
+            1 => {
+                let _ = term.write_input(b"kk");
+            }
+            2 => {
+                term.resize(92, 34, 18, 36, pid);
+            }
+            3 => {
+                term.resize(165, 46, 18, 36, pid);
+            }
+            _ => {
+                let _ = term.send_key(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_NONE, Some("\r"));
+                let _ = term.pump_once(Duration::from_millis(20));
+                let _ = term.send_key(GHOSTTY_KEY_ESCAPE, GHOSTTY_MODS_NONE, None);
+            }
+        }
+        let _ = term.pump_once(Duration::from_millis(15));
+    }
+
+    let gen_after_storm = term.kitty_generation();
+    term.write_input(b"r").expect("refresh after storm");
+    assert!(
+        term.wait_until(
+            |t| t.kitty_generation() > gen_after_storm,
+            Duration::from_secs(8),
+        ),
+        "dashboard must stay responsive after 100x scroll/resize/expand storm"
+    );
+
+    term.send_key(GHOSTTY_KEY_Q, GHOSTTY_MODS_NONE, Some("q"))
+        .expect("quit soak");
+    let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "soak session must exit cleanly");
+    drop(term);
+
+    // 2. 10 full open -> render -> quit cycles verifying zero FD leaks.
+    for cycle in 0..10 {
+        let mut t = HeadlessTerm::new(120, 36, 18, 36, true);
+        let mut c = t
+            .spawn(
+                &bin,
+                &["dashboard", "--visual=interactive"],
+                &[("XDG_STATE_HOME", xdg_s), ("TERM", "xterm-ghostty")],
+                false,
+            )
+            .expect("spawn cycle");
+        assert!(
+            t.wait_until(
+                |ht| ht.kitty_generation() >= 1 && !ht.placements().is_empty(),
+                Duration::from_secs(8),
+            ),
+            "cycle {cycle} did not render"
+        );
+        t.send_key(GHOSTTY_KEY_Q, GHOSTTY_MODS_NONE, Some("q"))
+            .expect("quit cycle");
+        let st = t.wait_for_exit(&mut c, Duration::from_secs(5));
+        assert!(st.success(), "cycle {cycle} exit failed: {st:?}");
+    }
+
+    let fd_after = open_fd_count();
+    assert!(
+        fd_after <= fd_baseline + 8,
+        "FD leak detected across dashboard soak: before={fd_baseline}, after={fd_after}"
+    );
+    let _ = std::fs::remove_dir_all(&xdg_state);
 }

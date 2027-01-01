@@ -193,6 +193,8 @@ impl QueryPool {
                 }
                 Err(QueryFailure::FatalAuth(msg)) => {
                     self.fatal_error = Some(msg.clone());
+                    // Sibling queued tasks in this generation were dropped by the worker.
+                    self.in_flight_keys.clear();
                 }
                 Ok(_) | Err(QueryFailure::Transient(_)) => {}
             }
@@ -284,20 +286,46 @@ fn worker_loop(
     }
 }
 
+fn parse_retry_after_secs(lower: &str) -> Option<u64> {
+    let idx = lower.find("retry-after")?;
+    let rest = lower.get(idx + "retry-after".len()..)?;
+    let digits: String = rest
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse::<u64>().ok().filter(|&s| s > 0)
+}
+
 fn classify_error(err: &anyhow::Error) -> QueryFailure {
     let msg = format!("{err:#}");
     let lower = msg.to_ascii_lowercase();
-    if lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("404")
-        || lower.contains("unauthorized")
-        || lower.contains("forbidden")
-    {
+    let is_fatal_http = [
+        "(401)",
+        "(403)",
+        "(404)",
+        "status 401",
+        "status 403",
+        "status 404",
+        "http 401",
+        "http 403",
+        "http 404",
+        "unauthorized",
+        "forbidden",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat));
+    if is_fatal_http {
         return QueryFailure::FatalAuth(msg);
     }
-    if lower.contains("429") || lower.contains("too many requests") {
+    if lower.contains("(429)")
+        || lower.contains("status 429")
+        || lower.contains("http 429")
+        || lower.contains("too many requests")
+    {
+        let secs = parse_retry_after_secs(&lower).unwrap_or(5).min(120);
         return QueryFailure::RateLimited {
-            retry_after: Duration::from_secs(5),
+            retry_after: Duration::from_secs(secs),
             message: msg,
         };
     }
@@ -373,34 +401,26 @@ pub fn diff_correlated_profiles(
     base: &CorrelatedProfile,
 ) -> CorrelatedProfile {
     let base_paths = stack_path_weights(&base.tree.frames);
-    let head_paths = stack_path_weights(&head.tree.frames);
+    let mut head_path_idx: BTreeMap<Vec<String>, usize> = BTreeMap::new();
 
     let mut out_frames = Vec::with_capacity(head.tree.frames.len() + base.tree.frames.len() / 2);
     for (idx, f) in head.tree.frames.iter().enumerate() {
         let path = frame_stack_path(&head.tree.frames, idx);
+        head_path_idx.entry(path.clone()).or_insert(idx);
         let base_inc = base_paths.get(&path).copied().unwrap_or(0.0);
         let mut cloned = f.clone();
         cloned.baseline = Some(base_inc);
         out_frames.push(cloned);
     }
 
-    // Append base-only paths so removed hotspots also appear in differential charts.
+    // Append base-only paths in O(N) so removed hotspots appear in differential charts.
     let mut base_idx_map: Vec<Option<usize>> = vec![None; base.tree.frames.len()];
     for (idx, bf) in base.tree.frames.iter().enumerate() {
         let path = frame_stack_path(&base.tree.frames, idx);
-        if let Some(existing) = head
-            .tree
-            .frames
-            .iter()
-            .enumerate()
-            .position(|(hi, _)| frame_stack_path(&head.tree.frames, hi) == path)
-        {
+        if let Some(&existing) = head_path_idx.get(&path) {
             if let Some(slot) = base_idx_map.get_mut(idx) {
                 *slot = Some(existing);
             }
-            continue;
-        }
-        if head_paths.contains_key(&path) {
             continue;
         }
         let parent = bf
@@ -424,6 +444,7 @@ pub fn diff_correlated_profiles(
     CorrelatedProfile {
         tree: ProfileTree {
             frames: out_frames,
+            functions: None,
             ..head.tree.clone()
         },
         sample_count: head.sample_count,

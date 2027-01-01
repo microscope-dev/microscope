@@ -51,6 +51,7 @@ pub fn load_run_dashboard_spec(dashboard: Option<&Path>) -> Result<DashboardSpec
 pub struct EmbeddedDashboardHandle {
     pub stop_child: Arc<AtomicBool>,
     pub child_running: Arc<AtomicBool>,
+    pub close_ui: Arc<AtomicBool>,
     pub ui_done: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -67,6 +68,7 @@ impl EmbeddedDashboardHandle {
         let explicit_source = dashboard.is_some();
         let stop_child = Arc::new(AtomicBool::new(false));
         let child_running = Arc::new(AtomicBool::new(true));
+        let close_ui = Arc::new(AtomicBool::new(false));
         let ui_done = Arc::new(AtomicBool::new(false));
 
         let target = QueryTarget::LocalUds {
@@ -86,6 +88,7 @@ impl EmbeddedDashboardHandle {
             embedded_run: Some(EmbeddedRunControl {
                 stop_child: Arc::clone(&stop_child),
                 child_running: Arc::clone(&child_running),
+                close_ui: Arc::clone(&close_ui),
             }),
         };
 
@@ -105,6 +108,7 @@ impl EmbeddedDashboardHandle {
         Ok(Self {
             stop_child,
             child_running,
+            close_ui,
             ui_done,
             thread: Some(thread),
         })
@@ -115,6 +119,18 @@ impl EmbeddedDashboardHandle {
         self.child_running.store(false, Ordering::SeqCst);
     }
 
+    /// Programmatically closes the interactive dashboard (e.g. on child launch failure)
+    /// and waits for alt-screen/termios teardown before returning.
+    pub async fn close_immediately(mut self) {
+        self.close_ui.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.thread.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+        }
+    }
+
     /// Waits for the user to close the interactive dashboard (`q`).
     pub async fn wait_until_closed(mut self) {
         if let Some(handle) = self.thread.take() {
@@ -122,6 +138,15 @@ impl EmbeddedDashboardHandle {
                 let _ = handle.join();
             })
             .await;
+        }
+    }
+}
+
+impl Drop for EmbeddedDashboardHandle {
+    fn drop(&mut self) {
+        self.close_ui.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -208,7 +233,7 @@ pub fn emit_post_run_inline_visual(
     // 4. Otherwise try metrics summary table.
     if let Ok(executed) = execute_query(
         &target,
-        "SELECT metric, service, count(*) AS points, avg(value) AS avg_value FROM metrics GROUP BY metric, service ORDER BY points DESC LIMIT 30",
+        "SELECT name, service, count(*) AS points, avg(value) AS avg_value FROM metrics GROUP BY name, service ORDER BY points DESC LIMIT 30",
         from_ns,
         to_ns,
     ) && !executed.rows.is_empty()
@@ -243,7 +268,8 @@ pub(super) async fn wait_for_child_with_flag(
     super::run_local::RunLocalError,
 > {
     let mut interrupted = false;
-    let mut sent_term_at: Option<std::time::Instant> = None;
+    let mut sent_int_at: Option<std::time::Instant> = None;
+    let mut sent_term = false;
     let mut sent_kill = false;
 
     loop {
@@ -257,12 +283,16 @@ pub(super) async fn wait_for_child_with_flag(
                     interrupted = true;
                     if let Ok(pid_i32) = i32::try_from(child_pid) {
                         let pid = nix::unistd::Pid::from_raw(pid_i32);
-                        match sent_term_at {
+                        match sent_int_at {
                             None => {
-                                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
-                                sent_term_at = Some(std::time::Instant::now());
+                                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT);
+                                sent_int_at = Some(std::time::Instant::now());
                             }
-                            Some(t) if !sent_kill && t.elapsed() >= std::time::Duration::from_secs(2) => {
+                            Some(t) if !sent_term && t.elapsed() >= std::time::Duration::from_millis(1_500) => {
+                                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM);
+                                sent_term = true;
+                            }
+                            Some(t) if !sent_kill && t.elapsed() >= std::time::Duration::from_secs(3) => {
                                 let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
                                 sent_kill = true;
                             }

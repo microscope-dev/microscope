@@ -222,6 +222,13 @@ pub fn inline_tty_preflight() -> bool {
 /// Emits zero escape bytes on non-TTY, backgrounded, or `TERM=dumb` sessions, and
 /// always restores cooked `termios` byte-identically.
 pub fn probe_visual_terminal() -> Result<TerminalCaps, VisualTerminalFailure> {
+    probe_visual_terminal_with_min_size(1, 2)
+}
+
+fn probe_visual_terminal_with_min_size(
+    min_cols: u16,
+    min_rows: u16,
+) -> Result<TerminalCaps, VisualTerminalFailure> {
     preflight_visual_terminal()?;
 
     let tty = sys::open_controlling_tty().map_err(|_| VisualTerminalFailure::NonTty)?;
@@ -229,7 +236,7 @@ pub fn probe_visual_terminal() -> Result<TerminalCaps, VisualTerminalFailure> {
         return Err(VisualTerminalFailure::Backgrounded);
     }
     let ws = sys::tty_window_size(tty.as_fd()).map_err(|_| VisualTerminalFailure::TooSmall)?;
-    if ws.cols == 0 || ws.rows < 2 {
+    if ws.cols < min_cols || ws.rows < min_rows {
         return Err(VisualTerminalFailure::TooSmall);
     }
 
@@ -262,7 +269,13 @@ pub fn probe_visual_terminal() -> Result<TerminalCaps, VisualTerminalFailure> {
 /// Verifies Kitty graphics support for an explicit `--visual=<mode>` flag, failing
 /// fast with [`UnsupportedVisualError`] (exit code 2) when unsupported.
 pub fn require_visual_terminal(mode: &'static str) -> Result<TerminalCaps, UnsupportedVisualError> {
-    probe_visual_terminal().map_err(|reason| UnsupportedVisualError { mode, reason })
+    let (min_cols, min_rows) = if mode == "interactive" {
+        (10, super::presenter::STATUS_ROWS.saturating_add(1))
+    } else {
+        (1, 2)
+    };
+    probe_visual_terminal_with_min_size(min_cols, min_rows)
+        .map_err(|reason| UnsupportedVisualError { mode, reason })
 }
 
 /// Probes Kitty graphics capability and renders an inline scrollback image.

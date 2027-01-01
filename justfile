@@ -125,6 +125,7 @@ stress:
     {{test_env}}
     ./scripts/nextest.sh --run-ignored only --test node --test go -E '(binary(node) & test(/^live::live_reads_under_/)) | (binary(go) & test(/_stress$/))'
     ./scripts/nextest.sh --run-ignored only -p microscope --test terminal_visual -E 'test(=soak_100x_open_resize_quit_throttled_pty_zero_leaks)'
+    ./scripts/nextest.sh --run-ignored only -p microscope --test terminal_dashboard -E 'test(=soak_100x_scroll_resize_hotswap_expand_quit_zero_leaks)'
     MICROSCOPE_E2E_SOAK=1 just web-e2e e2e/soak.spec.ts
     just kind-if-docker
     just props

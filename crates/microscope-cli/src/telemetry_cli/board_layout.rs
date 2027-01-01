@@ -123,8 +123,8 @@ pub fn layout_board(
     viewport_width: f64,
     viewport_height: f64,
 ) -> BoardLayout {
-    let vp_w = viewport_width.max(240.0);
-    let vp_h = viewport_height.max(160.0);
+    let vp_w = viewport_width.max(160.0);
+    let vp_h = viewport_height.max(44.0);
     let tier = if vp_w >= 960.0 {
         LayoutTier::Grid12
     } else if vp_w >= 640.0 {
@@ -133,7 +133,7 @@ pub fn layout_board(
         LayoutTier::Stack1
     };
 
-    let inner_w = (BOARD_PAD.mul_add(-2.0, vp_w) - SCROLLBAR_GUTTER).max(MIN_CARD_INNER_W);
+    let inner_w = (BOARD_PAD.mul_add(-2.0, vp_w) - SCROLLBAR_GUTTER).max(120.0);
     let col_w = (CARD_GAP.mul_add(-11.0, inner_w) / 12.0).max(1.0);
 
     let effective_spans: Vec<u32> = panels

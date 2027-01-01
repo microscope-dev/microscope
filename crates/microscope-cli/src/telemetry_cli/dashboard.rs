@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use microscope_visual::project::{DataResult, Projection, RowsData};
 use microscope_visual::selection::{Selection, TimeIntervalNs};
 use microscope_visual::{
@@ -808,7 +808,10 @@ pub fn run_dashboard_panels(
                 }
             }
         }
-        bail!("terminal could not complete --visual rendering");
+        eprintln!("error: terminal could not complete --visual rendering");
+        return Ok(ExitCode::from(
+            crate::present::kitty::EXIT_UNSUPPORTED_VISUAL,
+        ));
     }
 
     // Text summary output (default when --visual is not passed).

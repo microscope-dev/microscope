@@ -82,11 +82,17 @@ microscope run [OPTIONS] [-- <PROGRAM>...]
 
 **Web UI**
 
-- `--dashboard <FILE>`: With --web, open this dashboard JSON.
+- `--dashboard <FILE>`: Open this dashboard JSON (works with `--web`, `--visual`, or companion `microscope dashboard`).
 - `--web`: Open the browser UI for this session.
 - `--port <PORT>`: Listen on PORT for --web. By default 7341, or any free port when it is taken.
 - `--host <ADDRESS>`: Listen on ADDRESS for --web, such as 0.0.0.0 to share with the local network (default: 127.0.0.1).
 - `--no-open`: With --web, print the link without opening a browser.
+
+**Visual**
+
+- `--visual <MODE>`: Render a live interactive terminal dashboard (`interactive`) or a compact post-run summary chart (`inline`) in a Kitty-capable terminal.
+  - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
+  - `interactive`: Open an interactive alt-screen terminal viewer.
 
 **Settings**
 

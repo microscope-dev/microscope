@@ -711,7 +711,7 @@ async fn run_local_inner(
         Ok(outcome) => outcome,
         Err(err @ RunLocalError::Launch { .. }) => {
             if let Some(dash) = embedded_dashboard {
-                dash.wait_until_closed().await;
+                dash.close_immediately().await;
             }
             if let Some(server) = web_server {
                 let _ = server.stop().await;
@@ -723,7 +723,7 @@ async fn run_local_inner(
         }
         Err(err) => {
             if let Some(dash) = embedded_dashboard {
-                dash.wait_until_closed().await;
+                dash.close_immediately().await;
             }
             if let Some(server) = web_server {
                 let _ = server.stop().await;

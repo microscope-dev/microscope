@@ -30,6 +30,50 @@ Interactive profile controls:
 - **Search:** `/` to filter incrementally, `Enter` to focus match, `n` for next match, `Esc` to cancel.
 - **Job control & exit:** `Ctrl-Z` suspends cleanly (leaving alt-screen and restoring cooked `termios`), `fg` re-probes and redraws, `q` or `Ctrl-C` exits.
 
+### Scrollable terminal dashboards and `microscope run --visual`
+
+```sh
+# Zero-flag local HUD: starts before any run exists, auto-attaches to query.sock,
+# freezes onto DuckDB when the run stops, and hot-swaps onto the next restart
+microscope dashboard --visual=interactive
+
+# Integrated live cockpit (Ctrl-C stops target while keeping final board open until q)
+microscope run --visual=interactive -- ./my-server
+microscope run --visual=interactive --dashboard ./ops/dev.json -- ./my-server
+
+# Compact post-run inline summary chart (preserves target stdout and exact exit code)
+microscope run --visual=inline -- ./bench
+
+# List and open hosted production dashboards (read-only CLI Bearer auth)
+microscope dashboard list --org acme
+microscope dashboard fleet-overview --project prod --visual=interactive
+microscope dashboard 42 --project prod --since 6h --visual=interactive
+microscope dashboard service-health --panel duration --visual=inline
+```
+
+Dashboard layout adapts automatically to terminal width (`>= 960` logical px: 12-column
+web grid; `640-959` px: 2-column clamp; `< 640` px: 1-column stack), caches rendered
+panel pixmaps inside a `48 MiB` LRU budget so vertical scrolling composites cached cards
+without re-rasterizing charts, and automatically steps from `2.0x` Retina to `1.0x` over
+high-RTT SSH links (`probe_rtt_ms > 20 ms`, overridable via `--scale=1|2`).
+
+Dashboard interactive controls:
+
+- **Scroll:** Mouse wheel, `j`/`k`, `Up`/`Down`, `PageUp`/`PageDown`, `g`/`G`.
+- **Focus & cross-filtering:** `Tab`/`Shift-Tab`/`1..9` or click to focus a card; clicking a bar, span, log row, or flame frame sets cross-panel `BoardFocus` (`Esc` clears); hovering draws a synchronized vertical time hairline across time-aligned panels.
+- **Expand / drill down:** `Enter` expands the focused panel into full-pane interactive mode (`Esc` pops drill-down and returns to the board at exact saved `scroll_y`).
+- **Window & refresh:** `t` cycles relative presets (`5m`..`7d`), `[`/`]` steps window back/forward, `Space`/`p` pauses/resumes auto-refresh, `r` refreshes immediately, `/` quick-jumps to a panel.
+- **Local run extras:** `c` toggles differential comparison against the previous local run; `o` toggles the live child stdout/stderr log pane inside `microscope run --visual=interactive`.
+
+### Explicit `--visual` fail-fast contract
+
+Whenever `--visual=inline|interactive` is explicitly passed on a terminal that cannot
+render Kitty graphics (piped stdout, backgrounded process group, `TERM=dumb`, `tmux`,
+Apple `Terminal.app`, or silent/non-Kitty PTYs), every CLI command aborts immediately
+with **exit code 2**, zero leaked escape sequences, and an actionable error on stderr.
+On `microscope record --visual` and `microscope run --visual`, capability probing runs
+before spawning the target child process.
+
 ### Telemetry and cross-signal drill-down
 
 ```sh
@@ -92,8 +136,8 @@ terminals remain unverified until measured directly.
 | **Herdr 0.9.5** (inside Ghostty 1.4.0) | macOS `arm64` | Verified (`f=100` PNG, `2.0x` Retina) | Verified (`?1016` pixel mouse, Kitty keyboard, zoom/unzoom/quit) | Live probe RTT `0.29 ms`, `720×192` swatch ACK `0.56 ms`; REPL `draw -r heatmap` verified |
 | **Ghostty 1.4.0 over OpenSSH** | macOS `arm64` -> Linux `x86_64` | Verified (`f=100` PNG, `2.0x` Retina) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live SSH probe RTT `57.1 ms`, `720×192` swatch ACK `70.7 ms` |
 | **Headless `libghostty-vt` PTY** | macOS `arm64`, Linux `x86_64` | Verified (`f=100` PNG) | Verified (`?1016`, Kitty keyboard, `SIGTSTP`/`SIGCONT`, `2x -> 1x` resize) | Automated CI UAT in `just verify` |
-| **`tmux` inside Ghostty (`allow-passthrough` off / on)** | macOS `arm64`, Linux `x86_64` | Safe text fallback | Safe text fallback | Clean fallback at `~151 ms` with zero leaked escape bytes (`tmux` strips unwrapped Kitty APCs) |
-| **Plain PTY / `TERM=dumb` / pipes / backgrounded pgrp** | macOS `arm64`, Linux `x86_64` | Safe text fallback | Safe text fallback | Emits zero probe/APC bytes when piped, `TERM=dumb`, or non-foreground (zero `SIGTTOU`) |
+| **`tmux` inside Ghostty (`allow-passthrough` off / on)** | macOS `arm64`, Linux `x86_64` | Fail-fast exit `2` | Fail-fast exit `2` | Aborts at `~151 ms` with zero leaked escape bytes and actionable stderr (`tmux` strips unwrapped Kitty APCs) |
+| **Plain PTY / `TERM=dumb` / pipes / backgrounded pgrp** | macOS `arm64`, Linux `x86_64` | Fail-fast exit `2` | Fail-fast exit `2` | Emits zero probe/APC bytes when piped, `TERM=dumb`, or non-foreground (zero `SIGTTOU`); never spawns child on `record`/`run` |
 
 ### Measured `2160 × 950` (`2x`) CPU pipeline latency
 

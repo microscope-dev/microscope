@@ -110,6 +110,7 @@ pub const fn auto_refresh_cadence(is_local_live: bool, range_secs: i64) -> Durat
 pub struct EmbeddedRunControl {
     pub stop_child: Arc<AtomicBool>,
     pub child_running: Arc<AtomicBool>,
+    pub close_ui: Arc<AtomicBool>,
 }
 
 /// Configuration for [`DashboardController`].
@@ -442,6 +443,14 @@ impl DashboardController {
                 changed = true;
             }
         }
+        if let Some(fatal) = self.pool.as_ref().and_then(QueryPool::fatal_error) {
+            let fatal_msg = fatal.to_owned();
+            for slot in &mut self.panels {
+                if matches!(slot.state, PanelLoadState::Loading) {
+                    slot.state = PanelLoadState::Error(fatal_msg.clone());
+                }
+            }
+        }
         if changed {
             self.bump_rev();
         }
@@ -494,6 +503,8 @@ impl DashboardController {
             self.loaded_dashboard_path = Some(path);
             self.base_spec = spec;
             self.panels = build_panel_slots(&self.base_spec, &self.watcher_state.lifecycle, true);
+            self.focused_idx = self.focused_idx.min(self.panels.len().saturating_sub(1));
+            self.expanded = None;
             self.cache.clear();
             self.dispatch_queries(false);
             self.bump_rev();
@@ -515,6 +526,8 @@ impl DashboardController {
                     .into_iter()
                     .map(|slot| existing.remove(&slot.spec.id).unwrap_or(slot))
                     .collect();
+                self.focused_idx = self.focused_idx.min(self.panels.len().saturating_sub(1));
+                self.expanded = None;
                 self.cache.clear();
                 self.dispatch_queries(false);
                 self.bump_rev();
@@ -527,6 +540,7 @@ impl DashboardController {
                 "Run {} stopped; viewing frozen telemetry.duckdb (waiting for next run)",
                 self.watcher_state.lifecycle.run_id().unwrap_or("local")
             ));
+            self.expanded = None;
             self.dispatch_queries(false);
             self.bump_rev();
             return true;
@@ -538,6 +552,7 @@ impl DashboardController {
                     "Hot-swapped to run {} (press c to compare vs previous run)",
                     self.watcher_state.lifecycle.run_id().unwrap_or("local")
                 ));
+                self.expanded = None;
             }
             self.dispatch_queries(hot_swapped);
             self.bump_rev();
@@ -566,7 +581,11 @@ impl DashboardController {
                 other => other,
             };
         }
-        let (from_ns, to_ns) = self.current_window();
+        let is_local = matches!(
+            target,
+            QueryTarget::LocalUds { .. } | QueryTarget::LocalDuckDb { .. }
+        );
+        let (from_ns, to_ns) = self.effective_query_window(is_local);
         let interval = TimeIntervalNs::new(i128::from(from_ns), i128::from(to_ns));
         let PanelLoadState::Ready { data, .. } = &slot.state else {
             self.notice = Some(format!(
@@ -714,7 +733,11 @@ impl DashboardController {
         }
         let fields = slot.spec.view.fields();
         let options = slot.spec.view.host_options();
-        let (from_ns, to_ns) = self.current_window();
+        let is_local = matches!(
+            self.watcher_state.lifecycle,
+            RunLifecycle::Live { .. } | RunLifecycle::Ended { .. }
+        );
+        let (from_ns, to_ns) = self.effective_query_window(is_local);
         let interval = TimeIntervalNs::new(i128::from(from_ns), i128::from(to_ns));
 
         let data_res = match data.as_ref() {
@@ -1054,8 +1077,9 @@ impl DashboardController {
             {
                 match data.as_ref() {
                     PanelData::Sql(executed) => {
+                        let narrowed = narrow_executed_query(executed, &self.focus);
                         let sql = slot.spec.sql.as_deref().unwrap_or("");
-                        let next_focus = pick_from_row(&self.focus, executed, ridx, sql);
+                        let next_focus = pick_from_row(&self.focus, &narrowed, ridx, sql);
                         if next_focus != self.focus {
                             self.focus = next_focus;
                             self.focus_rev = self.focus_rev.saturating_add(1);
@@ -1190,34 +1214,37 @@ impl InteractiveController for DashboardController {
                     self.bump_rev();
                     return ControllerAction::RedrawFrame;
                 }
-                KeyEvent::Tab => {
-                    if !self.panels.is_empty() {
-                        let next_idx = (exp.panel_idx + 1) % self.panels.len();
-                        let saved = exp.saved_scroll_y;
-                        self.expanded = None;
-                        let act = self.expand_panel(next_idx, false);
-                        if let Some(new_exp) = &mut self.expanded {
-                            new_exp.saved_scroll_y = saved;
-                        }
-                        return act;
+                KeyEvent::Tab | KeyEvent::BackTab => {
+                    let len = self.panels.len();
+                    if len <= 1 {
+                        return ControllerAction::None;
                     }
-                    return ControllerAction::None;
-                }
-                KeyEvent::BackTab => {
-                    if !self.panels.is_empty() {
-                        let prev_idx = exp
-                            .panel_idx
-                            .checked_sub(1)
-                            .unwrap_or(self.panels.len() - 1);
-                        let saved = exp.saved_scroll_y;
-                        self.expanded = None;
-                        let act = self.expand_panel(prev_idx, false);
-                        if let Some(new_exp) = &mut self.expanded {
-                            new_exp.saved_scroll_y = saved;
-                        }
-                        return act;
+                    let forward = key == KeyEvent::Tab;
+                    let cur = exp.panel_idx;
+                    let saved = exp.saved_scroll_y;
+                    let candidate = (1..len)
+                        .map(|step| {
+                            if forward {
+                                (cur + step) % len
+                            } else {
+                                (cur + len - step) % len
+                            }
+                        })
+                        .find(|&i| {
+                            self.panels
+                                .get(i)
+                                .is_some_and(|p| matches!(p.state, PanelLoadState::Ready { .. }))
+                        });
+                    let Some(target_idx) = candidate else {
+                        self.notice = Some("No other panel has loaded data yet".to_owned());
+                        return ControllerAction::RedrawStatus;
+                    };
+                    self.expanded = None;
+                    let act = self.expand_panel(target_idx, false);
+                    if let Some(new_exp) = &mut self.expanded {
+                        new_exp.saved_scroll_y = saved;
                     }
-                    return ControllerAction::None;
+                    return act;
                 }
                 other => return exp.controller.on_key(other, scene),
             }
@@ -1238,6 +1265,13 @@ impl InteractiveController for DashboardController {
     }
 
     fn on_tick(&mut self) -> ControllerAction {
+        if self
+            .embedded_run
+            .as_ref()
+            .is_some_and(|e| e.close_ui.load(Ordering::SeqCst))
+        {
+            return ControllerAction::Quit;
+        }
         let watcher_changed = self.sync_watcher();
         let queries_changed = self.drain_query_completions();
         let changed = watcher_changed || queries_changed;
