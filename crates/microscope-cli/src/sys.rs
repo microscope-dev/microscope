@@ -661,6 +661,22 @@ impl Drop for SignalPipe {
     }
 }
 
+/// Returns the current process's peak resident set size in bytes via `getrusage`.
+#[must_use]
+pub fn current_peak_rss_bytes() -> Option<u64> {
+    let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF).ok()?;
+    let raw = u64::try_from(usage.max_rss()).ok()?;
+    // macOS `ru_maxrss` is bytes; Linux `ru_maxrss` is KiB.
+    #[cfg(target_os = "macos")]
+    {
+        Some(raw)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(raw.saturating_mul(1024))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

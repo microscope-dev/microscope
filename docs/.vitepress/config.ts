@@ -37,6 +37,7 @@ export default defineConfig({
           { text: "Expressions", link: "/expressions" },
           { text: "Views", link: "/views" },
           { text: "Visualizers", link: "/visualizers" },
+          { text: "Terminal visualizations", link: "/terminal-visualizations" },
           { text: "Languages", link: "/languages" },
         ],
       },

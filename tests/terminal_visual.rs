@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ghostty_vt::HeadlessTerm;
-use support::microscope_bin;
+use support::{microscope_bin, microscope_tools_bin};
 
 fn fixture_capture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1007,4 +1007,306 @@ fn interactive_sigtstp_sigcont_restores_and_redraws_and_ctrl_c_exits() {
     assert_eq!(term.kitty_keyboard_flags(), 0);
     assert!(!term.mouse_tracking_active());
     assert_eq!(term.slave_termios(), saved_termios);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end term-probe PTY UAT covering swatch, 4-corner mouse, JSON schema, and piped --bench"
+)]
+#[test]
+fn term_probe_verifies_capabilities_swatch_four_corner_mouse_and_bench() {
+    let tools = microscope_tools_bin();
+    let mut term = HeadlessTerm::new(100, 28, 18, 36, true);
+    let saved_termios = term.slave_termios();
+
+    let mut child = term
+        .spawn(
+            &tools,
+            &[
+                "term-probe",
+                "--swatch",
+                "--corners",
+                "--timeout-ms",
+                "5000",
+                "--json",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn microscope-tools term-probe");
+
+    // 1. Wait for 4-corner verifier alt-screen to draw its first Kitty placement.
+    assert!(
+        term.wait_until(
+            |t| !t.is_primary_screen()
+                && t.kitty_generation() >= 2
+                && t.screen_text().contains("4-corner mouse verifier"),
+            Duration::from_secs(10)
+        ),
+        "timed out waiting for term-probe 4-corner alt-screen; screen:\n{}",
+        term.screen_text()
+    );
+
+    // 2. Click all 4 corners (100x26 chart @ 18x36 = 1800x936 device px; targets sit near edges),
+    //    verifying each intermediate corner count advances cleanly before the final 4th click quits.
+    let corners: &[(f32, f32)] = &[
+        (80.0, 55.0),    // top-left
+        (1720.0, 55.0),  // top-right
+        (80.0, 880.0),   // bottom-left
+        (1720.0, 880.0), // bottom-right
+    ];
+    for (idx, &(cx, cy)) in corners.iter().enumerate() {
+        term.send_mouse(cx, cy, true).expect("click corner target");
+        if idx < 3 {
+            let expected_progress = format!("{}/4 corners clicked", idx + 1);
+            assert!(
+                term.wait_until(
+                    |t| t.screen_text().contains(&expected_progress),
+                    Duration::from_secs(5)
+                ),
+                "timed out waiting for `{expected_progress}`; screen:\n{}",
+                term.screen_text()
+            );
+        }
+    }
+
+    let status = term.wait_for_exit(&mut child, Duration::from_secs(10));
+    assert!(
+        status.success(),
+        "term-probe exited with {status}; screen:\n{}",
+        term.screen_text()
+    );
+    assert!(term.is_primary_screen());
+    assert!(term.is_cursor_visible());
+    assert_eq!(term.kitty_keyboard_flags(), 0);
+    assert!(!term.mouse_tracking_active());
+    assert_eq!(term.slave_termios(), saved_termios);
+    assert_eq!(
+        term.placements().len(),
+        1,
+        "only the inline swatch placement should remain on primary screen after alt-screen exit"
+    );
+
+    let screen = term.screen_text();
+    let json_start = screen
+        .find('{')
+        .unwrap_or_else(|| panic!("expected JSON object in term-probe output:\n{screen}"));
+    let json_end = screen
+        .rfind('}')
+        .unwrap_or_else(|| panic!("expected closing brace in term-probe output:\n{screen}"));
+    let report: serde_json::Value =
+        serde_json::from_str(&screen[json_start..=json_end]).expect("valid term-probe JSON");
+    assert_eq!(report["supported"], true);
+    assert_eq!(report["format"], "png");
+    assert_eq!(report["pixel_mouse"], true);
+    assert_eq!(report["kitty_keyboard"], true);
+    assert_eq!(report["corners"]["verified"], 4);
+    let corner_hits = report["corners"]["hits"].as_array().expect("corner hits");
+    assert_eq!(corner_hits.len(), 4);
+    let corner_names: std::collections::BTreeSet<&str> = corner_hits
+        .iter()
+        .map(|h| {
+            assert_eq!(h["passed"], true);
+            assert!(h["error_px"].as_f64().unwrap_or(999.0) < 100.0);
+            h["corner"].as_str().expect("corner name")
+        })
+        .collect();
+    assert_eq!(
+        corner_names,
+        ["bottom-left", "bottom-right", "top-left", "top-right"]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(report["swatch"]["ok"], true);
+    assert!(report["swatch"]["wire_bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(report["swatch"]["ack_ms"].as_f64().unwrap_or(999.0) < 500.0);
+    assert!(
+        report["probe_rtt_ms"].as_f64().unwrap_or(999.0) < 150.0,
+        "local PTY probe RTT must be < 150 ms: {}",
+        report["probe_rtt_ms"]
+    );
+
+    // 3. Non-TTY `--bench --bench-runs 3 --json` emits zero escapes & structured terrain/dense reports.
+    let bench_out = Command::new(&tools)
+        .args(["term-probe", "--bench", "--bench-runs", "3", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run term-probe --bench");
+    assert!(
+        bench_out.status.success(),
+        "term-probe --bench failed: {}",
+        String::from_utf8_lossy(&bench_out.stderr)
+    );
+    assert!(
+        !bench_out.stdout.contains(&0x1b) && !bench_out.stderr.contains(&0x1b),
+        "piped term-probe --bench must emit zero escape bytes"
+    );
+    let bench_json: serde_json::Value =
+        serde_json::from_slice(&bench_out.stdout).expect("valid bench JSON");
+    assert_eq!(bench_json["stdout_is_tty"], false);
+    assert_eq!(bench_json["supported"], false);
+    let benches = bench_json["bench"].as_array().expect("bench array");
+    assert_eq!(benches.len(), 2, "expected terrain and dense bench entries");
+    assert_eq!(benches[0]["fixture"], "terrain");
+    assert_eq!(benches[0]["frames"], 31);
+    assert_eq!(benches[0]["pixel_width"], 2160);
+    assert_eq!(benches[0]["pixel_height"], 950);
+    assert!(benches[0]["cold_open"]["wire_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(benches[0]["warm_zoom"]["samples"], 3);
+    assert!(benches[0]["display_latency_ms"].is_null());
+    assert_eq!(benches[1]["fixture"], "dense");
+    assert_eq!(benches[1]["frames"], 8191);
+    assert_eq!(benches[1]["pixel_width"], 2160);
+    assert_eq!(benches[1]["pixel_height"], 950);
+    assert!(benches[1]["cold_open"]["wire_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(benches[1]["warm_zoom"]["samples"], 3);
+    assert!(benches[1]["display_latency_ms"].is_null());
+}
+
+fn open_fd_count() -> usize {
+    let dir = if cfg!(target_os = "macos") {
+        "/dev/fd"
+    } else {
+        "/proc/self/fd"
+    };
+    std::fs::read_dir(dir).map_or(0, Iterator::count)
+}
+
+fn current_rss_bytes() -> u64 {
+    let Ok(usage) = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF) else {
+        return 0;
+    };
+    let raw = u64::try_from(usage.max_rss()).unwrap_or(0);
+    #[cfg(target_os = "macos")]
+    {
+        raw
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        raw.saturating_mul(1024)
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "100x throttled-PTY open/resize-burst/quit leak soak"
+)]
+#[ignore = "soak: run via just stress"]
+#[test]
+fn soak_100x_open_resize_quit_throttled_pty_zero_leaks() {
+    let head = fixture_capture("shop-head.usprof");
+    let head_s = head.to_str().expect("utf8");
+    let bin = microscope_bin();
+
+    let mut fds_after_warmup = 0usize;
+    let mut rss_after_warmup = 0u64;
+
+    for iter in 0..100usize {
+        let mut term = HeadlessTerm::new(100, 26, 18, 36, true);
+        term.set_max_read_bytes(512);
+        let saved_termios = term.slave_termios();
+        let mut child = term
+            .spawn(
+                &bin,
+                &["profile", head_s, "--visual=interactive"],
+                &[("TERM", "xterm-ghostty")],
+                false,
+            )
+            .expect("spawn soak interactive viewer");
+        let child_pid = child.id();
+
+        assert!(
+            term.wait_until(
+                |t| !t.is_primary_screen()
+                    && t.kitty_generation() >= 1
+                    && !t.placements().is_empty(),
+                Duration::from_secs(10)
+            ),
+            "soak iter {iter}: timed out waiting for initial frame"
+        );
+        assert!(
+            term.placements().len() <= 2,
+            "soak iter {iter}: exceeded 1-in-flight + 1-displayed placement bound"
+        );
+
+        // Send a rapid burst of 4 resizes while draining in 512B chunks so 1-in-flight /
+        // 1-pending coalescing and mid-session owned-ID deletion are actively exercised.
+        let gen_before_resize = term.kitty_generation();
+        for &(c, r, cw, ch) in &[
+            (96u16, 25u16, 18u32, 36u32),
+            (92, 24, 18, 36),
+            (86, 23, 9, 18),
+            (80, 22, 9, 18),
+        ] {
+            term.resize(c, r, cw, ch, child_pid);
+            let _ = term.pump_once(Duration::from_millis(2));
+            assert!(
+                term.placements().len() <= 2,
+                "soak iter {iter}: exceeded 1-in-flight + 1-displayed bound during resize burst"
+            );
+        }
+        assert!(
+            term.wait_until(
+                |t| {
+                    let ps = t.placements();
+                    assert!(
+                        ps.len() <= 2,
+                        "soak iter {iter}: exceeded placement bound during throttled drain ({})",
+                        ps.len()
+                    );
+                    t.kitty_generation() > gen_before_resize
+                        && ps.len() == 1
+                        && ps[0].cols == 80
+                        && ps[0].rows == 20
+                },
+                Duration::from_secs(10)
+            ),
+            "soak iter {iter}: timed out waiting for retired single 80x20 placement"
+        );
+
+        term.send_key(
+            ghostty_vt::GHOSTTY_KEY_Q,
+            ghostty_vt::GHOSTTY_MODS_NONE,
+            Some("q"),
+        )
+        .expect("send q");
+        let status = term.wait_for_exit(&mut child, Duration::from_secs(10));
+        assert!(status.success(), "soak iter {iter}: exited {status}");
+        assert!(term.is_primary_screen(), "soak iter {iter}: primary screen");
+        assert!(term.is_cursor_visible(), "soak iter {iter}: cursor visible");
+        assert_eq!(term.kitty_keyboard_flags(), 0, "soak iter {iter}: kb flags");
+        assert!(!term.mouse_tracking_active(), "soak iter {iter}: mouse off");
+        assert_eq!(
+            term.slave_termios(),
+            saved_termios,
+            "soak iter {iter}: termios"
+        );
+        assert!(
+            term.placements().is_empty(),
+            "soak iter {iter}: leaked {} placements after quit",
+            term.placements().len()
+        );
+
+        drop(term);
+        if iter == 10 {
+            fds_after_warmup = open_fd_count();
+            rss_after_warmup = current_rss_bytes();
+        }
+    }
+
+    let fds_end = open_fd_count();
+    let rss_end = current_rss_bytes();
+    assert!(
+        fds_after_warmup > 0 && rss_after_warmup > 0,
+        "expected valid fd/RSS counters (fds={fds_after_warmup}, rss={rss_after_warmup})"
+    );
+    assert!(
+        fds_end <= fds_after_warmup + 2,
+        "fd leak across 100 soak cycles: warmup={fds_after_warmup}, end={fds_end}"
+    );
+    assert!(
+        rss_end.saturating_sub(rss_after_warmup) < 64 * 1024 * 1024,
+        "RSS grew unexpectedly across 100 soak cycles: warmup={rss_after_warmup}, end={rss_end}"
+    );
 }

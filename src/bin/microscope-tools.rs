@@ -240,6 +240,38 @@ enum Tool {
         #[arg(long, default_value_t = 25)]
         rows: usize,
     },
+
+    /// Probe live terminal Kitty graphics capabilities, round-trip timing,
+    /// sRGB/Display-P3 swatches, 4-corner mouse accuracy, and 2160x950 latency.
+    TermProbe {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+
+        /// Render an inline sRGB/Display-P3 swatch and measure transmit + ACK latency.
+        #[arg(long)]
+        swatch: bool,
+
+        /// Enter alt-screen to verify 4-corner SGR/SGR-Pixel mouse coordinate calibration.
+        #[arg(long)]
+        corners: bool,
+
+        /// Run cold open + warm highlight/zoom latency benchmarks on `terrain` and `dense`.
+        #[arg(long)]
+        bench: bool,
+
+        /// Warm iterations per fixture when `--bench` is set.
+        #[arg(long, default_value_t = 50)]
+        bench_runs: usize,
+
+        /// Timeout in milliseconds for interactive 4-corner verification.
+        #[arg(long, default_value_t = 2_000)]
+        timeout_ms: u64,
+
+        /// Optional path to `profile-cases.json` for loading `terrain`.
+        #[arg(long)]
+        fixture: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args)]
@@ -611,6 +643,28 @@ fn run(args: Args) -> Result<bool> {
         }
         Tool::Heap { profile, rows } => {
             print!("{}", heap_text(&profile, rows)?);
+            Ok(true)
+        }
+        Tool::TermProbe {
+            json,
+            swatch,
+            corners,
+            bench,
+            bench_runs,
+            timeout_ms,
+            fixture,
+        } => {
+            let _report = microscope_cli::kitty_protocol::run_term_probe(
+                &microscope_cli::kitty_protocol::TermProbeOptions {
+                    json,
+                    swatch,
+                    corners,
+                    bench,
+                    bench_runs,
+                    timeout_ms,
+                    fixture,
+                },
+            )?;
             Ok(true)
         }
     }

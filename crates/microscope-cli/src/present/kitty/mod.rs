@@ -6,6 +6,7 @@ pub mod engine;
 pub mod inline;
 pub mod parser;
 pub mod presenter;
+pub mod probe_tool;
 pub mod viewer;
 
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use parser::{KeyEvent, MAX_SEQ_BYTES, MouseEvent, MouseKind, TermEvent, Term
 pub use presenter::{
     InteractivePresenter, RenderKey, STATUS_ROWS, map_mouse_to_logical, resolve_cell_metrics,
 };
+pub use probe_tool::{TermProbeOptions, TermProbeReport, run_term_probe};
 pub use viewer::{
     ControllerAction, InteractiveController, InteractiveOutcome, TerminalGuard,
     run_interactive_viewer,

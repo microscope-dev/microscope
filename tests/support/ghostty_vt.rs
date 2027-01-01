@@ -598,6 +598,7 @@ pub struct HeadlessTerm {
     slave_keepalive: OwnedFd,
     slave_path: CString,
     raw_output: Vec<u8>,
+    max_read_bytes: usize,
 }
 
 impl HeadlessTerm {
@@ -708,7 +709,13 @@ impl HeadlessTerm {
             slave_keepalive: slave,
             slave_path,
             raw_output: Vec::new(),
+            max_read_bytes: 16_384,
         }
+    }
+
+    /// Limits how many bytes `pump_once` drains per `poll()` cycle (simulating slow PTY drains).
+    pub fn set_max_read_bytes(&mut self, max_bytes: usize) {
+        self.max_read_bytes = max_bytes.clamp(1, 16_384);
     }
 
     /// Reopens a fresh slave fd (needed on macOS after a previous session leader exits).
@@ -960,7 +967,8 @@ while True:
         }
 
         let mut buf = [0u8; 16_384];
-        let read_n = match nix::unistd::read(self.master.as_fd(), &mut buf) {
+        let cap = self.max_read_bytes.clamp(1, buf.len());
+        let read_n = match nix::unistd::read(self.master.as_fd(), &mut buf[..cap]) {
             Ok(0) | Err(nix::errno::Errno::EIO | nix::errno::Errno::EAGAIN) => return Ok(false),
             Ok(k) => k,
             Err(e) => return Err(io::Error::from(e)),
