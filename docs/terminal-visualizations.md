@@ -99,6 +99,8 @@ timing, which is unmeasured where screen capture is unavailable):
 | --- | --- | --- | --- | --- | --- | --- |
 | `terrain` (31 frames) | macOS `arm64` | `10.11 ms` | `0.000 ms` / `0.000 ms` | `4.20 ms` / `6.77 ms` | `144 KiB` | `27.4 MiB` |
 | `dense` (8,191 frames) | macOS `arm64` | `53.00 ms` | `0.000 ms` / `0.001 ms` | `14.77 ms` / `39.79 ms` | `219 KiB` | `59.6 MiB` |
+| `terrain` (31 frames) | Linux `x86_64` | `12.98 ms` | `0.000 ms` / `0.001 ms` | `4.57 ms` / `8.30 ms` | `144 KiB` | `47.5 MiB` |
+| `dense` (8,191 frames) | Linux `x86_64` | `41.34 ms` | `0.000 ms` / `0.001 ms` | `17.47 ms` / `31.41 ms` | `219 KiB` | `61.1 MiB` |
 
 Both warm highlight (`< 50 ms` budget) and warm zoom (`< 100 ms` budget) remain well
 within target latency while holding at most one in-flight and one coalesced pending frame.
