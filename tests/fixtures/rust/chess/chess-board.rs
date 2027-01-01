@@ -15,24 +15,19 @@ fn piece_path(kind: &str) -> &'static str {
     }
 }
 
-fn piece_of(square: &Input<'_>) -> Result<Option<(String, String)>> {
+fn enum_name<'a>(input: &Input<'a>, field: &str) -> Result<&'a str> {
+    let (name, _) = input.enum_of(field)?;
+    name.ok_or_else(|| format!("no enum name for `{field}`"))
+}
+
+fn piece_of<'a>(square: &Input<'a>) -> Result<Option<(&'a str, &'a str)>> {
     if square.text("variant").ok() != Some("Some") {
         return Ok(None);
     }
     let val = square
         .get("value")
         .ok_or_else(|| "Some variant has no `value`".to_owned())?;
-    let color = val
-        .get("color")
-        .ok_or_else(|| "piece has no `color`".to_owned())?
-        .text("name")?
-        .to_owned();
-    let kind = val
-        .get("kind")
-        .ok_or_else(|| "piece has no `kind`".to_owned())?
-        .text("name")?
-        .to_owned();
-    Ok(Some((color, kind)))
+    Ok(Some((enum_name(&val, "color")?, enum_name(&val, "kind")?)))
 }
 
 fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
@@ -40,10 +35,7 @@ fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     if squares.len() != 64 {
         return Err(format!("expected 64 squares, got {}", squares.len()));
     }
-    let turn = input
-        .get("turn")
-        .and_then(|t| t.text("name").ok())
-        .unwrap_or("");
+    let turn = enum_name(input, "turn")?;
     let prev_squares = ctx.previous.as_ref().and_then(|p| p.list("squares").ok());
 
     let light = Color::hex(0xf0d9b5);
@@ -65,7 +57,7 @@ fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             .and_then(|ps| ps.get(square))
             .is_some_and(|old| piece_of(old).ok().flatten() != piece_info);
 
-        let tooltip = match &piece_info {
+        let tooltip = match piece_info {
             Some((color, kind)) => format!("{sq_name}: {color} {kind}"),
             None => sq_name,
         };
@@ -82,7 +74,7 @@ fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             let is_white = color == "White";
             let mut inner = Marks::new();
             inner.add(
-                Path::raw(format!("{} M12 27H28L31 33H9Z", piece_path(&kind)))
+                Path::raw(format!("{} M12 27H28L31 33H9Z", piece_path(kind)))
                     .fill(if is_white { white_piece } else { black_piece })
                     .stroke(
                         Stroke::new(if is_white { black_piece } else { white_piece }).width(1.5),
