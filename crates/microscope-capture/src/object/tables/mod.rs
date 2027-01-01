@@ -422,52 +422,58 @@ pub(super) fn round_zone_ranges_preserving_duration(
         let mut prev_parents: Vec<(i64, i64, i64)> = Vec::new();
         let mut cur_parents: Vec<(i64, i64, i64)> = Vec::new();
 
-        for (depth, lo, hi) in thread_ranges {
+        let mut idx = 0;
+        while idx < thread_ranges.len() {
+            let depth = thread_ranges[idx].0;
             let use_parents = prev_depth.is_some_and(|pd| pd.saturating_add(1) == depth);
             if !use_parents {
                 prev_parents.clear();
             }
             cur_parents.clear();
-            let (Some(s_slice), Some(e_slice)) = (starts.get_mut(lo..hi), ends.get_mut(lo..hi))
-            else {
-                continue;
-            };
             let mut p_cursor = 0_usize;
             let mut prev_end: Option<i64> = None;
-            for (s_slot, e_slot) in s_slice.iter_mut().zip(e_slice.iter_mut()) {
-                let s = *s_slot;
-                let e = *e_slot;
-                if s == UNSEEN || e == UNSEEN {
-                    let (rs, re) = round_interval_preserving_duration(s, e, unit);
-                    *s_slot = rs;
-                    *e_slot = re;
+            while idx < thread_ranges.len() && thread_ranges[idx].0 == depth {
+                let (_, lo, hi) = thread_ranges[idx];
+                idx += 1;
+                let (Some(s_slice), Some(e_slice)) = (starts.get_mut(lo..hi), ends.get_mut(lo..hi))
+                else {
                     continue;
-                }
-                let dur = e.saturating_sub(s).max(0);
-                let mut parent_shift = None;
-                if use_parents {
-                    while let Some(&(_, pe, _)) = prev_parents.get(p_cursor) {
-                        if pe < e && pe <= s {
-                            p_cursor += 1;
-                        } else {
-                            break;
+                };
+                for (s_slot, e_slot) in s_slice.iter_mut().zip(e_slice.iter_mut()) {
+                    let s = *s_slot;
+                    let e = *e_slot;
+                    if s == UNSEEN || e == UNSEEN {
+                        let (rs, re) = round_interval_preserving_duration(s, e, unit);
+                        *s_slot = rs;
+                        *e_slot = re;
+                        continue;
+                    }
+                    let dur = e.saturating_sub(s).max(0);
+                    let mut parent_shift = None;
+                    if use_parents {
+                        while let Some(&(_, pe, _)) = prev_parents.get(p_cursor) {
+                            if pe < e && pe <= s {
+                                p_cursor += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(&(ps, pe, delta)) = prev_parents.get(p_cursor)
+                            && ps <= s
+                            && e <= pe
+                        {
+                            parent_shift = Some(delta);
                         }
                     }
-                    if let Some(&(ps, pe, delta)) = prev_parents.get(p_cursor)
-                        && ps <= s
-                        && e <= pe
-                    {
-                        parent_shift = Some(delta);
-                    }
+                    let base_s = parent_shift
+                        .map_or_else(|| unit.round_down(s), |delta| s.saturating_sub(delta));
+                    let new_s = prev_end.map_or(base_s, |pe| base_s.max(pe));
+                    let new_e = new_s.saturating_add(dur);
+                    *s_slot = new_s;
+                    *e_slot = new_e;
+                    prev_end = Some(new_e);
+                    cur_parents.push((s, e, s.saturating_sub(new_s)));
                 }
-                let base_s = parent_shift
-                    .map_or_else(|| unit.round_down(s), |delta| s.saturating_sub(delta));
-                let new_s = prev_end.map_or(base_s, |pe| base_s.max(pe));
-                let new_e = new_s.saturating_add(dur);
-                *s_slot = new_s;
-                *e_slot = new_e;
-                prev_end = Some(new_e);
-                cur_parents.push((s, e, s.saturating_sub(new_s)));
             }
             std::mem::swap(&mut prev_parents, &mut cur_parents);
             prev_depth = Some(depth);

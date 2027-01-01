@@ -1837,3 +1837,197 @@ fn nested_zones_preserve_parent_containment_and_same_us_off_cpu_never_merges() {
     assert_eq!(cap.zones, after_first.zones);
     assert_eq!(cap.off_cpu, after_first.off_cpu);
 }
+
+#[test]
+fn multi_range_same_depth_zones_preserve_parent_containment() {
+    use crate::capture::{Zone, ZoneRange};
+
+    let mut f = CaptureFixture::empty();
+    f.process(10, Some("app"), 1_000);
+    let tid = f.thread(10, 10, Some("main"), 1_000);
+    let module = f.module("/bin/app", None, [3; 16], 4096);
+    let b = f.builder_mut();
+    let site_parent_a = b.site("parent_1", "app.rs", 1, module, 1);
+    let site_parent_b = b.site("parent_2", "app.rs", 2, module, 1);
+    let site_child = b.site("child_1", "app.rs", 3, module, 1);
+
+    // Build a valid capture first, then split depth-0 into two ZoneRanges for the same thread
+    // (as happens when segments are combined) so child_1 at depth 1 belongs to the first range.
+    b.zone(
+        tid,
+        Zone {
+            start: 1_000,
+            end: 1_100,
+            site: site_parent_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_200,
+            end: 1_600,
+            site: site_parent_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_300,
+            end: 1_400,
+            site: site_child,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 5_200,
+            end: 5_600,
+            site: site_parent_b,
+            flags: 0,
+            value: NONE,
+        },
+    );
+
+    let mut cap = f.finish();
+    // Split depth-0's single range (3 zones: [0..3)) into two depth-0 ranges: [0..2) and [2..3),
+    // leaving depth-1's range [3..4) referencing child_1 inside parent [1_200, 1_600] (range 1).
+    assert_eq!(cap.zone_ranges.len(), 2);
+    let d0_thread = cap.zone_ranges.thread[0];
+    let d1_start = cap.zone_ranges.start[1];
+    let d1_count = cap.zone_ranges.count[1];
+    cap.zone_ranges.clear();
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 0,
+        start: 0,
+        count: 2,
+    });
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 0,
+        start: 2,
+        count: 1,
+    });
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 1,
+        start: d1_start,
+        count: d1_count,
+    });
+
+    round_capture_times(&mut cap, TimeUnit::Us);
+    let p_b = cap.zones.get(1).unwrap();
+    let c_1 = cap.zones.get(d1_start as usize).unwrap();
+    assert!(
+        p_b.start <= c_1.start && c_1.end <= p_b.end,
+        "child ({}..{}) must stay inside first-range parent ({}..{}) when depth 0 spans multiple ZoneRanges",
+        c_1.start,
+        c_1.end,
+        p_b.start,
+        p_b.end,
+    );
+}
+
+#[test]
+#[ignore = "manual performance benchmark: run with --release -- --ignored --nocapture"]
+fn bench_round_and_encode_us_vs_ns() {
+    use crate::capture::{Syscall, Zone};
+
+    let mut f = CaptureFixture::empty();
+    f.process(10, Some("app"), 1_000);
+    let tid = f.thread(10, 10, Some("worker"), 1_000);
+    let module = f.module("/bin/app", None, [4; 16], 4096);
+    let b = f.builder_mut();
+    let sites: Vec<u32> = (0..16_u32)
+        .map(|i| b.site(&format!("zone_{i}"), "app.rs", i + 1, module, 1))
+        .collect();
+
+    let mut t = 10_000_000_i64;
+    for i in 0..20_000_usize {
+        let s0 = t + i64::try_from(i % 900).unwrap();
+        for (start, end, site) in [
+            (s0, s0 + 5_000, sites[i % 16]),
+            (s0 + 400, s0 + 1_800, sites[(i + 1) % 16]),
+            (s0 + 500, s0 + 900, sites[(i + 2) % 16]),
+        ] {
+            b.zone(
+                tid,
+                Zone {
+                    start,
+                    end,
+                    site,
+                    flags: 0,
+                    value: NONE,
+                },
+            );
+        }
+        b.syscall(
+            Syscall {
+                thread: tid,
+                entered: s0 + 100,
+                exited: s0 + 350,
+                stack: NONE,
+                number: 0,
+                abi: 0,
+                flags: 0,
+                ret: 0,
+                args: [0; 6],
+                captures: 0,
+                captures_len: 0,
+                outcome: CallOutcome::Returned as u8,
+            },
+            &[],
+        );
+        b.off_cpu(tid, s0 + 2_000, 450, false, 0);
+        t += 10_000;
+    }
+    let cap = f.finish();
+
+    let mut cap_us = cap.clone();
+    let t0 = std::time::Instant::now();
+    round_capture_times(&mut cap_us, TimeUnit::Us);
+    let round_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let make_chunk = |c: crate::capture::Capture, time_unit: TimeUnit| ChunkData {
+        capture: c,
+        chunks: vec![ChunkRow {
+            agent: 1,
+            number: 1,
+            start: 10_000_000,
+            end: t,
+            sampled_ns: 0,
+            preset: 0,
+            time_unit,
+            policy: 0,
+            rules: String::new(),
+        }],
+        dimensions: Vec::new(),
+        sanitizer_counts: Vec::new(),
+    };
+    let nanosecond_chunk = make_chunk(cap.clone(), TimeUnit::Ns);
+    let microsecond_chunk = make_chunk(cap, TimeUnit::Us);
+
+    let t1 = std::time::Instant::now();
+    let nanosecond_secs =
+        encode_tables(&nanosecond_chunk, TimeUnit::Ns, DEFAULT_ZSTD_LEVEL, 0).unwrap();
+    let nanosecond_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let nanosecond_bytes: usize = nanosecond_secs.iter().map(|s| s.bytes.len()).sum();
+
+    let t2 = std::time::Instant::now();
+    let microsecond_secs =
+        encode_tables(&microsecond_chunk, TimeUnit::Us, DEFAULT_ZSTD_LEVEL, 0).unwrap();
+    let microsecond_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    let microsecond_bytes: usize = microsecond_secs.iter().map(|s| s.bytes.len()).sum();
+
+    #[expect(clippy::cast_precision_loss, reason = "benchmark output only")]
+    let savings_pct = (1.0 - microsecond_bytes as f64 / nanosecond_bytes as f64) * 100.0;
+    eprintln!(
+        "round_capture_times(60k zones + 20k syscalls + 20k off_cpu): {round_ms:.2}ms | encode Ns: {nanosecond_bytes} B ({nanosecond_ms:.2}ms) | encode Us: {microsecond_bytes} B ({microsecond_ms:.2}ms, {savings_pct:.1}% smaller)",
+    );
+}
