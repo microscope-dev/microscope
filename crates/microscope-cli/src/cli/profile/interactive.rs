@@ -283,15 +283,18 @@ impl ProfileInteractiveController {
     fn caller_path_label(&self, frame_idx: usize) -> String {
         let mut chain = Vec::new();
         let mut cur = Some(frame_idx);
-        // Include up to 2 ancestor callers (`grandparent -> parent -> frame`) without cycles.
-        for _ in 0..3 {
+        // Include up to 2 ancestor callers (`grandparent -> parent -> frame`) without cycles,
+        // bounding segment lengths so `total=... self=...` stays visible on 80–100 col panes.
+        for step in 0..3 {
             let Some(idx) = cur else {
                 break;
             };
             let Some(frame) = self.tree.frames.get(idx) else {
                 break;
             };
-            chain.push(sanitize_terminal_text(&frame.name));
+            let clean = sanitize_terminal_text(&frame.name);
+            let max_chars = if step == 0 { 28 } else { 16 };
+            chain.push(elide_segment(&clean, max_chars));
             cur = frame.parent;
             if cur == Some(idx) {
                 break;
@@ -655,6 +658,18 @@ impl InteractiveController for ProfileInteractiveController {
         );
         (line1, Some(line2))
     }
+}
+
+/// Truncates a single symbol segment with `...` if it exceeds `max_chars`
+/// so long C++/glibc versioned names never push cost readouts off-screen.
+fn elide_segment(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push_str("...");
+    out
 }
 
 /// Formats profile weights compactly so the 1-line readout fits comfortably in
