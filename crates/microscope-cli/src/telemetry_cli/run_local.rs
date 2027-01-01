@@ -42,7 +42,7 @@ use tokio::sync::broadcast;
 use crate::local_store::{IngestCounts, LocalStore, prune_old_runs};
 
 use super::{
-    EXIT_ERR, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE, format_rfc3339_ns, parse_byte_size,
+    EXIT_ERR, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE, VisualMode, format_rfc3339_ns, parse_byte_size,
     runs_root_dir, uds_server::UdsServerHandle,
 };
 
@@ -137,9 +137,20 @@ pub struct RunArgs {
     #[arg(long, value_name = "SIZE", default_value = "2GB")]
     pub retain: String,
 
-    /// With --web, open this dashboard JSON.
-    #[arg(long, value_name = "FILE", requires = "web", help_heading = "Web UI")]
+    /// Open this dashboard JSON (works with `--web`, `--visual`, or companion `microscope dashboard`).
+    #[arg(long, value_name = "FILE", help_heading = "Web UI")]
     pub dashboard: Option<PathBuf>,
+
+    /// Render a live interactive terminal dashboard (`interactive`) or a compact
+    /// post-run summary chart (`inline`) in a Kitty-capable terminal.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with = "web",
+        help_heading = "Visual"
+    )]
+    pub visual: Option<VisualMode>,
 
     #[command(flatten)]
     pub web: crate::web::WebOptArgs,
@@ -337,6 +348,12 @@ impl From<std::io::Error> for RunLocalError {
 pub async fn run_local(args: &RunArgs) -> ExitCode {
     if let Some(RunSubcommand::List(list_args)) = &args.subcommand {
         return super::run_extra::run_list(list_args);
+    }
+
+    if let Some(mode) = args.visual
+        && let Err(code) = super::visual::require_visual_or_exit(mode)
+    {
+        return code;
     }
 
     if (!args.settings.set.is_empty() || args.settings.config.is_some())
@@ -542,6 +559,9 @@ async fn run_local_inner(
     let (updates_tx, _) = broadcast::channel::<()>(64);
 
     let uds_server = UdsServerHandle::spawn(&sock_path, Arc::clone(&store), updates_tx.clone())?;
+    if let Some(dash) = &args.dashboard {
+        uds_server.set_dashboard_path(dash.clone());
+    }
 
     let cfg = build_telemetry_config(args, collect, &run_dir, machine_wide);
     let mut hash_key = [0u8; 32];
@@ -626,17 +646,34 @@ async fn run_local_inner(
             )
         },
     );
-    if args.web.web {
-        eprintln!(
-            "microscope run {run_id} -> {} (query: `{query}`)",
-            run_dir.display()
-        );
-    } else {
-        eprintln!(
-            "microscope run {run_id} -> {} (query: `{query}`, web UI: `{web_hint}`)",
-            run_dir.display()
-        );
+    let interactive_visual = args.visual == Some(VisualMode::Interactive);
+    if !interactive_visual {
+        if args.web.web {
+            eprintln!(
+                "microscope run {run_id} -> {} (query: `{query}`)",
+                run_dir.display()
+            );
+        } else {
+            eprintln!(
+                "microscope run {run_id} -> {} (query: `{query}`, web UI: `{web_hint}`)",
+                run_dir.display()
+            );
+        }
     }
+
+    let embedded_dashboard = if interactive_visual {
+        Some(
+            super::run_visual::EmbeddedDashboardHandle::spawn(
+                run_dir.clone(),
+                sock_path.clone(),
+                run_id.clone(),
+                args.dashboard.as_deref(),
+            )
+            .map_err(RunLocalError::Other)?,
+        )
+    } else {
+        None
+    };
 
     let web_server = if args.web.web {
         let target = crate::web::Target::run(&run_dir, args.dashboard.clone())
@@ -654,7 +691,10 @@ async fn run_local_inner(
         .as_ref()
         .map(|_| super::run_extra::TerminationSignals::register());
 
-    let child_result = run_target_or_wait(args, collect, &run_dir, &rt).await;
+    let stop_child_flag = embedded_dashboard
+        .as_ref()
+        .map(|h| Arc::clone(&h.stop_child));
+    let child_result = run_target_or_wait(args, collect, &run_dir, &rt, stop_child_flag).await;
 
     // Always stop runtime on a blocking thread first so final chunks flush to
     // DuckDB and never drop the nested Tokio runtime inside async context,
@@ -663,10 +703,16 @@ async fn run_local_inner(
     let stop_result = tokio::task::spawn_blocking(move || rt.stop()).await;
     uds_server.stop().await;
     drop(store);
+    if let Some(dash) = &embedded_dashboard {
+        dash.mark_child_stopped();
+    }
 
     let outcome = match child_result {
         Ok(outcome) => outcome,
         Err(err @ RunLocalError::Launch { .. }) => {
+            if let Some(dash) = embedded_dashboard {
+                dash.wait_until_closed().await;
+            }
             if let Some(server) = web_server {
                 let _ = server.stop().await;
             }
@@ -676,6 +722,9 @@ async fn run_local_inner(
             return Err(err);
         }
         Err(err) => {
+            if let Some(dash) = embedded_dashboard {
+                dash.wait_until_closed().await;
+            }
             if let Some(server) = web_server {
                 let _ = server.stop().await;
             }
@@ -698,6 +747,10 @@ async fn run_local_inner(
         let _ = prune_old_runs(&root, retain_bytes, Some(&run_dir));
     }
 
+    if let Some(dash) = embedded_dashboard {
+        dash.wait_until_closed().await;
+    }
+
     let final_totals = *totals
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -710,6 +763,13 @@ async fn run_local_inner(
             args.output.as_deref(),
         )
     );
+
+    if args.visual == Some(VisualMode::Inline)
+        && let Err(err) =
+            super::run_visual::emit_post_run_inline_visual(&run_dir, &run_id, started_ns, ended_ns)
+    {
+        eprintln!("warning: post-run inline visual failed: {err:#}");
+    }
 
     if let Some(server) = web_server {
         if !outcome.interrupted {
@@ -982,6 +1042,7 @@ async fn run_target_or_wait(
     collect: CollectSet,
     run_dir: &Path,
     rt: &TelemetryRuntime,
+    external_stop: Option<Arc<AtomicBool>>,
 ) -> std::result::Result<RunOutcome, RunLocalError> {
     let stop_bg = Arc::new(AtomicBool::new(false));
 
@@ -1051,7 +1112,13 @@ async fn run_target_or_wait(
     }
 
     let Some(program) = args.command.first() else {
-        super::run_extra::wait_termination_signal().await;
+        if let Some(flag) = external_stop {
+            while !flag.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        } else {
+            super::run_extra::wait_termination_signal().await;
+        }
         stop_bg.store(true, Ordering::Relaxed);
         return Ok(RunOutcome {
             exit_code: None,
@@ -1208,45 +1275,50 @@ async fn run_target_or_wait(
         ..RawSenderContext::default()
     };
 
-    let out_handle = {
+    let suppress_stdio = args.visual == Some(VisualMode::Interactive);
+    let spawn_pipe = |rx: std::io::PipeReader, is_err: bool| {
         let tx = rt.sender();
         let sender = base_sender.clone();
         let capture = collect.output;
-        Some(
-            thread::Builder::new()
-                .name("microscope-child-stdout".to_owned())
-                .spawn(move || {
-                    super::run_extra::stream_child_pipe(
-                        out_rx,
-                        std::io::stdout(),
-                        "stdout",
-                        capture,
-                        &tx,
-                        &sender,
-                    );
-                }),
-        )
+        let name = if is_err {
+            "microscope-child-stderr"
+        } else {
+            "microscope-child-stdout"
+        };
+        let stream_name = if is_err { "stderr" } else { "stdout" };
+        Some(thread::Builder::new().name(name.to_owned()).spawn(move || {
+            if suppress_stdio {
+                super::run_extra::stream_child_pipe(
+                    rx,
+                    std::io::sink(),
+                    stream_name,
+                    capture,
+                    &tx,
+                    &sender,
+                );
+            } else if is_err {
+                super::run_extra::stream_child_pipe(
+                    rx,
+                    std::io::stderr(),
+                    stream_name,
+                    capture,
+                    &tx,
+                    &sender,
+                );
+            } else {
+                super::run_extra::stream_child_pipe(
+                    rx,
+                    std::io::stdout(),
+                    stream_name,
+                    capture,
+                    &tx,
+                    &sender,
+                );
+            }
+        }))
     };
-
-    let err_handle = {
-        let tx = rt.sender();
-        let sender = base_sender.clone();
-        let capture = collect.output;
-        Some(
-            thread::Builder::new()
-                .name("microscope-child-stderr".to_owned())
-                .spawn(move || {
-                    super::run_extra::stream_child_pipe(
-                        err_rx,
-                        std::io::stderr(),
-                        "stderr",
-                        capture,
-                        &tx,
-                        &sender,
-                    );
-                }),
-        )
-    };
+    let out_handle = spawn_pipe(out_rx, false);
+    let err_handle = spawn_pipe(err_rx, true);
 
     // Background LISTEN port auto-discovery for Prometheus /metrics.
     let stop_disc = Arc::clone(&stop_bg);
@@ -1265,8 +1337,11 @@ async fn run_target_or_wait(
     };
 
     // Wait for child exit while handling Ctrl-C / SIGTERM / SIGHUP cleanly.
-    let (wait_result, interrupted) =
-        super::run_extra::wait_for_child_with_signals(child_pid, wait_task).await?;
+    let (wait_result, interrupted) = if let Some(stop_flag) = external_stop {
+        super::run_visual::wait_for_child_with_flag(child_pid, wait_task, stop_flag).await?
+    } else {
+        super::run_extra::wait_for_child_with_signals(child_pid, wait_task).await?
+    };
 
     stop_bg.store(true, Ordering::Relaxed);
     if let Some(Ok(h)) = out_handle {

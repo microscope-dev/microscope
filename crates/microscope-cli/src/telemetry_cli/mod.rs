@@ -13,6 +13,7 @@ pub mod fleet_visual;
 pub mod format;
 pub mod run_extra;
 pub mod run_local;
+pub mod run_visual;
 pub mod run_watcher;
 #[cfg(test)]
 mod tests;

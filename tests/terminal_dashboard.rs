@@ -657,3 +657,198 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
         silent_term.screen_text()
     );
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end UAT covering microscope run --visual=interactive, --visual=inline, and pre-spawn fail-fast exit 2"
+)]
+fn run_visual_interactive_inline_and_prespawn_fail_fast() {
+    let bin = microscope_bin();
+    let dir = temp_dir("run-visual");
+
+    // 1. Pre-spawn fail-fast exit 2 on piped stdout & silent PTY: marker file MUST NEVER be created!
+    let marker_piped = dir.join("should-not-exist-piped");
+    let piped = Command::new(&bin)
+        .args([
+            "run",
+            "--visual=inline",
+            "--collect",
+            "output",
+            "--",
+            "/bin/sh",
+            "-c",
+            &format!("touch '{}'; exit 0", marker_piped.display()),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("piped run --visual=inline");
+    assert_eq!(piped.status.code(), Some(2));
+    assert_no_escapes(&piped.stdout, "piped run --visual=inline stdout");
+    assert!(
+        !marker_piped.exists(),
+        "unsupported terminal MUST abort before spawning target child"
+    );
+
+    let marker_silent = dir.join("should-not-exist-silent");
+    let mut silent_term = HeadlessTerm::silent(120, 40, 18, 36);
+    let sh_silent = format!("touch '{}'; exit 0", marker_silent.display());
+    let mut silent_child = silent_term
+        .spawn(
+            &bin,
+            &[
+                "run",
+                "--visual=interactive",
+                "--collect",
+                "output",
+                "--",
+                "/bin/sh",
+                "-c",
+                &sh_silent,
+            ],
+            &[("TERM", "xterm-256color")],
+            false,
+        )
+        .expect("spawn silent run --visual=interactive");
+    let silent_status = silent_term.wait_for_exit(&mut silent_child, Duration::from_secs(5));
+    assert_eq!(silent_status.code(), Some(2));
+    assert!(
+        !marker_silent.exists(),
+        "silent PTY MUST abort before spawning target child"
+    );
+
+    // 2. `microscope run --visual=inline` preserves child stdout, emits inline image, and preserves non-zero exit code (7).
+    let run_inline_dir = dir.join("run-inline");
+    let run_inline_s = run_inline_dir.to_str().expect("utf8");
+    let mut inline_term = HeadlessTerm::new(120, 40, 18, 36, true);
+    let mut inline_child = inline_term
+        .spawn(
+            &bin,
+            &[
+                "run",
+                "--visual=inline",
+                "--collect",
+                "output",
+                "-o",
+                run_inline_s,
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo RUN_INLINE_STDOUT_OK; echo RUN_INLINE_LINE_2; exit 7",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn run --visual=inline");
+    let inline_status = inline_term.wait_for_exit(&mut inline_child, Duration::from_secs(15));
+    assert_eq!(
+        inline_status.code(),
+        Some(7),
+        "run --visual=inline must preserve exact child exit code"
+    );
+    let inline_screen = inline_term.screen_text();
+    assert!(
+        inline_screen.contains("RUN_INLINE_STDOUT_OK"),
+        "target stdout must stream untouched; screen:\n{inline_screen}"
+    );
+    assert!(
+        inline_term.kitty_generation() >= 1 && !inline_term.placements().is_empty(),
+        "run --visual=inline must emit post-run inline Kitty image"
+    );
+
+    // 3. `microscope run --visual=interactive`: opens live board, `o` toggles output pane,
+    //    `Ctrl-C` stops child while keeping final board open, `q` exits cleanly.
+    let run_int_dir = dir.join("run-interactive");
+    let run_int_s = run_int_dir.to_str().expect("utf8");
+    let mut int_term = HeadlessTerm::new(165, 46, 18, 36, true);
+    let saved_termios = int_term.slave_termios();
+    let mut int_child = int_term
+        .spawn(
+            &bin,
+            &[
+                "run",
+                "--visual=interactive",
+                "--collect",
+                "output",
+                "-o",
+                run_int_s,
+                "--",
+                "/bin/sh",
+                "-c",
+                "echo LIVE_TARGET_READY; echo LIVE_TARGET_LOG_2; exec tail -f /dev/null",
+            ],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn run --visual=interactive");
+
+    assert!(
+        int_term.wait_until(
+            |t| {
+                let txt = t.screen_text();
+                t.kitty_generation() >= 1
+                    && !t.placements().is_empty()
+                    && txt.contains("Service health")
+                    && txt.contains("Live ")
+                    && !txt.contains("0/8 ready")
+            },
+            Duration::from_secs(12),
+        ),
+        "expected live interactive dashboard for microscope run; screen:\n{}",
+        int_term.screen_text()
+    );
+    assert_non_uniform_pixels(&int_term, "run --visual=interactive live board");
+
+    // Press `o` to toggle output/logs pane, then `o` again to return to board.
+    let gen_before_o = int_term.kitty_generation();
+    int_term.write_input(b"o").expect("press o");
+    assert!(
+        int_term.wait_until(
+            |t| t.kitty_generation() > gen_before_o && t.screen_text().contains("[EXPANDED:"),
+            Duration::from_secs(8),
+        ),
+        "press o must open live output/logs pane; screen:\n{}",
+        int_term.screen_text()
+    );
+    let gen_after_o = int_term.kitty_generation();
+    int_term.write_input(b"o").expect("press o again");
+    assert!(
+        int_term.wait_until(
+            |t| t.kitty_generation() > gen_after_o && !t.screen_text().contains("[EXPANDED:"),
+            Duration::from_secs(8),
+        ),
+        "second o must return to board; screen:\n{}",
+        int_term.screen_text()
+    );
+
+    // Press Ctrl-C: stops child cleanly while keeping final board open on DuckDB!
+    int_term
+        .send_key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, Some("c"))
+        .expect("send Ctrl-C");
+    assert!(
+        int_term.wait_until(
+            |t| t.screen_text().contains("(DuckDB)"),
+            Duration::from_secs(10),
+        ),
+        "Ctrl-C must stop child and keep board open on DuckDB; screen:\n{}",
+        int_term.screen_text()
+    );
+    assert!(
+        !int_term.is_primary_screen(),
+        "board must stay open in alt-screen after Ctrl-C stops child"
+    );
+
+    // Press `q`: exits cleanly and restores terminal state.
+    int_term
+        .send_key(GHOSTTY_KEY_Q, GHOSTTY_MODS_NONE, Some("q"))
+        .expect("press q");
+    let _int_status = int_term.wait_for_exit(&mut int_child, Duration::from_secs(8));
+    assert!(int_term.is_primary_screen());
+    assert!(int_term.is_cursor_visible());
+    assert!(!int_term.mouse_tracking_active());
+    assert_eq!(int_term.kitty_keyboard_flags(), 0);
+    assert_eq!(int_term.slave_termios(), saved_termios);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

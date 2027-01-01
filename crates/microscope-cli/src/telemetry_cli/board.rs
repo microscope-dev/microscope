@@ -642,11 +642,21 @@ impl DashboardController {
             self.bump_rev();
             return ControllerAction::RedrawFrame;
         }
-        if let Some(logs_idx) = self
+        let logs_idx = self
             .panels
             .iter()
-            .position(|p| p.spec.id == "logs" || p.spec.view.mark() == "logs")
-        {
+            .position(|p| p.spec.id == "logs")
+            .or_else(|| {
+                self.panels.iter().position(|p| {
+                    p.spec.view.mark() == "logs" && matches!(p.state, PanelLoadState::Ready { .. })
+                })
+            })
+            .or_else(|| {
+                self.panels
+                    .iter()
+                    .position(|p| p.spec.view.mark() == "logs")
+            });
+        if let Some(logs_idx) = logs_idx {
             self.expand_panel(logs_idx, true)
         } else {
             self.notice = Some("No logs/output panel on this dashboard".to_owned());
