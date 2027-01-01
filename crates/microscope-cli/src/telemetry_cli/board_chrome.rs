@@ -17,6 +17,7 @@ use crate::present::kitty::{RenderKey, sanitize_terminal_text};
 use super::board_layout::{BoardLayout, CARD_HEADER_H, CardRect, SCROLLBAR_GUTTER};
 use super::board_query::{PanelData, QueryKey};
 use super::dashboard::DashboardPanelSpec;
+use super::run_watcher::RunLifecycle;
 
 /// Strict upper bound (`48 MiB`) on cached panel RGBA8 pixmaps.
 pub const MAX_PANEL_CACHE_BYTES: usize = 48 * 1024 * 1024;
@@ -59,6 +60,10 @@ impl PanelCache {
         }
     }
 
+    pub(crate) fn contains(&self, key: &PanelCacheKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub(crate) fn get(&mut self, key: &PanelCacheKey) -> Option<&CachedPanel> {
         self.tick = self.tick.saturating_add(1);
         let entry = self.entries.get_mut(key)?;
@@ -70,6 +75,30 @@ impl PanelCache {
         self.entries
             .iter()
             .filter(|(k, _)| k.panel_idx == panel_idx)
+            .max_by_key(|(_, v)| v.last_used)
+            .map(|(_, v)| v)
+    }
+
+    /// Returns the most recently cached bitmap for `panel_idx` whose pixel
+    /// dimensions, scale, and theme match the current card geometry so live
+    /// refreshes can render stale-while-revalidate without blocking scroll.
+    pub(crate) fn latest_for_panel_matching_size(
+        &self,
+        panel_idx: usize,
+        width_px: u32,
+        height_px: u32,
+        scale_x10: u16,
+        dark_theme: bool,
+    ) -> Option<&CachedPanel> {
+        self.entries
+            .iter()
+            .filter(|(k, _)| {
+                k.panel_idx == panel_idx
+                    && k.width_px == width_px
+                    && k.height_px == height_px
+                    && k.scale_x10 == scale_x10
+                    && k.dark_theme == dark_theme
+            })
             .max_by_key(|(_, v)| v.last_used)
             .map(|(_, v)| v)
     }
@@ -130,6 +159,7 @@ pub(crate) enum PanelLoadState {
         data: Box<PanelData>,
         stale: bool,
         rev: u64,
+        fingerprint: u64,
     },
     Empty {
         stale: bool,
@@ -319,80 +349,67 @@ pub(crate) fn push_card_chrome(
     ));
 
     if let Some(slot) = slot {
-        let header_mid_y = CARD_HEADER_H.mul_add(0.5, y0);
-        let title = sanitize_terminal_text(&slot.spec.title);
-        chrome_under.push(text_shape(
-            card.x + 10.0,
-            header_mid_y,
-            &title,
-            12.5,
-            600,
-            false,
-            Anchor::Start,
-            pal.title,
-        ));
+        if y0 + CARD_HEADER_H > 0.0 && y0 < vp_h {
+            let header_mid_y = CARD_HEADER_H.mul_add(0.5, y0);
+            let title = sanitize_terminal_text(&slot.spec.title);
+            chrome_under.push(text_shape(
+                card.x + 10.0,
+                header_mid_y,
+                &title,
+                12.5,
+                600,
+                false,
+                Anchor::Start,
+                pal.title,
+            ));
 
-        let (badge, badge_col, opacity_u8) = match &slot.state {
-            PanelLoadState::Loading => ("loading...".to_owned(), pal.muted, 255u8),
-            PanelLoadState::Ready { stale: true, .. } => (
-                format!("{} | stale", slot.spec.view.mark()),
-                pal.warn,
-                140u8,
-            ),
-            PanelLoadState::Ready { stale: false, .. } => {
-                let suffix = if compare_prev && slot.spec.is_profile() {
-                    "diff"
-                } else {
-                    slot.spec.view.mark()
-                };
-                (format!("{suffix} ({}/12)", card.span), pal.muted, 255u8)
-            }
-            PanelLoadState::Empty { stale } => (
-                if *stale {
-                    "updating...".to_owned()
-                } else {
-                    "no data".to_owned()
-                },
-                pal.muted,
-                255u8,
-            ),
-            PanelLoadState::Error(_) => ("error".to_owned(), pal.err, 255u8),
+            let (badge, badge_col) = match &slot.state {
+                PanelLoadState::Loading => ("loading...".to_owned(), pal.muted),
+                PanelLoadState::Ready { stale: true, .. } => {
+                    (format!("{} | stale", slot.spec.view.mark()), pal.warn)
+                }
+                PanelLoadState::Ready { stale: false, .. } => {
+                    let suffix = if compare_prev && slot.spec.is_profile() {
+                        "diff"
+                    } else {
+                        slot.spec.view.mark()
+                    };
+                    (format!("{suffix} ({}/12)", card.span), pal.muted)
+                }
+                PanelLoadState::Empty { stale } => (
+                    if *stale {
+                        "updating...".to_owned()
+                    } else {
+                        "no data".to_owned()
+                    },
+                    pal.muted,
+                ),
+                PanelLoadState::Error(_) => ("error".to_owned(), pal.err),
+            };
+
+            chrome_under.push(text_shape(
+                card.x + card.width - 10.0,
+                header_mid_y,
+                &badge,
+                10.5,
+                400,
+                true,
+                Anchor::End,
+                badge_col,
+            ));
+        }
+
+        let opacity_u8 = match &slot.state {
+            PanelLoadState::Ready { stale: true, .. } => 140u8,
+            _ => 255u8,
         };
-
-        chrome_under.push(text_shape(
-            card.x + card.width - 10.0,
-            header_mid_y,
-            &badge,
-            10.5,
-            400,
-            true,
-            Anchor::End,
-            badge_col,
-        ));
 
         let center_x = card.width.mul_add(0.5, card.x);
         let center_y = card.body_height.mul_add(0.5, body_y0);
 
         match &slot.state {
             PanelLoadState::Loading => {
-                let sk_x = card.x + 14.0;
-                let sk_w = (card.width - 28.0).max(20.0);
-                for row in 0..4 {
-                    let ry = f64::from(row).mul_add(24.0, body_y0 + 18.0);
-                    if ry + 12.0 < y0 + card.height - 8.0 {
-                        let frac = f64::from(row).mul_add(-0.14, 0.88);
-                        chrome_under.push(rect_shape(
-                            sk_x,
-                            ry,
-                            sk_w * frac,
-                            12.0,
-                            Some(3.0),
-                            pal.skeleton,
-                            None,
-                            0.0,
-                        ));
-                    }
-                }
+                push_skeleton_bars(card, y0, body_y0, pal, chrome_under);
             }
             PanelLoadState::Empty { .. } => {
                 chrome_under.push(text_shape(
@@ -452,6 +469,8 @@ pub(crate) fn push_card_chrome(
                         image: img,
                         opacity_u8,
                     });
+                } else {
+                    push_skeleton_bars(card, y0, body_y0, pal, chrome_under);
                 }
             }
         }
@@ -498,6 +517,33 @@ pub(crate) fn push_card_chrome(
             Some(pal.focus),
             2.0,
         ));
+    }
+}
+
+fn push_skeleton_bars(
+    card: &CardRect,
+    y0: f64,
+    body_y0: f64,
+    pal: &BoardPalette,
+    chrome_under: &mut Vec<ResolvedShape>,
+) {
+    let sk_x = card.x + 14.0;
+    let sk_w = (card.width - 28.0).max(20.0);
+    for row in 0..4 {
+        let ry = f64::from(row).mul_add(24.0, body_y0 + 18.0);
+        if ry + 12.0 < y0 + card.height - 8.0 {
+            let frac = f64::from(row).mul_add(-0.14, 0.88);
+            chrome_under.push(rect_shape(
+                sk_x,
+                ry,
+                sk_w * frac,
+                12.0,
+                Some(3.0),
+                pal.skeleton,
+                None,
+                0.0,
+            ));
+        }
     }
 }
 
@@ -603,6 +649,84 @@ fn text_shape(
         title: None,
         select: None,
     }
+}
+
+/// Inputs needed to render the 2-line plain-text dashboard status strip.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "status strip reflects independent UI mode flags"
+)]
+pub(crate) struct BoardStatusContext<'a> {
+    pub title: &'a str,
+    pub lifecycle: &'a RunLifecycle,
+    pub layout: &'a BoardLayout,
+    pub scroll_y: f64,
+    pub window_label: String,
+    pub ready_count: usize,
+    pub total_count: usize,
+    pub focus_summary: Option<String>,
+    pub compare_prev: bool,
+    pub refresh_paused: bool,
+    pub search_mode: bool,
+    pub search_query: &'a str,
+    pub hovered_tooltip: Option<&'a str>,
+    pub notice: Option<&'a str>,
+    pub embedded_run: bool,
+}
+
+pub(crate) fn format_board_status_lines(ctx: &BoardStatusContext<'_>) -> (String, Option<String>) {
+    let source_tag = match ctx.lifecycle {
+        RunLifecycle::Waiting => "Waiting for local run".to_owned(),
+        RunLifecycle::Live { run_id, .. } => format!("Live {run_id}"),
+        RunLifecycle::Ended { run_id, .. } => format!("Ended {run_id} (DuckDB)"),
+        RunLifecycle::Remote { .. } => "Remote".to_owned(),
+    };
+
+    let mut parts = vec![
+        ctx.title.to_owned(),
+        source_tag,
+        ctx.layout.tier.label().to_owned(),
+        ctx.window_label.clone(),
+        format!("{}/{} ready", ctx.ready_count, ctx.total_count),
+    ];
+    if ctx.layout.max_scroll_y > 0.5 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "scroll percentage clamped to [0.0, 100.0]"
+        )]
+        let pct = ((ctx.scroll_y / ctx.layout.max_scroll_y).clamp(0.0, 1.0) * 100.0).round() as u32;
+        parts.push(format!("scroll {pct}%"));
+    }
+    if let Some(focus_str) = &ctx.focus_summary {
+        parts.push(format!("focus: {focus_str}"));
+    }
+    if ctx.compare_prev {
+        parts.push("DIFF vs prev".to_owned());
+    }
+    if ctx.refresh_paused {
+        parts.push("PAUSED".to_owned());
+    }
+    let line1 = parts.join(" | ");
+
+    let line2 = if ctx.search_mode {
+        format!(
+            "Jump to panel: /{}_ (Enter select, Esc cancel)",
+            ctx.search_query
+        )
+    } else if let Some(tip) = ctx.hovered_tooltip {
+        tip.to_owned()
+    } else if let Some(notice) = ctx.notice {
+        notice.to_owned()
+    } else if ctx.embedded_run {
+        "Wheel/j/k scroll | Tab focus | Enter expand | o output | c diff | Ctrl-C stop target | q quit"
+            .to_owned()
+    } else {
+        "Wheel/j/k scroll | Tab focus | Enter expand | t window | Space pause | r refresh | c diff | q quit"
+            .to_owned()
+    };
+
+    (line1, Some(line2))
 }
 
 #[cfg(test)]

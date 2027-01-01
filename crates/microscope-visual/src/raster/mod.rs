@@ -54,6 +54,7 @@ pub struct RasterImage {
 pub struct RasterSession {
     text_cache: TextCache,
     scratch: Option<Pixmap>,
+    composite_pixmap: Option<Pixmap>,
 }
 
 impl Default for RasterSession {
@@ -68,6 +69,7 @@ impl RasterSession {
         Self {
             text_cache: TextCache::new(),
             scratch: None,
+            composite_pixmap: None,
         }
     }
 

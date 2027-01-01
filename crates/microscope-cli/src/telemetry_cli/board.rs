@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use microscope_telemetry::normalizer::unix_now_ns;
-use microscope_visual::project::{DataResult, Projection};
+use microscope_visual::project::Projection;
 use microscope_visual::selection::TimeIntervalNs;
 use microscope_visual::{
-    BUILT_IN_VISUALIZERS_WASM, CompiledVisualModule, CompositeFrame, RasterImage, RasterOptions,
-    RasterSession, ResolvedScene, ThemeMode, VisualEngine, hit_at, parse_row_index,
+    BUILT_IN_VISUALIZERS_WASM, CompiledVisualModule, CompositeFrame, RasterImage, RasterSession,
+    ResolvedScene, ThemeMode, VisualEngine, hit_at, parse_row_index,
 };
 
 use crate::present::kitty::{
@@ -28,81 +28,33 @@ use crate::present::kitty::{
 };
 use crate::sys::WakeWriter;
 
+use super::QueryTarget;
 use super::board_chrome::{
-    BoardPalette, MAX_PANEL_CACHE_BYTES, PanelCache, PanelCacheKey, PanelLoadState, PanelSlot,
-    build_waiting_frame, push_card_chrome, push_scrollbar,
+    BoardPalette, BoardStatusContext, MAX_PANEL_CACHE_BYTES, PanelCache, PanelCacheKey,
+    PanelLoadState, PanelSlot, build_waiting_frame, format_board_status_lines, push_card_chrome,
+    push_scrollbar,
 };
-use super::board_focus::{
-    BoardFocus, apply_profile_focus, apply_sql_focus, narrow_executed_query, pick_from_row,
-};
+use super::board_focus::{BoardFocus, narrow_executed_query, pick_from_row};
 use super::board_layout::{BoardLayout, CardRect, layout_board};
-use super::board_query::{PanelData, QueryFailure, QueryKey, QueryPool};
-use super::cross_signal::{
-    DEFAULT_LIVE_TAIL_CAPACITY, LiveTailBuffer, executed_query_to_rows, logs_from_query,
-    logs_to_rows, spans_from_query, spans_to_waterfall_rows,
+use super::board_query::{
+    PanelData, QueryFailure, QueryPool, WINDOW_PRESETS, build_panel_slots,
+    format_board_window_label, resolve_board_window, submit_slot_query,
 };
-use super::dashboard::{
-    DashboardPanelSpec, DashboardSpec, adapt_dashboard_buckets, parse_and_validate_dashboard,
+pub use super::board_query::{RefreshPolicy, auto_refresh_cadence, parse_refresh_policy};
+use super::board_raster::{
+    PanelRasterJob, PanelRasterWorker, build_expanded_view, card_body_backing_size,
+    rasterize_panel_job,
 };
+use super::dashboard::{DashboardPanelSpec, DashboardSpec, parse_and_validate_dashboard};
 use super::run_watcher::{RunLifecycle, RunSourceMode, RunWatcher, RunWatcherState};
-use super::visual::{TelemetryView, TelemetryVisualController, build_projection_scene};
-use super::{QueryTarget, parse_compound_duration_ns};
+use super::visual::TelemetryVisualController;
 
-const SCROLL_STEP_PX: f64 = 72.0;
-
-const WINDOW_PRESETS: &[(&str, i64)] = &[
-    ("5m", 5 * 60),
-    ("15m", 15 * 60),
-    ("30m", 30 * 60),
-    ("1h", 60 * 60),
-    ("6h", 6 * 3_600),
-    ("24h", 24 * 3_600),
-    ("7d", 7 * 86_400),
-];
-
-/// Auto-refresh policy parsed from `--refresh`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum RefreshPolicy {
-    /// Automatic range-adaptive cadence (`2s` local live, `5s..5m` hosted).
-    #[default]
-    Auto,
-    /// Auto-refresh disabled (`--refresh off`).
-    Off,
-    /// Fixed interval override.
-    Interval(Duration),
-}
-
-/// Parses `--refresh <DURATION|off>` into a [`RefreshPolicy`].
-pub fn parse_refresh_policy(raw: Option<&str>) -> Result<RefreshPolicy> {
-    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(RefreshPolicy::Auto);
-    };
-    if val.eq_ignore_ascii_case("off") || val.eq_ignore_ascii_case("none") || val == "0" {
-        return Ok(RefreshPolicy::Off);
-    }
-    let ns = parse_compound_duration_ns(val)?;
-    let ms = u64::try_from(ns / 1_000_000).unwrap_or(1_000).max(500);
-    Ok(RefreshPolicy::Interval(Duration::from_millis(ms)))
-}
-
-/// Computes the auto-refresh cadence for the current window and source mode.
-#[must_use]
-pub const fn auto_refresh_cadence(is_local_live: bool, range_secs: i64) -> Duration {
-    if is_local_live {
-        return Duration::from_secs(2);
-    }
-    if range_secs <= 15 * 60 {
-        Duration::from_secs(5)
-    } else if range_secs <= 3_600 {
-        Duration::from_secs(10)
-    } else if range_secs <= 6 * 3_600 {
-        Duration::from_secs(30)
-    } else if range_secs <= 24 * 3_600 {
-        Duration::from_secs(60)
-    } else {
-        Duration::from_secs(300)
-    }
-}
+/// Logical pixels scrolled per keyboard line step (`j` / `k` / `Up` / `Down`).
+const KEY_SCROLL_STEP_PX: f64 = 72.0;
+/// Logical pixels scrolled per mouse wheel / trackpad tick (~2 terminal rows).
+const WHEEL_SCROLL_STEP_PX: f64 = 36.0;
+/// Suppress hover hairline redraws briefly while actively scrolling.
+const SCROLL_HOVER_QUIET_WINDOW: Duration = Duration::from_millis(180);
 
 /// Optional bridge when [`DashboardController`] runs in-process inside
 /// `microscope run --visual=interactive`.
@@ -157,14 +109,19 @@ pub struct DashboardController {
     watcher: Option<RunWatcher>,
     watcher_state: RunWatcherState,
     pool: Option<QueryPool>,
+    panel_worker: Option<PanelRasterWorker>,
     compiled: CompiledVisualModule,
     panel_raster: RasterSession,
     cache: PanelCache,
 
     panels: Vec<PanelSlot>,
     layout: BoardLayout,
+    layout_specs_rev: u64,
+    layout_cached_rev: u64,
+    layout_vp_bits: (u64, u64),
     last_render_key: Option<RenderKey>,
     scroll_y: f64,
+    last_scroll_at: Option<Instant>,
     focused_idx: usize,
     data_rev: u64,
     focus: BoardFocus,
@@ -214,13 +171,18 @@ impl DashboardController {
             watcher: Some(watcher),
             watcher_state,
             pool: None,
+            panel_worker: None,
             compiled,
             panel_raster: RasterSession::new(),
             cache: PanelCache::new(MAX_PANEL_CACHE_BYTES),
             panels,
             layout,
+            layout_specs_rev: 1,
+            layout_cached_rev: 1,
+            layout_vp_bits: (1_280.0_f64.to_bits(), 720.0_f64.to_bits()),
             last_render_key: None,
             scroll_y: 0.0,
+            last_scroll_at: None,
             focused_idx: 0,
             data_rev: 1,
             focus: BoardFocus::default(),
@@ -258,35 +220,11 @@ impl DashboardController {
     }
 
     fn current_window(&self) -> (i64, i64) {
-        if let Some((from, to)) = self.fixed_window {
-            let from_s = from.saturating_add(self.window_offset_ns);
-            let to_s = to.saturating_add(self.window_offset_ns);
-            return (from_s, to_s.max(from_s.saturating_add(1)));
-        }
-        let secs = WINDOW_PRESETS
-            .get(self.preset_idx)
-            .map_or(3_600, |&(_, s)| s);
-        let dur_ns = secs.saturating_mul(1_000_000_000);
-        let now = unix_now_ns();
-        let to_ns = now.saturating_add(self.window_offset_ns).min(now);
-        let from_ns = to_ns.saturating_sub(dur_ns);
-        (from_ns, to_ns)
+        resolve_board_window(self.fixed_window, self.preset_idx, self.window_offset_ns)
     }
 
     fn window_label(&self) -> String {
-        if let Some((from, to)) = self.fixed_window {
-            let secs = (to.saturating_sub(from)) / 1_000_000_000;
-            return format!("{secs}s window");
-        }
-        let label = WINDOW_PRESETS
-            .get(self.preset_idx)
-            .map_or("1h", |&(name, _)| name);
-        if self.window_offset_ns == 0 {
-            format!("last {label}")
-        } else {
-            let shift_mins = self.window_offset_ns.abs() / 60_000_000_000;
-            format!("{label} (-{shift_mins}m)")
-        }
+        format_board_window_label(self.fixed_window, self.preset_idx, self.window_offset_ns)
     }
 
     fn active_cadence(&self) -> Option<Duration> {
@@ -318,6 +256,17 @@ impl DashboardController {
 
     fn panel_specs(&self) -> Vec<DashboardPanelSpec> {
         self.panels.iter().map(|p| p.spec.clone()).collect()
+    }
+
+    fn ensure_layout(&mut self, vp_w: f64, vp_h: f64) {
+        let vp_bits = (vp_w.to_bits(), vp_h.to_bits());
+        if self.layout_cached_rev != self.layout_specs_rev || self.layout_vp_bits != vp_bits {
+            let specs = self.panel_specs();
+            self.layout = layout_board(&specs, vp_w, vp_h);
+            self.layout_cached_rev = self.layout_specs_rev;
+            self.layout_vp_bits = vp_bits;
+        }
+        self.scroll_y = self.scroll_y.clamp(0.0, self.layout.max_scroll_y);
     }
 
     fn mark_all_stale(&mut self) {
@@ -407,6 +356,8 @@ impl DashboardController {
             return false;
         }
         let mut changed = false;
+        let mut need_redraw = false;
+        let has_bg_worker = self.panel_worker.is_some();
         for done in completions {
             for slot in &mut self.panels {
                 if slot.query_key.as_ref() != Some(&done.key) {
@@ -414,22 +365,56 @@ impl DashboardController {
                 }
                 match &done.result {
                     Ok(PanelData::Empty) => {
+                        let was_empty =
+                            matches!(slot.state, PanelLoadState::Empty { stale: false });
                         slot.state = PanelLoadState::Empty { stale: false };
+                        if !was_empty {
+                            need_redraw = true;
+                        }
                     }
                     Ok(data) => {
-                        let next_rev = match &slot.state {
-                            PanelLoadState::Ready { rev, .. } => rev.saturating_add(1),
-                            _ => 1,
-                        };
-                        slot.state = PanelLoadState::Ready {
-                            data: Box::new(data.clone()),
-                            stale: false,
-                            rev: next_rev,
-                        };
+                        let fp = data.content_fingerprint();
+                        match &mut slot.state {
+                            PanelLoadState::Ready {
+                                stale, fingerprint, ..
+                            } if *fingerprint == fp => {
+                                // Identical payload: keep cached panel pixmap warm.
+                                if *stale {
+                                    *stale = false;
+                                    need_redraw = true;
+                                }
+                            }
+                            PanelLoadState::Ready { rev, stale, .. } => {
+                                let next_rev = rev.saturating_add(1);
+                                let was_stale = *stale;
+                                slot.state = PanelLoadState::Ready {
+                                    data: Box::new(data.clone()),
+                                    stale: false,
+                                    rev: next_rev,
+                                    fingerprint: fp,
+                                };
+                                // When the background raster worker is active, keep showing
+                                // the previous cached pixmap until the new bitmap finishes
+                                // rendering (unless we need to clear a stale badge).
+                                if !has_bg_worker || was_stale {
+                                    need_redraw = true;
+                                }
+                            }
+                            _ => {
+                                slot.state = PanelLoadState::Ready {
+                                    data: Box::new(data.clone()),
+                                    stale: false,
+                                    rev: 1,
+                                    fingerprint: fp,
+                                };
+                                need_redraw = true;
+                            }
+                        }
                     }
                     Err(QueryFailure::FatalAuth(msg)) => {
                         slot.state = PanelLoadState::Error(msg.clone());
                         self.notice = Some(format!("Auth/server error: {msg}"));
+                        need_redraw = true;
                     }
                     Err(QueryFailure::RateLimited { message, .. }) => {
                         self.notice = Some(format!("Rate limited (backing off): {message}"));
@@ -437,6 +422,7 @@ impl DashboardController {
                     Err(QueryFailure::Transient(msg)) => {
                         if !matches!(slot.state, PanelLoadState::Ready { .. }) {
                             slot.state = PanelLoadState::Error(msg.clone());
+                            need_redraw = true;
                         }
                     }
                 }
@@ -448,13 +434,57 @@ impl DashboardController {
             for slot in &mut self.panels {
                 if matches!(slot.state, PanelLoadState::Loading) {
                     slot.state = PanelLoadState::Error(fatal_msg.clone());
+                    need_redraw = true;
                 }
             }
         }
-        if changed {
+        if changed && let Some(key) = self.last_render_key {
+            self.enqueue_panel_rasters(key);
+        }
+        if need_redraw {
             self.bump_rev();
         }
-        changed
+        need_redraw
+    }
+
+    fn drain_panel_rasters(&mut self) -> bool {
+        let Some(worker) = &mut self.panel_worker else {
+            return false;
+        };
+        let finished = worker.drain_results();
+        if finished.is_empty() {
+            return false;
+        }
+        let mut visible_updated = false;
+        for res in finished {
+            let idx = res.cache_key.panel_idx;
+            self.cache
+                .insert(res.cache_key, res.image, res.scene, res.indices);
+            if self
+                .layout
+                .visible_cards(self.scroll_y)
+                .any(|c| c.panel_idx == idx)
+            {
+                visible_updated = true;
+            }
+        }
+        if visible_updated {
+            self.bump_rev();
+        }
+        visible_updated
+    }
+
+    fn reset_panels_and_cache(&mut self, slots: Vec<PanelSlot>) {
+        self.panels = slots;
+        self.layout_specs_rev = self.layout_specs_rev.saturating_add(1);
+        self.focused_idx = self.focused_idx.min(self.panels.len().saturating_sub(1));
+        self.expanded = None;
+        self.cache.clear();
+        if let Some(w) = &mut self.panel_worker {
+            w.clear_pending();
+        }
+        self.dispatch_queries(false);
+        self.bump_rev();
     }
 
     fn sync_watcher(&mut self) -> bool {
@@ -502,12 +532,8 @@ impl DashboardController {
         {
             self.loaded_dashboard_path = Some(path);
             self.base_spec = spec;
-            self.panels = build_panel_slots(&self.base_spec, &self.watcher_state.lifecycle, true);
-            self.focused_idx = self.focused_idx.min(self.panels.len().saturating_sub(1));
-            self.expanded = None;
-            self.cache.clear();
-            self.dispatch_queries(false);
-            self.bump_rev();
+            let slots = build_panel_slots(&self.base_spec, &self.watcher_state.lifecycle, true);
+            self.reset_panels_and_cache(slots);
             return true;
         }
 
@@ -522,15 +548,11 @@ impl DashboardController {
                     .drain(..)
                     .map(|s| (s.spec.id.clone(), s))
                     .collect();
-                self.panels = new_slots
+                let slots = new_slots
                     .into_iter()
                     .map(|slot| existing.remove(&slot.spec.id).unwrap_or(slot))
                     .collect();
-                self.focused_idx = self.focused_idx.min(self.panels.len().saturating_sub(1));
-                self.expanded = None;
-                self.cache.clear();
-                self.dispatch_queries(false);
-                self.bump_rev();
+                self.reset_panels_and_cache(slots);
                 return true;
             }
         }
@@ -594,48 +616,13 @@ impl DashboardController {
             ));
             return ControllerAction::RedrawStatus;
         };
-        let view = match data.as_ref() {
-            PanelData::Profile(correlated) => TelemetryView::Profile {
-                projection: proj,
-                correlated: correlated.clone(),
-                selected: 0,
-            },
-            PanelData::Sql(executed) => {
-                let narrowed = narrow_executed_query(executed, &self.focus);
-                match proj {
-                    Projection::Waterfall => TelemetryView::Waterfall {
-                        spans: spans_from_query(&narrowed, interval),
-                        selected: 0,
-                        scope_interval: interval,
-                        scroll_px: 0.0,
-                    },
-                    Projection::Logs => TelemetryView::Logs {
-                        buffer: LiveTailBuffer::from_initial(
-                            DEFAULT_LIVE_TAIL_CAPACITY,
-                            logs_from_query(&narrowed, interval),
-                        ),
-                        selected: 0,
-                        scope_interval: interval,
-                        scroll_px: 0.0,
-                    },
-                    _ => TelemetryView::Query {
-                        view_id: format!("dashboard.{}", slot.spec.id),
-                        projection: proj,
-                        query: narrowed,
-                        fields: slot.spec.view.fields(),
-                        options: slot.spec.view.host_options(),
-                        selected: 0,
-                        scroll_px: 0.0,
-                    },
-                }
-            }
-            PanelData::Empty => {
-                self.notice = Some(format!(
-                    "Panel '{}' has no loaded data yet",
-                    slot.spec.title
-                ));
-                return ControllerAction::RedrawStatus;
-            }
+        let Some(view) = build_expanded_view(slot, data.as_ref(), proj, &self.focus, interval)
+        else {
+            self.notice = Some(format!(
+                "Panel '{}' has no loaded data yet",
+                slot.spec.title
+            ));
+            return ControllerAction::RedrawStatus;
         };
 
         let ctrl =
@@ -683,28 +670,14 @@ impl DashboardController {
         }
     }
 
-    fn render_panel_into_cache(
-        &mut self,
+    fn make_panel_raster_job(
+        &self,
         panel_idx: usize,
         card: &CardRect,
         key: RenderKey,
-    ) -> Option<Arc<RasterImage>> {
-        let scale = f64::from(key.scale_x10) / 10.0;
-        let body_w = (card.width - 2.0).max(24.0);
-        let body_h = (card.body_height - 1.0).max(24.0);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "positive bounded dimensions"
-        )]
-        let w_px = (body_w * scale).round().max(1.0) as u32;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "positive bounded dimensions"
-        )]
-        let h_px = (body_h * scale).round().max(1.0) as u32;
-
+        high_priority: bool,
+    ) -> Option<PanelRasterJob> {
+        let (body_w, body_h, w_px, h_px) = card_body_backing_size(card, key.scale_x10);
         let slot = self.panels.get(panel_idx)?;
         let PanelLoadState::Ready { data, rev, .. } = &slot.state else {
             return None;
@@ -719,8 +692,8 @@ impl DashboardController {
             focus_rev: self.focus_rev,
             compare_prev: self.flags.compare_prev,
         };
-        if let Some(hit) = self.cache.get(&cache_key) {
-            return Some(Arc::clone(&hit.image));
+        if self.cache.contains(&cache_key) {
+            return None;
         }
 
         let mut projection = Projection::parse(slot.spec.view.mark())?;
@@ -731,8 +704,6 @@ impl DashboardController {
                 other => other,
             };
         }
-        let fields = slot.spec.view.fields();
-        let options = slot.spec.view.host_options();
         let is_local = matches!(
             self.watcher_state.lifecycle,
             RunLifecycle::Live { .. } | RunLifecycle::Ended { .. }
@@ -740,64 +711,105 @@ impl DashboardController {
         let (from_ns, to_ns) = self.effective_query_window(is_local);
         let interval = TimeIntervalNs::new(i128::from(from_ns), i128::from(to_ns));
 
-        let data_res = match data.as_ref() {
-            PanelData::Profile(correlated) => DataResult::Tree(correlated.tree.clone()),
-            PanelData::Sql(executed) => {
-                let narrowed = narrow_executed_query(executed, &self.focus);
-                let rows = match projection {
-                    Projection::Waterfall => {
-                        spans_to_waterfall_rows(&spans_from_query(&narrowed, interval), interval)
-                    }
-                    Projection::Logs => {
-                        logs_to_rows(&logs_from_query(&narrowed, interval), interval)
-                    }
-                    _ => executed_query_to_rows(&narrowed),
-                };
-                DataResult::Rows(rows)
-            }
-            PanelData::Empty => return None,
-        };
-
-        let (scene, indices, _) = build_projection_scene(
-            &self.compiled,
+        Some(PanelRasterJob {
+            cache_key,
             projection,
-            &fields,
-            &data_res,
+            fields: slot.spec.view.fields(),
+            options: slot.spec.view.host_options(),
+            data: data.as_ref().clone(),
+            focus: self.focus.clone(),
+            interval,
             body_w,
-            0.0,
             body_h,
-            &options,
-            key.theme,
-        )
-        .ok()
-        .flatten()?;
+            theme: key.theme,
+            high_priority,
+        })
+    }
 
-        let img = self
-            .panel_raster
-            .rasterize_scene(
-                &scene,
-                RasterOptions {
-                    scale: f32::from(key.scale_x10) / 10.0,
-                    ..RasterOptions::default()
-                },
-            )
-            .ok()?;
-        let arc = Arc::new(img);
+    fn enqueue_panel_rasters(&mut self, key: RenderKey) {
+        if self.panel_worker.is_none() {
+            return;
+        }
+        let (vp_w, vp_h, _) = key.logical_viewport();
+        self.ensure_layout(vp_w, vp_h);
+        let visible_ids: Vec<usize> = self
+            .layout
+            .visible_cards(self.scroll_y)
+            .map(|c| c.panel_idx)
+            .collect();
+        let cards = self.layout.cards.clone();
+
+        // Queue visible panels first (high priority), then off-screen panels
+        // for silent pre-warming so scrolling hits warm cached bitmaps.
+        let mut jobs = Vec::new();
+        for card in &cards {
+            let is_vis = visible_ids.contains(&card.panel_idx);
+            if let Some(job) = self.make_panel_raster_job(card.panel_idx, card, key, is_vis) {
+                jobs.push(job);
+            }
+        }
+        if let Some(worker) = &mut self.panel_worker {
+            for job in jobs {
+                worker.submit(job);
+            }
+        }
+    }
+
+    fn resolve_panel_image(
+        &mut self,
+        panel_idx: usize,
+        card: &CardRect,
+        key: RenderKey,
+    ) -> Option<Arc<RasterImage>> {
+        let (_, _, w_px, h_px) = card_body_backing_size(card, key.scale_x10);
+        let slot = self.panels.get(panel_idx)?;
+        let PanelLoadState::Ready { rev, .. } = &slot.state else {
+            return None;
+        };
+        let dark_theme = key.theme == ThemeMode::Dark;
+        let cache_key = PanelCacheKey {
+            panel_idx,
+            width_px: w_px,
+            height_px: h_px,
+            scale_x10: key.scale_x10,
+            dark_theme,
+            data_rev: *rev,
+            focus_rev: self.focus_rev,
+            compare_prev: self.flags.compare_prev,
+        };
+        if let Some(hit) = self.cache.get(&cache_key) {
+            return Some(Arc::clone(&hit.image));
+        }
+
+        if self.panel_worker.is_some() {
+            // Non-blocking stale-while-revalidate: blit the previous same-sized
+            // cached pixmap immediately while the background worker renders the
+            // new revision off-thread.
+            return self
+                .cache
+                .latest_for_panel_matching_size(panel_idx, w_px, h_px, key.scale_x10, dark_theme)
+                .map(|c| Arc::clone(&c.image));
+        }
+
+        // Synchronous fallback when `set_wake` was never called (unit tests).
+        let job = self.make_panel_raster_job(panel_idx, card, key, true)?;
+        let res = rasterize_panel_job(&self.compiled, &mut self.panel_raster, &job)?;
+        let img = Arc::clone(&res.image);
         self.cache
-            .insert(cache_key, Arc::clone(&arc), scene, indices);
-        Some(arc)
+            .insert(res.cache_key, res.image, res.scene, res.indices);
+        Some(img)
     }
 
     fn build_board_composite(&mut self, key: RenderKey) -> CompositeFrame {
         let (vp_w, vp_h, _) = key.logical_viewport();
-        let specs = self.panel_specs();
-        self.layout = layout_board(&specs, vp_w, vp_h);
-        self.scroll_y = self.scroll_y.clamp(0.0, self.layout.max_scroll_y);
+        self.ensure_layout(vp_w, vp_h);
 
         let pal = BoardPalette::for_theme(key.theme);
         if matches!(self.watcher_state.lifecycle, RunLifecycle::Waiting) {
             return build_waiting_frame(vp_w, vp_h, &pal);
         }
+
+        self.enqueue_panel_rasters(key);
 
         let visible: Vec<CardRect> = self.layout.visible_cards(self.scroll_y).copied().collect();
         let mut chrome_under = Vec::new();
@@ -806,7 +818,7 @@ impl DashboardController {
 
         for card in &visible {
             let idx = card.panel_idx;
-            let panel_image = self.render_panel_into_cache(idx, card, key);
+            let panel_image = self.resolve_panel_image(idx, card, key);
             let panel_time_axis = self
                 .cache
                 .latest_for_panel(idx)
@@ -844,8 +856,12 @@ impl DashboardController {
 
     fn scroll_by(&mut self, delta: f64) -> ControllerAction {
         let next = (self.scroll_y + delta).clamp(0.0, self.layout.max_scroll_y);
+        self.last_scroll_at = Some(Instant::now());
         if (next - self.scroll_y).abs() > 0.5 {
             self.scroll_y = next;
+            // Clear cross-panel hover hairline while scrolling so pointer jitter
+            // never fights scroll frames.
+            self.hovered_time_ns = None;
             self.bump_rev();
             ControllerAction::RedrawFrame
         } else {
@@ -882,14 +898,22 @@ impl DashboardController {
         }
         match key {
             KeyEvent::Char('q') => ControllerAction::Quit,
-            KeyEvent::Char('j') | KeyEvent::Down => self.scroll_by(SCROLL_STEP_PX),
-            KeyEvent::Char('k') | KeyEvent::Up => self.scroll_by(-SCROLL_STEP_PX),
+            KeyEvent::Char('j') | KeyEvent::Down => self.scroll_by(KEY_SCROLL_STEP_PX),
+            KeyEvent::Char('k') | KeyEvent::Up => self.scroll_by(-KEY_SCROLL_STEP_PX),
+            KeyEvent::Ctrl('d') => {
+                let step = (self.layout.viewport_height * 0.5).max(KEY_SCROLL_STEP_PX);
+                self.scroll_by(step)
+            }
+            KeyEvent::Ctrl('u') => {
+                let step = (self.layout.viewport_height * 0.5).max(KEY_SCROLL_STEP_PX);
+                self.scroll_by(-step)
+            }
             KeyEvent::PageDown => {
-                let step = (self.layout.viewport_height * 0.8).max(SCROLL_STEP_PX);
+                let step = (self.layout.viewport_height * 0.8).max(KEY_SCROLL_STEP_PX);
                 self.scroll_by(step)
             }
             KeyEvent::PageUp => {
-                let step = (self.layout.viewport_height * 0.8).max(SCROLL_STEP_PX);
+                let step = (self.layout.viewport_height * 0.8).max(KEY_SCROLL_STEP_PX);
                 self.scroll_by(-step)
             }
             KeyEvent::Char('g') | KeyEvent::Home => self.scroll_by(-self.scroll_y),
@@ -1019,6 +1043,12 @@ impl DashboardController {
         local_x: f64,
         body_y: f64,
     ) -> ControllerAction {
+        if self
+            .last_scroll_at
+            .is_some_and(|t| t.elapsed() < SCROLL_HOVER_QUIET_WINDOW)
+        {
+            return ControllerAction::None;
+        }
         let prev_time = self.hovered_time_ns;
         let prev_tip = self.hovered_tooltip.clone();
         self.hovered_panel = Some(panel_idx);
@@ -1028,9 +1058,12 @@ impl DashboardController {
             let lx = (local_x - 1.0).max(0.0);
             self.hovered_tooltip = hit_at(&cached.scene, lx, body_y)
                 .and_then(|h| h.title.as_deref().map(str::to_owned));
+            // Quantize horizontal hairline position to 4 logical px steps so
+            // 1 px pointer micro-jitter doesn't flood full-frame redraws.
+            let snapped_lx = (lx / 4.0).round() * 4.0;
             self.hovered_time_ns = cached.scene.time_axis.and_then(|axis| {
                 if axis.to_ns > axis.from_ns && cached.scene.width > 0.0 {
-                    let frac = (lx / cached.scene.width).clamp(0.0, 1.0);
+                    let frac = (snapped_lx / cached.scene.width).clamp(0.0, 1.0);
                     #[expect(
                         clippy::cast_precision_loss,
                         clippy::cast_possible_truncation,
@@ -1107,8 +1140,8 @@ impl DashboardController {
         logical_pos: Option<(f64, f64)>,
     ) -> ControllerAction {
         match ev.kind {
-            MouseKind::WheelUp => return self.scroll_by(-SCROLL_STEP_PX),
-            MouseKind::WheelDown => return self.scroll_by(SCROLL_STEP_PX),
+            MouseKind::WheelUp => return self.scroll_by(-WHEEL_SCROLL_STEP_PX),
+            MouseKind::WheelDown => return self.scroll_by(WHEEL_SCROLL_STEP_PX),
             _ => {}
         }
         let Some((vx, vy)) = logical_pos else {
@@ -1137,6 +1170,10 @@ impl InteractiveController for DashboardController {
             self.watcher_state = w.snapshot();
         }
         self.pool = Some(QueryPool::new(Some(&wake)));
+        self.panel_worker = Some(PanelRasterWorker::spawn(
+            self.compiled.clone(),
+            Arc::clone(&wake),
+        ));
         self.dispatch_queries(false);
     }
 
@@ -1274,7 +1311,8 @@ impl InteractiveController for DashboardController {
         }
         let watcher_changed = self.sync_watcher();
         let queries_changed = self.drain_query_completions();
-        let changed = watcher_changed || queries_changed;
+        let rasters_changed = self.drain_panel_rasters();
+        let changed = watcher_changed || queries_changed || rasters_changed;
         if let Some(cadence) = self.active_cadence()
             && self.last_refresh.elapsed() >= cadence
             && !self.pool.as_ref().is_some_and(QueryPool::has_in_flight)
@@ -1309,168 +1347,38 @@ impl InteractiveController for DashboardController {
             );
         }
 
-        let source_tag = match &self.watcher_state.lifecycle {
-            RunLifecycle::Waiting => "Waiting for local run".to_owned(),
-            RunLifecycle::Live { run_id, .. } => format!("Live {run_id}"),
-            RunLifecycle::Ended { run_id, .. } => format!("Ended {run_id} (DuckDB)"),
-            RunLifecycle::Remote { .. } => "Remote".to_owned(),
-        };
-        let ready = self
+        let ready_count = self
             .panels
             .iter()
             .filter(|p| matches!(p.state, PanelLoadState::Ready { .. }))
             .count();
-        let total = self.panels.len();
-
-        let mut parts = vec![
-            self.base_spec.title.clone(),
-            source_tag,
-            self.layout.tier.label().to_owned(),
-            self.window_label(),
-            format!("{ready}/{total} ready"),
-        ];
-        if let Some(focus_str) = self.focus.summary() {
-            parts.push(format!("focus: {focus_str}"));
-        }
-        if self.flags.compare_prev {
-            parts.push("DIFF vs prev".to_owned());
-        }
-        if self.flags.refresh_paused {
-            parts.push("PAUSED".to_owned());
-        }
-        let line1 = parts.join(" | ");
-
-        let line2 = if self.flags.search_mode {
-            format!(
-                "Jump to panel: /{}_ (Enter select, Esc cancel)",
-                self.search_query
-            )
-        } else if let Some(tip) = &self.hovered_tooltip {
-            tip.clone()
-        } else if let Some(notice) = &self.notice {
-            notice.clone()
-        } else if self.embedded_run.is_some() {
-            "Wheel/j/k scroll | Tab focus | Enter expand | o output | c diff | Ctrl-C stop target | q quit"
-                .to_owned()
-        } else {
-            "Wheel/j/k scroll | Tab focus | Enter expand | t window | Space pause | r refresh | c diff | q quit"
-                .to_owned()
-        };
-
-        (line1, Some(line2))
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "maps one dashboard panel spec into a deduplicated QueryPool submission"
-)]
-fn submit_slot_query(
-    slot: &mut PanelSlot,
-    pool: &mut QueryPool,
-    gen_id: u64,
-    target: &QueryTarget,
-    is_local: bool,
-    effective_window: (i64, i64),
-    base_interval: TimeIntervalNs,
-    dur_opt: Option<i128>,
-    service: Option<&str>,
-    focus: &BoardFocus,
-    compare_dir: Option<&PathBuf>,
-) {
-    if slot.spec.is_profile() {
-        match apply_profile_focus(service, base_interval, focus) {
-            Ok((svc, iv, fn_name)) => {
-                let key = QueryKey::Profile {
-                    service: svc,
-                    from_ns: iv.from_ns,
-                    to_ns: iv.to_ns,
-                    selection_fn: fn_name,
-                    compare_prev: compare_dir.cloned(),
-                };
-                slot.query_key = Some(key.clone());
-                let _ = pool.submit(gen_id, target.clone(), key);
-            }
-            Err(err) => {
-                slot.query_key = None;
-                slot.state = PanelLoadState::Error(err.to_string());
-            }
-        }
-    } else if let Some(raw_sql) = slot.spec.sql.as_deref() {
-        let adapted_sql = if is_local {
-            let one = DashboardSpec {
-                version: 1,
-                title: String::new(),
-                panels: vec![slot.spec.clone()],
-            };
-            let adapted = adapt_dashboard_buckets(&one, dur_opt.filter(|&d| d > 0));
-            adapted
-                .panels
-                .into_iter()
-                .next()
-                .and_then(|p| p.sql)
-                .unwrap_or_else(|| raw_sql.to_owned())
-        } else {
-            raw_sql.to_owned()
-        };
-        match apply_sql_focus(&adapted_sql, focus, service, effective_window) {
-            Ok((sql, (f, t))) => {
-                let key = QueryKey::Sql {
-                    sql,
-                    from_ns: f,
-                    to_ns: t,
-                };
-                slot.query_key = Some(key.clone());
-                let _ = pool.submit(gen_id, target.clone(), key);
-            }
-            Err(err) => {
-                slot.query_key = None;
-                slot.state = PanelLoadState::Error(err.to_string());
-            }
-        }
-    } else {
-        slot.query_key = None;
-        slot.state = PanelLoadState::Error("panel defines neither sql nor profile".to_owned());
-    }
-}
-
-fn build_panel_slots(
-    spec: &DashboardSpec,
-    lifecycle: &RunLifecycle,
-    explicit_source: bool,
-) -> Vec<PanelSlot> {
-    let mut ordered = spec.panels.clone();
-    if !explicit_source
-        && let Some(status) = lifecycle.status_snapshot()
-        && !status.signal_freshness_ns.is_empty()
-    {
-        let has_spans = status.signal_freshness_ns.contains_key("spans")
-            || status.signal_freshness_ns.contains_key("traces");
-        let has_logs = status.signal_freshness_ns.contains_key("logs");
-        if !has_spans && has_logs {
-            ordered.sort_by_key(|p| match p.view.mark() {
-                "logs" => 0,
-                "flame" | "functions" | "differential" => 1,
-                _ => 2,
-            });
-        }
-    }
-    ordered
-        .into_iter()
-        .map(|panel| PanelSlot {
-            spec: panel,
-            query_key: None,
-            state: PanelLoadState::Loading,
+        format_board_status_lines(&BoardStatusContext {
+            title: &self.base_spec.title,
+            lifecycle: &self.watcher_state.lifecycle,
+            layout: &self.layout,
+            scroll_y: self.scroll_y,
+            window_label: self.window_label(),
+            ready_count,
+            total_count: self.panels.len(),
+            focus_summary: self.focus.summary(),
+            compare_prev: self.flags.compare_prev,
+            refresh_paused: self.flags.refresh_paused,
+            search_mode: self.flags.search_mode,
+            search_query: &self.search_query,
+            hovered_tooltip: self.hovered_tooltip.as_deref(),
+            notice: self.notice.as_deref(),
+            embedded_run: self.embedded_run.is_some(),
         })
-        .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry_cli::dashboard::load_service_health_dashboard;
 
     #[test]
-    fn cadence_and_refresh_policy_table() {
+    fn cadence_refresh_scroll_steps_and_fingerprint_dedup() {
         assert_eq!(auto_refresh_cadence(true, 3_600), Duration::from_secs(2));
         assert_eq!(auto_refresh_cadence(false, 600), Duration::from_secs(5));
         assert_eq!(auto_refresh_cadence(false, 3_600), Duration::from_secs(10));
@@ -1492,5 +1400,77 @@ mod tests {
             parse_refresh_policy(Some("3s")).expect("3s"),
             RefreshPolicy::Interval(Duration::from_secs(3))
         );
+
+        // Wheel scroll step is finer than keyboard step, and scrolling clears hover
+        // and suppresses immediate hover hairline thrash.
+        const { assert!(WHEEL_SCROLL_STEP_PX < KEY_SCROLL_STEP_PX) };
+        let spec = load_service_health_dashboard().expect("service-health");
+        let mut ctrl = DashboardController::new(DashboardControllerOptions {
+            spec,
+            explicit_source: true,
+            source_mode: RunSourceMode::FollowLatest {
+                runs_dir: PathBuf::from("/nonexistent-microscope-scroll-test"),
+            },
+            service: None,
+            fixed_window: None,
+            initial_preset_idx: 3,
+            refresh_policy: RefreshPolicy::Off,
+            scale_override: Some(1),
+            embedded_run: None,
+        })
+        .expect("controller");
+        ctrl.ensure_layout(960.0, 420.0);
+        assert!(ctrl.layout.max_scroll_y > 100.0);
+        ctrl.hovered_time_ns = Some(42);
+        let act = ctrl.handle_board_mouse(
+            MouseEvent {
+                kind: MouseKind::WheelDown,
+                x: 100,
+                y: 100,
+                modifiers: 0,
+            },
+            Some((100.0, 100.0)),
+        );
+        assert_eq!(act, ControllerAction::RedrawFrame);
+        assert!((ctrl.scroll_y - WHEEL_SCROLL_STEP_PX).abs() < 0.01);
+        assert_eq!(ctrl.hovered_time_ns, None);
+        // Immediate mouse move during active scroll must not fight scroll with redraws.
+        let hover_during_scroll = ctrl.handle_board_mouse(
+            MouseEvent {
+                kind: MouseKind::Move(0),
+                x: 120,
+                y: 120,
+                modifiers: 0,
+            },
+            Some((120.0, 120.0)),
+        );
+        assert_eq!(hover_during_scroll, ControllerAction::None);
+
+        // Content fingerprint stays identical for equal SQL payloads and changes on mutation.
+        let q1 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
+            engine: "duckdb".to_owned(),
+            table: "spans".to_owned(),
+            window: None,
+            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
+                name: "value".to_owned(),
+                ty: "f64".to_owned(),
+            }],
+            rows: vec![vec![serde_json::json!(12.5)]],
+            truncated: false,
+        });
+        let q2 = q1.clone();
+        let q3 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
+            engine: "duckdb".to_owned(),
+            table: "spans".to_owned(),
+            window: None,
+            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
+                name: "value".to_owned(),
+                ty: "f64".to_owned(),
+            }],
+            rows: vec![vec![serde_json::json!(13.0)]],
+            truncated: false,
+        });
+        assert_eq!(q1.content_fingerprint(), q2.content_fingerprint());
+        assert_ne!(q1.content_fingerprint(), q3.content_fingerprint());
     }
 }

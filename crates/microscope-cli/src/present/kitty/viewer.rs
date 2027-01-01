@@ -343,25 +343,38 @@ impl RenderWorker {
                         scale: job.scale,
                         ..RasterOptions::default()
                     };
-                    let (raster_res, scene) = match job.frame {
+                    let (outcome, scene) = match job.frame {
                         InteractiveFrame::Scene(scene) => {
-                            let res = session.rasterize_scene(&scene, opts);
+                            let res = session.rasterize_scene(&scene, opts).and_then(|img| {
+                                let encoded = match job.format {
+                                    KittyFormat::Png => microscope_visual::encode_rgba_png(
+                                        img.width, img.height, &img.rgba,
+                                    ),
+                                    KittyFormat::ZlibRgba => {
+                                        microscope_visual::encode_rgba_zlib(&img.rgba)
+                                    }
+                                }?;
+                                Ok((img.width, img.height, encoded))
+                            });
                             (res, Some(scene))
                         }
                         InteractiveFrame::Composite(composite) => {
-                            let res = session.composite_frame(&composite, opts);
+                            let res = session.composite_frame_ref(&composite, opts).and_then(
+                                |(w, h, rgba)| {
+                                    let encoded = match job.format {
+                                        KittyFormat::Png => {
+                                            microscope_visual::encode_rgba_png(w, h, rgba)
+                                        }
+                                        KittyFormat::ZlibRgba => {
+                                            microscope_visual::encode_rgba_zlib(rgba)
+                                        }
+                                    }?;
+                                    Ok((w, h, encoded))
+                                },
+                            );
                             (res, None)
                         }
                     };
-                    let outcome = raster_res.and_then(|img| {
-                        let encoded = match job.format {
-                            KittyFormat::Png => {
-                                microscope_visual::encode_rgba_png(img.width, img.height, &img.rgba)
-                            }
-                            KittyFormat::ZlibRgba => microscope_visual::encode_rgba_zlib(&img.rgba),
-                        }?;
-                        Ok((img.width, img.height, encoded))
-                    });
                     let res = match outcome {
                         Ok((width, height, encoded)) => WorkerResult {
                             job_id: job.job_id,
@@ -550,6 +563,27 @@ fn dispatch_render_job<C: InteractiveController>(
     }
 }
 
+fn write_sync_frame_and_status<C: InteractiveController>(
+    wire: &[u8],
+    controller: &C,
+    viewport_key: Option<RenderKey>,
+) -> io::Result<()> {
+    let status = viewport_key.map(|key| {
+        let (l1, l2) = controller.status_lines();
+        InteractivePresenter::status_strip_bytes(key.chart_rows, key.cols, &l1, l2.as_deref())
+    });
+    let status_len = status.as_ref().map_or(0, Vec::len);
+    let mut batch = Vec::with_capacity(wire.len() + status_len + 16);
+    // DEC Synchronized Output (mode 2026): paint image placement + bottom status strip atomically.
+    batch.extend_from_slice(b"\x1b[?2026h");
+    batch.extend_from_slice(wire);
+    if let Some(s) = &status {
+        batch.extend_from_slice(s);
+    }
+    batch.extend_from_slice(b"\x1b[?2026l");
+    write_stdout_bytes(&batch)
+}
+
 fn write_status<C: InteractiveController>(controller: &C, viewport_key: Option<RenderKey>) {
     let Some(key) = viewport_key else {
         return;
@@ -678,13 +712,12 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
                         &encoded,
                     ) {
                         guard.sync_owned_ids(presenter.owned_ids());
-                        if write_stdout_bytes(&wire).is_err() {
-                            break 'event_loop;
-                        }
                         controller.on_frame_activated(done.job_id);
                         active_scene = done.scene;
                         displayed_scene_key = done.key;
-                        write_status(controller, viewport_key);
+                        if write_sync_frame_and_status(&wire, controller, viewport_key).is_err() {
+                            break 'event_loop;
+                        }
                     }
                 } else if let Some(next_key) = presenter.on_worker_aborted() {
                     dispatch_render_job(
@@ -742,43 +775,47 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
             }
         }
 
-        // 3. Handle TTY replies and keyboard/mouse input.
+        // 3. Drain all immediately available TTY replies and keyboard/mouse input
+        // before dispatching any pending render job so rapid scroll/key bursts
+        // always render the latest coalesced state.
         let mut events = Vec::new();
         if ready[0] {
-            match sys::read_fd(guard.tty().as_fd(), &mut read_buf) {
-                Ok(0) => break 'event_loop,
-                Ok(n) => {
-                    if let Some(slice) = read_buf.get(..n) {
-                        let now_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        let (cleanup, next_job, inputs) = presenter.feed_pty(slice, now_ms);
-                        if !cleanup.is_empty() {
-                            let _ = write_stdout_bytes(&cleanup);
-                        }
-                        guard.sync_owned_ids(presenter.owned_ids());
-                        if let Some(job_key) = next_job {
-                            dispatch_render_job(
-                                job_key,
-                                controller,
-                                &mut presenter,
-                                &worker,
-                                &mut next_job_id,
-                                &mut active_job_id,
-                            );
-                        }
-                        events.extend(inputs);
-                        esc_deadline = if presenter.has_pending_esc() {
-                            Some(Instant::now() + ESC_FLUSH_TIMEOUT)
-                        } else {
-                            None
-                        };
-                    }
+            let mut cleanup_all = Vec::new();
+            for chunk_idx in 0..16 {
+                if chunk_idx > 0
+                    && !sys::poll_readable(guard.tty().as_fd(), Duration::ZERO).unwrap_or(false)
+                {
+                    break;
                 }
-                Err(e)
-                    if e.kind() == io::ErrorKind::Interrupted
-                        || e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(_) => break 'event_loop,
+                match sys::read_fd(guard.tty().as_fd(), &mut read_buf) {
+                    Ok(0) => break 'event_loop,
+                    Ok(n) => {
+                        if let Some(slice) = read_buf.get(..n) {
+                            let now_ms =
+                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            let (cleanup, inputs) = presenter.feed_pty_deferred(slice, now_ms);
+                            cleanup_all.extend_from_slice(&cleanup);
+                            events.extend(inputs);
+                        }
+                    }
+                    Err(e)
+                        if e.kind() == io::ErrorKind::Interrupted
+                            || e.kind() == io::ErrorKind::WouldBlock =>
+                    {
+                        break;
+                    }
+                    Err(_) => break 'event_loop,
+                }
             }
+            if !cleanup_all.is_empty() {
+                let _ = write_stdout_bytes(&cleanup_all);
+            }
+            guard.sync_owned_ids(presenter.owned_ids());
+            esc_deadline = if presenter.has_pending_esc() {
+                Some(Instant::now() + ESC_FLUSH_TIMEOUT)
+            } else {
+                None
+            };
         } else if let Some(dl) = esc_deadline
             && Instant::now() >= dl
         {
@@ -902,7 +939,21 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
                         &mut next_job_id,
                         &mut active_job_id,
                     );
+                } else {
+                    // Frame is in-flight/coalesced: still keep the text status bar immediately responsive.
+                    write_status(controller, viewport_key);
                 }
+            }
+        } else if let Some(job_key) = presenter.take_pending_if_idle() {
+            dispatch_render_job(
+                job_key,
+                controller,
+                &mut presenter,
+                &worker,
+                &mut next_job_id,
+                &mut active_job_id,
+            );
+            if need_redraw_status {
                 write_status(controller, viewport_key);
             }
         } else if need_redraw_status {
@@ -1105,5 +1156,16 @@ mod tests {
             assert_eq!(presenter.request_render(mk(rev)), None);
         }
         assert_eq!(presenter.pending_key(), Some(mk(50)));
+
+        // Deferred ACK + superseding request_render must drop stale pending key 50
+        // and dispatch the fresher scroll key 51 directly.
+        let (id1, _) = presenter
+            .transmit_rendered_frame(mk(1), 4, 4, &[0])
+            .expect("transmit frame 1");
+        let ack = format!("\x1b_Gi={id1};OK\x1b\\");
+        let (_cleanup, _inputs) = presenter.feed_pty_deferred(ack.as_bytes(), 10);
+        assert_eq!(presenter.pending_key(), Some(mk(50)));
+        assert_eq!(presenter.request_render(mk(51)), Some(mk(51)));
+        assert_eq!(presenter.pending_key(), None);
     }
 }

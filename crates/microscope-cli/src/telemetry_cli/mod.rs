@@ -6,6 +6,7 @@ pub mod board_chrome;
 pub mod board_focus;
 pub mod board_layout;
 pub mod board_query;
+pub mod board_raster;
 pub mod commands;
 pub mod cross_signal;
 pub mod dashboard;

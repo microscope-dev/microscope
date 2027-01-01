@@ -811,6 +811,7 @@ fn run_visual_interactive_inline_and_prespawn_fail_fast() {
                     && !t.placements().is_empty()
                     && txt.contains("Service health")
                     && txt.contains("Live ")
+                    && txt.contains("/8 ready")
                     && !txt.contains("0/8 ready")
             },
             Duration::from_secs(12),

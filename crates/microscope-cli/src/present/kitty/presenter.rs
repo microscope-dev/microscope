@@ -272,6 +272,7 @@ impl InteractivePresenter {
             return None;
         }
         if !self.worker_busy && self.inflight.is_none() {
+            self.pending = None;
             self.worker_busy = true;
             self.last_submitted_key = Some(key);
             Some(key)
@@ -337,17 +338,18 @@ impl InteractivePresenter {
     }
 
     /// Feeds raw PTY input/reply bytes, retiring replaced image IDs on matching
-    /// `FrameAck`s, updating live `?2031h` theme notifications, and returning:
-    /// `(cleanup_wire_bytes, next_render_key_to_dispatch, input_events)`.
-    pub fn feed_pty(
-        &mut self,
-        bytes: &[u8],
-        now_ms: u64,
-    ) -> (Vec<u8>, Option<RenderKey>, Vec<TermEvent>) {
+    /// `FrameAck`s and updating live `?2031h` theme notifications, WITHOUT
+    /// prematurely popping any pending render key.
+    ///
+    /// Callers in an interactive event loop should drain all available TTY bytes
+    /// with this method, apply all resulting input events to the controller, and
+    /// only then call [`request_render`](Self::request_render) or
+    /// [`take_pending_if_idle`](Self::take_pending_if_idle) so scroll/key bursts
+    /// never dispatch a stale pre-input frame.
+    pub fn feed_pty_deferred(&mut self, bytes: &[u8], now_ms: u64) -> (Vec<u8>, Vec<TermEvent>) {
         let events = self.engine.feed(bytes, now_ms);
         let mut cleanup = Vec::new();
         let mut inputs = Vec::new();
-        let mut next_job = None;
 
         for ev in events {
             match ev {
@@ -366,9 +368,6 @@ impl InteractivePresenter {
                         } else if let Some(del) = self.engine.delete_owned_id(id) {
                             cleanup.extend_from_slice(&del);
                         }
-                        if next_job.is_none() {
-                            next_job = self.try_dispatch_pending();
-                        }
                     }
                 }
                 EngineEvent::Input(term_ev) => {
@@ -384,6 +383,25 @@ impl InteractivePresenter {
                 EngineEvent::ProbeFinished(_) => {}
             }
         }
+        (cleanup, inputs)
+    }
+
+    /// Pops and marks active the coalesced pending render key if neither a worker
+    /// job nor a wire frame is currently in flight.
+    pub fn take_pending_if_idle(&mut self) -> Option<RenderKey> {
+        self.try_dispatch_pending()
+    }
+
+    /// Feeds raw PTY input/reply bytes, retiring replaced image IDs on matching
+    /// `FrameAck`s, updating live `?2031h` theme notifications, and returning:
+    /// `(cleanup_wire_bytes, next_render_key_to_dispatch, input_events)`.
+    pub fn feed_pty(
+        &mut self,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> (Vec<u8>, Option<RenderKey>, Vec<TermEvent>) {
+        let (cleanup, inputs) = self.feed_pty_deferred(bytes, now_ms);
+        let next_job = self.try_dispatch_pending();
         (cleanup, next_job, inputs)
     }
 

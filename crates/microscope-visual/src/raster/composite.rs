@@ -188,6 +188,92 @@ fn blend_channel(src: u8, dst: u8, alpha: u16, inv_alpha: u16) -> u8 {
 }
 
 impl RasterSession {
+    fn composite_into_pixmap(
+        pixmap: &mut Pixmap,
+        frame: &CompositeFrame,
+        scale: f32,
+        total_pixels: usize,
+        text_cache: &mut crate::raster::text::TextCache,
+        scratch: &mut Option<Pixmap>,
+    ) -> Result<(), Error> {
+        let (br, bg, bb) = match frame.background {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::None | Color::Transparent => (255, 255, 255),
+        };
+        pixmap.fill(tiny_skia::Color::from_rgba8(br, bg, bb, 255));
+
+        let mut budget = WriteBudget::new(total_pixels as u64);
+        if !frame.chrome_under.is_empty() {
+            paint_shapes(
+                pixmap,
+                &frame.chrome_under,
+                scale,
+                text_cache,
+                &mut budget,
+                scratch,
+                0,
+                1.0,
+            )?;
+        }
+
+        for panel in &frame.panels {
+            blit_panel(pixmap, panel, &mut budget)?;
+        }
+
+        if !frame.chrome_over.is_empty() {
+            paint_shapes(
+                pixmap,
+                &frame.chrome_over,
+                scale,
+                text_cache,
+                &mut budget,
+                scratch,
+                0,
+                1.0,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Composites card chrome and visible cached panel [`RasterImage`]s into a
+    /// reusable internal backing buffer and returns `(width, height, rgba_bytes)`
+    /// without allocating a new framebuffer when viewport dimensions are unchanged.
+    pub fn composite_frame_ref(
+        &mut self,
+        frame: &CompositeFrame,
+        options: RasterOptions,
+    ) -> Result<(u32, u32, &[u8]), Error> {
+        let (scale, width, height, total_pixels) =
+            validate_backing_size(frame.logical_width, frame.logical_height, options)?;
+
+        let need_alloc = self
+            .composite_pixmap
+            .as_ref()
+            .is_none_or(|p| p.width() != width || p.height() != height);
+        if need_alloc {
+            let pixmap = Pixmap::new(width, height).ok_or_else(|| {
+                Error::WorkCapExceeded(format!("failed to allocate {width}x{height} pixmap"))
+            })?;
+            self.composite_pixmap = Some(pixmap);
+        }
+
+        let pixmap = self
+            .composite_pixmap
+            .as_mut()
+            .ok_or_else(|| Error::WorkCapExceeded("composite pixmap unavailable".to_owned()))?;
+        Self::composite_into_pixmap(
+            pixmap,
+            frame,
+            scale,
+            total_pixels,
+            &mut self.text_cache,
+            &mut self.scratch,
+        )?;
+
+        Ok((width, height, pixmap.data()))
+    }
+
     /// Composites card chrome and visible cached panel [`RasterImage`]s into a
     /// single opaque RGBA8 [`RasterImage`].
     pub fn composite_frame(
@@ -202,42 +288,14 @@ impl RasterSession {
             Error::WorkCapExceeded(format!("failed to allocate {width}x{height} pixmap"))
         })?;
 
-        let (br, bg, bb) = match frame.background {
-            Color::Rgb(r, g, b) => (r, g, b),
-            Color::None | Color::Transparent => (255, 255, 255),
-        };
-        pixmap.fill(tiny_skia::Color::from_rgba8(br, bg, bb, 255));
-
-        let mut budget = WriteBudget::new(total_pixels as u64);
-        if !frame.chrome_under.is_empty() {
-            paint_shapes(
-                &mut pixmap,
-                &frame.chrome_under,
-                scale,
-                &mut self.text_cache,
-                &mut budget,
-                &mut self.scratch,
-                0,
-                1.0,
-            )?;
-        }
-
-        for panel in &frame.panels {
-            blit_panel(&mut pixmap, panel, &mut budget)?;
-        }
-
-        if !frame.chrome_over.is_empty() {
-            paint_shapes(
-                &mut pixmap,
-                &frame.chrome_over,
-                scale,
-                &mut self.text_cache,
-                &mut budget,
-                &mut self.scratch,
-                0,
-                1.0,
-            )?;
-        }
+        Self::composite_into_pixmap(
+            &mut pixmap,
+            frame,
+            scale,
+            total_pixels,
+            &mut self.text_cache,
+            &mut self.scratch,
+        )?;
 
         Ok(RasterImage {
             width,
@@ -329,6 +387,30 @@ mod tests {
         assert!((130..=136).contains(&p[0]), "expected ~133 red, got {p:?}");
         assert!((8..=12).contains(&p[1]), "expected ~10 green, got {p:?}");
         assert!((13..=17).contains(&p[2]), "expected ~15 blue, got {p:?}");
+
+        // Reused backing buffer via composite_frame_ref matches owned output identically.
+        let (rw, rh, rbytes) = session
+            .composite_frame_ref(&frame, RasterOptions::default())
+            .expect("composite_frame_ref");
+        assert_eq!((rw, rh), (out.width, out.height));
+        assert_eq!(rbytes, out.rgba.as_slice());
+        // Second call at same size reuses buffer cleanly; resized call reallocates cleanly.
+        let (rw2, rh2, rbytes2) = session
+            .composite_frame_ref(&frame, RasterOptions::default())
+            .expect("composite_frame_ref reuse");
+        assert_eq!((rw2, rh2), (40, 30));
+        assert_eq!(rbytes2, out.rgba.as_slice());
+        let (rw3, rh3, rbytes3) = session
+            .composite_frame_ref(
+                &frame,
+                RasterOptions {
+                    scale: 2.0,
+                    ..RasterOptions::default()
+                },
+            )
+            .expect("composite_frame_ref resize");
+        assert_eq!((rw3, rh3), (80, 60));
+        assert_eq!(rbytes3.len(), 80 * 60 * 4);
     }
 
     proptest! {
