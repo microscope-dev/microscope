@@ -794,6 +794,16 @@ pub enum VisualArg {
     Interactive,
 }
 
+impl VisualArg {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Interactive => "interactive",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum MetricArg {
     Time,

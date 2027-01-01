@@ -1262,6 +1262,14 @@ pub fn failed(error: &anyhow::Error) -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
 
+    if error
+        .downcast_ref::<crate::present::kitty::UnsupportedVisualError>()
+        .is_some()
+    {
+        eprintln!("{error:#}");
+        return std::process::ExitCode::from(crate::present::kitty::EXIT_UNSUPPORTED_VISUAL);
+    }
+
     eprintln!("error: {error:#}");
     std::process::ExitCode::FAILURE
 }

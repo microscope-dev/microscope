@@ -277,16 +277,34 @@ fn profile_inline_handles_truncated_and_tiny_pane_and_next_line_input() {
         term.screen_text()
     );
 
-    // Tiny pane (ws_row == 1): must fall back to text without placing an inline image.
+    // Tiny pane (ws_row == 1): fails fast with exit 2 and actionable stderr, zero placements.
     let head_s = head.to_str().expect("utf8");
-    let tiny = run_inline_pty_scenario(&["profile", head_s, "--visual=inline"], 80, 1, 9, 18, true);
+    let mut tiny = HeadlessTerm::new(80, 1, 9, 18, true);
+    let tiny_saved = tiny.slave_termios();
+    let mut tiny_child = tiny
+        .spawn(
+            &bin,
+            &["profile", head_s, "--visual=inline"],
+            &[("TERM", "xterm-ghostty")],
+            false,
+        )
+        .expect("spawn tiny pane");
+    let tiny_status = tiny.wait_for_exit(&mut tiny_child, Duration::from_secs(5));
+    assert_eq!(
+        tiny_status.code(),
+        Some(2),
+        "ws_row == 1 must abort with exit 2, got {tiny_status}; screen:\n{}",
+        tiny.screen_text()
+    );
+    assert_eq!(tiny.slave_termios(), tiny_saved);
     assert!(
         tiny.placements().is_empty(),
-        "ws_row == 1 must fall back to text"
+        "ws_row == 1 must not place an inline image"
     );
     assert!(
-        !tiny.screen_text().trim().is_empty(),
-        "tiny pane fallback must still print text report"
+        tiny.screen_text().contains("at least 2 rows"),
+        "tiny pane error must explain minimum rows, got:\n{}",
+        tiny.screen_text()
     );
 
     // Empty capture: must fall back gracefully to text with zero placements and exit 0.
@@ -360,7 +378,7 @@ fn profile_inline_handles_truncated_and_tiny_pane_and_next_line_input() {
 }
 
 #[test]
-fn silent_pty_falls_back_to_text_within_150ms_budget() {
+fn silent_pty_aborts_cleanly_within_150ms_budget() {
     let head = fixture_capture("shop-head.usprof");
     let head_s = head.to_str().expect("utf8");
     let mut term = HeadlessTerm::silent(90, 24, 9, 18);
@@ -397,7 +415,11 @@ fn silent_pty_falls_back_to_text_within_150ms_budget() {
     let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
     let elapsed = started.elapsed();
 
-    assert!(status.success(), "silent PTY fallback must succeed");
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "silent PTY with explicit --visual must fail fast with exit 2"
+    );
     assert_eq!(
         term.slave_termios(),
         saved_termios,
@@ -409,8 +431,8 @@ fn silent_pty_falls_back_to_text_within_150ms_budget() {
     );
     let screen = term.screen_text();
     assert!(
-        screen.contains("parse_json") || screen.contains("Self"),
-        "silent PTY must fall back to text report, got:\n{screen}"
+        screen.contains("Kitty graphics"),
+        "silent PTY must explain missing Kitty graphics, got:\n{screen}"
     );
     // Silent probe overhead over baseline must be well under a 1s TGK-style hang.
     let probe_overhead = elapsed.saturating_sub(baseline_elapsed);
@@ -419,7 +441,7 @@ fn silent_pty_falls_back_to_text_within_150ms_budget() {
         "silent PTY probe overhead {probe_overhead:?} (total {elapsed:?} vs baseline {baseline_elapsed:?}) exceeded budget"
     );
 
-    // Refusing terminal (Kitty storage limit = 0, responds to DA1): must fall back immediately.
+    // Refusing terminal (Kitty storage limit = 0, responds to DA1): must fail fast immediately.
     let mut ref_term = HeadlessTerm::refusing(90, 24, 9, 18);
     let ref_saved = ref_term.slave_termios();
     let mut ref_child = ref_term
@@ -431,10 +453,14 @@ fn silent_pty_falls_back_to_text_within_150ms_budget() {
         )
         .expect("spawn on refusing PTY");
     let ref_status = ref_term.wait_for_exit(&mut ref_child, Duration::from_secs(5));
-    assert!(ref_status.success(), "refusal fallback must exit 0");
+    assert_eq!(
+        ref_status.code(),
+        Some(2),
+        "refusing terminal with explicit --visual must exit 2"
+    );
     assert_eq!(ref_term.slave_termios(), ref_saved);
     assert!(ref_term.placements().is_empty());
-    assert!(ref_term.screen_text().contains("parse_json"));
+    assert!(ref_term.screen_text().contains("Kitty graphics"));
 }
 
 #[test]
@@ -456,9 +482,10 @@ fn backgrounded_process_never_triggers_sigttou() {
         )
         .expect("spawn backgrounded in controlling session");
     let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
-    assert!(
-        status.success(),
-        "backgrounded invocation must exit 0, not stop on SIGTTOU"
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "backgrounded --visual invocation must exit 2 cleanly, not stop on SIGTTOU"
     );
     assert_eq!(term.slave_termios(), saved_termios);
     assert_contains_no_kitty_or_probe_escapes(term.raw_output(), "backgrounded --visual=inline");
@@ -475,7 +502,7 @@ fn default_profile_pipes_term_dumb_and_dap_emit_zero_probe_or_apc_bytes() {
     assert_contains_no_kitty_or_probe_escapes(default_term.raw_output(), "default profile on PTY");
     assert!(default_term.placements().is_empty());
 
-    // 2. `TERM=dumb` with `--visual=inline` emits zero probe/APC bytes and falls back to text.
+    // 2. `TERM=dumb` with `--visual=inline` emits zero probe/APC bytes and exits 2 cleanly.
     let mut dumb_term = HeadlessTerm::new(90, 24, 9, 18, true);
     let mut dumb_child = dumb_term
         .spawn(
@@ -486,10 +513,11 @@ fn default_profile_pipes_term_dumb_and_dap_emit_zero_probe_or_apc_bytes() {
         )
         .expect("spawn TERM=dumb");
     let status = dumb_term.wait_for_exit(&mut dumb_child, Duration::from_secs(5));
-    assert!(status.success());
+    assert_eq!(status.code(), Some(2));
     assert_contains_no_kitty_or_probe_escapes(dumb_term.raw_output(), "TERM=dumb --visual=inline");
+    assert!(dumb_term.screen_text().contains("TERM=dumb"));
 
-    // 3. Piped stdout with `--visual=inline` emits zero probe/APC bytes (never writes to /dev/tty).
+    // 3. Piped stdout with `--visual=inline` emits zero probe/APC bytes and exits 2 cleanly.
     let piped = Command::new(&bin)
         .args(["profile", head_s, "--visual=inline"])
         .env("TERM", "xterm-ghostty")
@@ -497,13 +525,46 @@ fn default_profile_pipes_term_dumb_and_dap_emit_zero_probe_or_apc_bytes() {
         .stderr(Stdio::piped())
         .output()
         .expect("run piped profile");
-    assert!(piped.status.success());
+    assert_eq!(piped.status.code(), Some(2));
     assert_contains_no_kitty_or_probe_escapes(&piped.stdout, "piped stdout");
     assert_contains_no_kitty_or_probe_escapes(&piped.stderr, "piped stderr");
     assert!(
-        !piped.stdout.is_empty(),
-        "piped fallback must emit text report"
+        piped.stdout.is_empty(),
+        "piped --visual abort must not print report to stdout"
     );
+    assert!(
+        String::from_utf8_lossy(&piped.stderr).contains("not a TTY"),
+        "piped --visual stderr must explain non-TTY: {}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+
+    // 3b. `record --visual=inline` on piped stdout aborts with exit 2 BEFORE spawning target.
+    let marker_dir = support::ScratchDir::new("record-no-spawn");
+    let marker = marker_dir.path().join("spawned.txt");
+    let capture = marker_dir.path().join("out.usprof");
+    let rec = Command::new(&bin)
+        .args([
+            "record",
+            "--visual=inline",
+            "-o",
+            capture.to_str().expect("utf8"),
+            "--",
+            "/bin/sh",
+            "-c",
+            &format!("echo ran > {}", marker.display()),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run piped record --visual=inline");
+    assert_eq!(rec.status.code(), Some(2));
+    assert!(
+        !marker.exists(),
+        "record --visual must fail fast BEFORE spawning child process"
+    );
+    assert!(!capture.exists(), "capture file must not be created");
+    assert_contains_no_kitty_or_probe_escapes(&rec.stdout, "piped record stdout");
+    assert_contains_no_kitty_or_probe_escapes(&rec.stderr, "piped record stderr");
 
     // 4. `microscope dap` emits zero probe/APC bytes on clean initialize/EOF.
     let mut dap = Command::new(&bin)

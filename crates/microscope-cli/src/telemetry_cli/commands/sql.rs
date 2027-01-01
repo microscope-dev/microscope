@@ -56,6 +56,12 @@ pub fn run_sql(args: &SqlArgs) -> ExitCode {
     if let Some(SqlCommand::Schema(schema_args)) = &args.subcommand {
         return run_schema(schema_args);
     }
+    if let Some(mode) = args.target.visual
+        && !args.target.explain
+        && let Err(code) = super::super::visual::require_visual_or_exit(mode)
+    {
+        return code;
+    }
     let Some(raw_query) = args.query.as_deref() else {
         eprintln!("error: provide a SQL query (or `-` for stdin), or run `microscope sql schema`");
         return ExitCode::from(EXIT_USAGE);

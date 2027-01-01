@@ -116,6 +116,12 @@ pub fn build_logs_sql(args: &LogsArgs) -> Result<String> {
 /// Runs `microscope logs`.
 #[must_use]
 pub fn run_logs(args: &LogsArgs) -> ExitCode {
+    if let Some(mode) = args.target.visual
+        && !args.target.explain
+        && let Err(code) = super::super::visual::require_visual_or_exit(mode)
+    {
+        return code;
+    }
     if (args.target.visual.is_some() || args.target.selection_json) && !args.target.explain {
         let mut vis_args = args.clone();
         for extra in ["trace_id", "span_id"] {

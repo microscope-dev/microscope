@@ -55,6 +55,9 @@ fn render_report_file(
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     validate_report_args(args)?;
+    if let Some(visual_mode) = args.visual {
+        crate::present::kitty::require_visual_terminal(visual_mode.as_str())?;
+    }
 
     let options = if args.pprof.is_some() {
         LoadOptions::pprof()

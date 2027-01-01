@@ -65,6 +65,16 @@ pub enum VisualMode {
     Interactive,
 }
 
+impl VisualMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Interactive => "interactive",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
     /// Aligned columns (default on a TTY).

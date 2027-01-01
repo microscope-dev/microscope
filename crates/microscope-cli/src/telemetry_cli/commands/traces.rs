@@ -109,6 +109,12 @@ pub fn build_traces_sql(args: &TracesArgs) -> Result<String> {
 /// Runs `microscope traces`.
 #[must_use]
 pub fn run_traces(args: &TracesArgs) -> ExitCode {
+    if let Some(mode) = args.target.visual
+        && !args.target.explain
+        && let Err(code) = super::super::visual::require_visual_or_exit(mode)
+    {
+        return code;
+    }
     if let Some(trace_id) = &args.trace_id {
         return run_trace(trace_id, &args.target);
     }

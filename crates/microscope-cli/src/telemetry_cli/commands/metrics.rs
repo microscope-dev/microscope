@@ -188,6 +188,12 @@ pub fn detect_histogram_series(
 )]
 #[must_use]
 pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
+    if let Some(mode) = args.target.visual
+        && !args.target.explain
+        && let Err(code) = super::super::visual::require_visual_or_exit(mode)
+    {
+        return code;
+    }
     if args.service_health {
         let (target, from_ns, to_ns) = match resolve_target_and_window(&args.target) {
             Ok(v) => v,

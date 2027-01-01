@@ -185,6 +185,9 @@ pub fn run_command(command: &ProfilesCommand) -> ExitCode {
 
 fn execute(command: &ProfilesCommand) -> Result<()> {
     let scope_args = command.scope();
+    if let Some(mode) = scope_args.visual {
+        crate::present::kitty::require_visual_terminal(mode.as_str())?;
+    }
     let (server, token) = signed_in()?;
     let agent = http_agent(CONTROL_TIMEOUT, ca_file().as_deref())?;
 

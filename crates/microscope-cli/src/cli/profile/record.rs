@@ -365,6 +365,9 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         !args.web.web || args.continuous.is_none(),
         "--web opens a single .usprof capture, not a --continuous directory"
     );
+    if let Some(visual_mode) = args.visual {
+        crate::present::kitty::require_visual_terminal(visual_mode.as_str())?;
+    }
     let config = record_config(args)?;
     let debug_files = debug_file_options(&args.debug_files, &config.debug_info);
     let options = options(args, &config.record, &debug_files, color)?;

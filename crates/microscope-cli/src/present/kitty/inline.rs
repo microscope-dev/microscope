@@ -113,18 +113,145 @@ pub fn compute_inline_geometry(
     })
 }
 
+/// Exit code returned when `--visual` is explicitly passed on a terminal that
+/// cannot render Kitty graphics (non-TTY, backgrounded, `TERM=dumb`, `tmux`, or
+/// unresponsive to the Kitty graphics probe).
+pub const EXIT_UNSUPPORTED_VISUAL: u8 = 2;
+
+/// Reason an explicit `--visual` request cannot render Kitty terminal graphics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualTerminalFailure {
+    /// Standard output is not connected to a TTY (piped or redirected).
+    NonTty,
+    /// The process is not in the controlling terminal's foreground process group.
+    Backgrounded,
+    /// `TERM=dumb` disables terminal graphics probing.
+    DumbTerm,
+    /// Running inside `tmux`, which strips unwrapped Kitty graphics APC payloads.
+    Tmux,
+    /// Terminal pane is too small (`cols == 0` or `rows < 2`).
+    TooSmall,
+    /// Terminal refused or did not answer the `DA1`-fenced Kitty graphics probe.
+    UnsupportedKitty,
+}
+
+/// Error returned when `--visual` is explicitly requested on an unsupported terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedVisualError {
+    pub mode: &'static str,
+    pub reason: VisualTerminalFailure,
+}
+
+impl std::fmt::Display for UnsupportedVisualError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&visual_unsupported_message(self.mode, self.reason))
+    }
+}
+
+impl std::error::Error for UnsupportedVisualError {}
+
+/// Formats a clear, actionable stderr message explaining why `--visual` aborted.
+#[must_use]
+pub fn visual_unsupported_message(mode: &str, reason: VisualTerminalFailure) -> String {
+    match reason {
+        VisualTerminalFailure::NonTty => format!(
+            "error: --visual={mode} requires an interactive terminal (stdout is not a TTY). \
+             Omit --visual for text output or use --selection-json."
+        ),
+        VisualTerminalFailure::Backgrounded => format!(
+            "error: --visual={mode} requires a foreground terminal (process is backgrounded). \
+             Bring it to the foreground or omit --visual."
+        ),
+        VisualTerminalFailure::DumbTerm => format!(
+            "error: --visual={mode} requires a terminal with Kitty graphics support \
+             (TERM=dumb is not supported). Omit --visual for text output or use --web."
+        ),
+        VisualTerminalFailure::Tmux => format!(
+            "error: --visual={mode} requires a terminal with Kitty graphics support \
+             (tmux does not pass through unwrapped Kitty graphics). Run outside tmux in \
+             Ghostty, Rex, Herdr, or Kitty, omit --visual for text output, or use --web."
+        ),
+        VisualTerminalFailure::TooSmall => format!(
+            "error: --visual={mode} requires a terminal pane with at least 2 rows and 1 column. \
+             Resize the pane or omit --visual for text output."
+        ),
+        VisualTerminalFailure::UnsupportedKitty => format!(
+            "error: --visual={mode} requires a terminal with Kitty graphics support \
+             (this terminal did not respond to the Kitty graphics probe). Try Ghostty, Rex, \
+             Herdr, or Kitty, omit --visual for text output, or use --web."
+        ),
+    }
+}
+
+/// Checks whether stdout is a foreground non-`dumb` TTY without writing any bytes.
+pub fn preflight_visual_terminal() -> Result<(), VisualTerminalFailure> {
+    if !io::stdout().is_terminal() {
+        return Err(VisualTerminalFailure::NonTty);
+    }
+    if std::env::var("TERM").is_ok_and(|t| t.eq_ignore_ascii_case("dumb")) {
+        return Err(VisualTerminalFailure::DumbTerm);
+    }
+    let stdout = io::stdout();
+    if !sys::is_foreground_tty(stdout.as_fd()) {
+        return Err(VisualTerminalFailure::Backgrounded);
+    }
+    Ok(())
+}
+
 /// Checks whether inline graphics may probe the terminal without risking `SIGTTOU`
 /// or leaking escape sequences into piped stdout or `TERM=dumb`.
 #[must_use]
 pub fn inline_tty_preflight() -> bool {
-    if !io::stdout().is_terminal() {
-        return false;
+    preflight_visual_terminal().is_ok()
+}
+
+/// Runs preflight checks and the `150 ms` `DA1`-fenced Kitty capability probe,
+/// returning `Ok(caps)` when Kitty graphics is supported or a typed failure reason.
+///
+/// Emits zero escape bytes on non-TTY, backgrounded, or `TERM=dumb` sessions, and
+/// always restores cooked `termios` byte-identically.
+pub fn probe_visual_terminal() -> Result<TerminalCaps, VisualTerminalFailure> {
+    preflight_visual_terminal()?;
+
+    let tty = sys::open_controlling_tty().map_err(|_| VisualTerminalFailure::NonTty)?;
+    if !sys::is_foreground_tty(tty.as_fd()) {
+        return Err(VisualTerminalFailure::Backgrounded);
     }
-    if std::env::var("TERM").is_ok_and(|t| t.eq_ignore_ascii_case("dumb")) {
-        return false;
+    let ws = sys::tty_window_size(tty.as_fd()).map_err(|_| VisualTerminalFailure::TooSmall)?;
+    if ws.cols == 0 || ws.rows < 2 {
+        return Err(VisualTerminalFailure::TooSmall);
     }
-    let stdout = io::stdout();
-    sys::is_foreground_tty(stdout.as_fd())
+
+    let mut raw_guard =
+        RawModeGuard::enter(tty.as_fd()).map_err(|_| VisualTerminalFailure::NonTty)?;
+    let mut engine = ProtocolEngine::new();
+    let started = Instant::now();
+    let probe_bytes = engine.start_probe(0);
+    let probed = {
+        let mut stdout = io::stdout().lock();
+        if stdout.write_all(&probe_bytes).is_err() || stdout.flush().is_err() {
+            None
+        } else {
+            poll_capability_probe(&tty, &mut engine, started)
+                .ok()
+                .flatten()
+        }
+    };
+    let _ = raw_guard.restore();
+
+    probed.ok_or_else(|| {
+        if std::env::var_os("TMUX").is_some() {
+            VisualTerminalFailure::Tmux
+        } else {
+            VisualTerminalFailure::UnsupportedKitty
+        }
+    })
+}
+
+/// Verifies Kitty graphics support for an explicit `--visual=<mode>` flag, failing
+/// fast with [`UnsupportedVisualError`] (exit code 2) when unsupported.
+pub fn require_visual_terminal(mode: &'static str) -> Result<TerminalCaps, UnsupportedVisualError> {
+    probe_visual_terminal().map_err(|reason| UnsupportedVisualError { mode, reason })
 }
 
 /// Probes Kitty graphics capability and renders an inline scrollback image.

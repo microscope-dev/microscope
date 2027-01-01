@@ -24,9 +24,10 @@ pub use super::dashboard::{
 };
 
 use crate::present::kitty::{
-    ControllerAction, INLINE_MAX_LEVELS, InlineGeometry, InlineOutcome, InteractiveController,
-    InteractiveOutcome, KeyEvent, MouseEvent, MouseKind, TerminalCaps, inline_tty_preflight,
-    render_inline_to_terminal, run_interactive_viewer, sanitize_terminal_text,
+    ControllerAction, EXIT_UNSUPPORTED_VISUAL, INLINE_MAX_LEVELS, InlineGeometry, InlineOutcome,
+    InteractiveController, InteractiveOutcome, KeyEvent, MouseEvent, MouseKind, TerminalCaps,
+    inline_tty_preflight, render_inline_to_terminal, require_visual_terminal,
+    run_interactive_viewer, sanitize_terminal_text,
 };
 
 use super::cross_signal::{
@@ -57,6 +58,15 @@ fn log_dedup_key(item: &LogItem) -> LogDedupKey {
         item.trace_id.clone(),
         item.span_id.clone(),
     )
+}
+
+/// Fails fast with exit code 2 and an actionable stderr message when `--visual`
+/// is explicitly requested on a terminal that cannot render Kitty graphics.
+pub fn require_visual_or_exit(mode: VisualMode) -> Result<TerminalCaps, ExitCode> {
+    require_visual_terminal(mode.as_str()).map_err(|err| {
+        eprintln!("{err}");
+        ExitCode::from(EXIT_UNSUPPORTED_VISUAL)
+    })
 }
 
 /// Builds a [`ResolvedScene`] for any built-in [`Projection`] using `views/visualizers-wasm`.

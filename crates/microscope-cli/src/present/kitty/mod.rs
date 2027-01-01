@@ -21,8 +21,10 @@ pub use encode::{
 };
 pub use engine::{EngineEvent, PROBE_TIMEOUT_MS, ProbeOutcome, ProtocolEngine, TerminalCaps};
 pub use inline::{
-    InlineGeometry, InlineOutcome, compute_inline_geometry, inline_tty_preflight,
-    render_inline_to_terminal,
+    EXIT_UNSUPPORTED_VISUAL, InlineGeometry, InlineOutcome, UnsupportedVisualError,
+    VisualTerminalFailure, compute_inline_geometry, inline_tty_preflight,
+    preflight_visual_terminal, probe_visual_terminal, render_inline_to_terminal,
+    require_visual_terminal, visual_unsupported_message,
 };
 pub use parser::{KeyEvent, MAX_SEQ_BYTES, MouseEvent, MouseKind, TermEvent, TerminalParser};
 pub use presenter::{
