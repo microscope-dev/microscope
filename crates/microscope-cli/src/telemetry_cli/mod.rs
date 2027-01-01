@@ -1046,4 +1046,12 @@ mod socket_path_tests {
         drop(listener);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn json_float_roundtrip_preserves_last_bit_for_rate_values() {
+        let exact: f64 = 42.0 / (40_668_649_579.0 / 1e9);
+        let json = serde_json::to_string(&exact).expect("serialize f64");
+        let parsed: f64 = serde_json::from_str(&json).expect("parse f64");
+        assert_eq!(parsed.to_bits(), exact.to_bits(), "json={json}");
+    }
 }
