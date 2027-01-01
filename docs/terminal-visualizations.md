@@ -85,6 +85,7 @@ terminals remain unverified until measured directly.
 | --- | --- | --- | --- | --- |
 | **Rex** | macOS `arm64` | Verified (`f=100` PNG) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live probe RTT `0.19 ms`, swatch ACK `0.27 ms` (`1.0x`) |
 | **Ghostty 1.4.0** | macOS `arm64` | Verified (`f=100` PNG, `2.0x` Retina, light theme) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live probe RTT `1.64 ms`, `720×192` swatch ACK `0.51 ms`; REPL `draw -r heatmap` verified |
+| **Herdr 0.9.5** (inside Ghostty 1.4.0) | macOS `arm64` | Verified (`f=100` PNG, `2.0x` Retina) | Verified (`?1016` pixel mouse, Kitty keyboard, zoom/unzoom/quit) | Live probe RTT `0.29 ms`, `720×192` swatch ACK `0.56 ms`; REPL `draw -r heatmap` verified |
 | **Ghostty 1.4.0 over OpenSSH** | macOS `arm64` -> Linux `x86_64` | Verified (`f=100` PNG, `2.0x` Retina) | Verified (`?1016` pixel mouse, Kitty keyboard) | Live SSH probe RTT `57.1 ms`, `720×192` swatch ACK `70.7 ms` |
 | **Headless `libghostty-vt` PTY** | macOS `arm64`, Linux `x86_64` | Verified (`f=100` PNG) | Verified (`?1016`, Kitty keyboard, `SIGTSTP`/`SIGCONT`, `2x -> 1x` resize) | Automated CI UAT in `just verify` |
 | **`tmux` inside Ghostty (`allow-passthrough` off / on)** | macOS `arm64`, Linux `x86_64` | Safe text fallback | Safe text fallback | Clean fallback at `~151 ms` with zero leaked escape bytes (`tmux` strips unwrapped Kitty APCs) |
