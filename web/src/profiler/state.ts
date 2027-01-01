@@ -62,6 +62,7 @@ export interface QueryInput {
   granularity: Granularity;
   transforms: readonly Transform[];
   range: Window | null;
+  look?: "code" | "native";
 }
 
 /** CaptureView's ProfileQuery for the panes' shared filters. */
@@ -70,6 +71,7 @@ export function profileQuery(input: QueryInput): Record<string, unknown> {
     profile: input.profile,
     granularity: input.granularity,
     transforms: input.transforms,
+    ...(input.look ? { look: input.look } : {}),
     ...(input.range ? { range: [input.range.start, input.range.end] } : {}),
     // The base keeps its whole span: a window of one capture's clock means nothing in another.
     ...(input.base === null ? {} : { base: { profile: input.base } }),

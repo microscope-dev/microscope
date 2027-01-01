@@ -78,8 +78,8 @@ pub use selection::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use svg::{render_drawing_svg, render_scene_svg};
 pub use tree::{
-    LEVEL_HEIGHT, MAX_FRAMES, ProfileFrame, ProfileMark, ProfileTotals, ProfileTree, TreeSlice,
-    tree_slice, tree_to_columnar,
+    LEVEL_HEIGHT, MAX_FRAMES, ProfileFrame, ProfileFunction, ProfileMark, ProfileTotals,
+    ProfileTree, TreeSlice, tree_slice, tree_to_columnar,
 };
 pub use value::{ArrayKind, Column, ColumnData, HostValue, Table, decode_value, encode_value};
 

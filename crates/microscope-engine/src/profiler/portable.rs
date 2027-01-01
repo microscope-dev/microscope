@@ -868,4 +868,49 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn text_symbol_spans_stay_within_section_bounds_and_skip_macho_header() {
+        use object::{Object as _, ObjectSection as _};
+
+        let exe = std::env::current_exe().expect("current test exe");
+        let (file, len) = crate::debug_info::elf_file::open_checked(&exe).expect("open test exe");
+        let cache = crate::debug_info::elf_file::read_cache(&file, len);
+        let parsed =
+            crate::debug_info::macho::parse_native_read_ref(&cache).expect("parse test exe");
+        let spans = collect_text_symbol_spans(&parsed);
+        assert!(!spans.is_empty(), "expected text symbol spans in test exe");
+
+        for span in &spans {
+            assert!(
+                span.name != "_mh_execute_header" && span.name != "__mh_execute_header",
+                "Mach-O header symbol must not appear in text spans: {} @ {:#x}",
+                span.name,
+                span.start
+            );
+            let sec = parsed
+                .section_by_index(span.section_index)
+                .expect("span section must exist");
+            let sec_start = sec.address();
+            let sec_end = sec_start.saturating_add(sec.size());
+            assert!(
+                span.start >= sec_start && span.start.saturating_add(span.size) <= sec_end,
+                "span {} [{:#x}..{:#x}) outside section [{:#x}..{:#x})",
+                span.name,
+                span.start,
+                span.start.saturating_add(span.size),
+                sec_start,
+                sec_end,
+            );
+        }
+
+        // Confirm the first several spans actually read code bytes cleanly.
+        for span in spans.iter().take(16) {
+            assert!(
+                read_symbol_code(&parsed, span).is_some(),
+                "expected readable code bytes for span {}",
+                span.name
+            );
+        }
+    }
 }

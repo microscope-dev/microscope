@@ -98,6 +98,7 @@ fn build_dense_tree() -> ProfileTree {
         to_ns: None,
         resolution: None,
         truncated: false,
+        functions: None,
     }
 }
 
@@ -418,6 +419,7 @@ fn projection_fit_and_error_table() {
         to_ns: None,
         resolution: None,
         truncated: false,
+        functions: None,
     };
     let err = tree_slice(ProfileMark::Flame, &big, 100_000.0, 0.0, 22.0, None)
         .expect_err("must reject > 48,000 visible frames");
@@ -870,6 +872,7 @@ proptest! {
             to_ns: None,
             resolution: None,
             truncated: false,
+            functions: None,
         };
         let root_slice = tree_slice(ProfileMark::Differential, &tree, width, 0.0, 200.0, None)
             .expect("root diff slice");

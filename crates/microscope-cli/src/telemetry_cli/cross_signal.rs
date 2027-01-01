@@ -458,6 +458,7 @@ pub fn correlate_profile_for_interval(
             to_ns: Some(interval.to_ns.to_string()),
             resolution: None,
             truncated: false,
+            functions: None,
         },
         sample_count,
         service: svc_filter.map(str::to_owned),

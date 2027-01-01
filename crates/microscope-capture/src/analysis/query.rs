@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::{Keys, index};
 use crate::CodeRole;
 use crate::capture::Capture;
-use crate::capture::records::{NONE, UNSEEN};
+use crate::capture::records::{FrameKind, NONE, UNSEEN};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +169,142 @@ pub enum Look {
     Tasks,
 
     Code,
+}
+
+/// Frame metadata needed to apply [`Look`] stack-visibility rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameMeta {
+    pub interpreted: bool,
+    pub role: CodeRole,
+}
+
+impl FrameMeta {
+    #[must_use]
+    pub const fn from_frame(kind: FrameKind, role: CodeRole) -> Self {
+        Self {
+            interpreted: matches!(kind, FrameKind::Interpreted),
+            role,
+        }
+    }
+}
+
+/// Output step emitted by [`filter_stack_frames`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackStep<T> {
+    /// An original frame kept from the input stack.
+    Frame(T),
+    /// Collapsed async runtime machinery between `CodeRole::Dispatch` and the task's entry frame
+    /// `T`, rendered as a synthetic task frame.
+    TaskOf(T),
+}
+
+/// Applies [`Look`] visibility rules in place to a **callee-to-caller** (leaf-first) stack.
+///
+/// Safety invariants:
+/// - Under [`Look::Code`], if no frame is `interpreted`, native and interpreter frames are never
+///   stripped so native-only processes and partial unwinds are never blanked.
+/// - Under [`Look::Native`], interpreted frames are only stripped when at least one non-interpreted
+///   frame exists, so interpreted-only stacks are never blanked.
+pub fn filter_callee_to_caller<T: Copy>(
+    look: Look,
+    path: &mut Vec<T>,
+    meta: impl Fn(T) -> FrameMeta,
+    task_frame: impl Fn(T) -> Option<T>,
+) {
+    match look {
+        Look::Native => {
+            if path.iter().any(|&item| !meta(item).interpreted) {
+                path.retain(|&item| !meta(item).interpreted);
+            }
+        }
+        Look::Tasks => {
+            rewrite_tasks(path, &meta, &task_frame);
+        }
+        Look::Code => {
+            rewrite_tasks(path, &meta, &task_frame);
+            rewrite_code(path, &meta);
+        }
+    }
+}
+
+/// Applies [`Look`] visibility rules to a **root-to-leaf** stack (as stored in fleet telemetry)
+/// and returns the kept frames and any collapsed async task markers in root-to-leaf order.
+///
+/// When `root_to_leaf` is non-empty, the returned stack is guaranteed non-empty: if filtering
+/// would drop every frame (for example, a stack consisting solely of `CodeRole::Wrapper` frames),
+/// the original frames are returned untouched.
+#[must_use]
+pub fn filter_stack_frames<T: Copy>(
+    look: Look,
+    root_to_leaf: &[T],
+    meta: impl Fn(T) -> FrameMeta,
+) -> Vec<StackStep<T>> {
+    if root_to_leaf.is_empty() {
+        return Vec::new();
+    }
+    let mut path: Vec<StackStep<T>> = root_to_leaf
+        .iter()
+        .rev()
+        .copied()
+        .map(StackStep::Frame)
+        .collect();
+    filter_callee_to_caller(
+        look,
+        &mut path,
+        |step| match step {
+            StackStep::Frame(frame) => meta(frame),
+            StackStep::TaskOf(_) => FrameMeta {
+                interpreted: false,
+                role: CodeRole::Ordinary,
+            },
+        },
+        |step| match step {
+            StackStep::Frame(frame) => Some(StackStep::TaskOf(frame)),
+            StackStep::TaskOf(_) => None,
+        },
+    );
+    if path.is_empty() {
+        return root_to_leaf.iter().copied().map(StackStep::Frame).collect();
+    }
+    path.reverse();
+    path
+}
+
+fn rewrite_tasks<T: Copy>(
+    path: &mut Vec<T>,
+    meta: &impl Fn(T) -> FrameMeta,
+    task_frame: &impl Fn(T) -> Option<T>,
+) {
+    if let Some(dispatch) = path
+        .iter()
+        .position(|&item| meta(item).role == CodeRole::Dispatch)
+    {
+        path.truncate(dispatch + 1);
+        let machinery = |item: &T| {
+            matches!(
+                meta(*item).role,
+                CodeRole::RuntimeInternal | CodeRole::Library | CodeRole::Wrapper
+            )
+        };
+        if let Some((root, &item)) = path
+            .iter()
+            .enumerate()
+            .take(dispatch)
+            .rfind(|(_, item)| !machinery(item))
+            && let Some(task) = task_frame(item)
+        {
+            path.splice(root + 1..dispatch, [task]);
+        }
+    }
+    path.retain(|&item| meta(item).role != CodeRole::Wrapper);
+}
+
+fn rewrite_code<T: Copy>(path: &mut Vec<T>, meta: &impl Fn(T) -> FrameMeta) {
+    let Some(outermost) = path.iter().rposition(|&item| meta(item).interpreted) else {
+        return;
+    };
+    path.truncate(outermost + 1);
+    path.retain(|&item| meta(item).role != CodeRole::Interpreter);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -793,25 +929,23 @@ impl<'a> Paths<'a> {
             path.extend_from_slice(self.keys.frame(frame));
         }
 
-        match self.query.look {
-            Look::Native => {
-                if self.keys.has_interpreted() {
-                    path.retain(|key| !self.keys.interpreted(*key));
-                }
-            }
-            Look::Tasks => {
-                if self.keys.has_dispatch() || self.keys.has_wrapper() {
-                    tasks(self.keys, path);
-                }
-            }
+        let needs_filter = match self.query.look {
+            Look::Native => self.keys.has_interpreted(),
+            Look::Tasks => self.keys.has_dispatch() || self.keys.has_wrapper(),
             Look::Code => {
-                if self.keys.has_dispatch() || self.keys.has_wrapper() {
-                    tasks(self.keys, path);
-                }
-                if self.keys.has_interpreted() {
-                    code(self.keys, path);
-                }
+                self.keys.has_dispatch() || self.keys.has_wrapper() || self.keys.has_interpreted()
             }
+        };
+        if needs_filter {
+            filter_callee_to_caller(
+                self.query.look,
+                path,
+                |key| FrameMeta {
+                    interpreted: self.keys.interpreted(key),
+                    role: self.keys.role(key),
+                },
+                |key| self.keys.task(key),
+            );
         }
 
         if self.query.invert {
@@ -873,46 +1007,6 @@ impl<'a> Paths<'a> {
 
         Some(path)
     }
-}
-
-/// Expects `path` in callee-to-caller order; truncates above the first
-/// `CodeRole::Dispatch` frame (keeping `Dispatch` as the outer caller),
-/// collapses intermediate runtime frames into a synthetic `[task]` frame, and
-/// strips `CodeRole::Wrapper` frames from all stacks.
-fn tasks(keys: &Keys<'_>, path: &mut Vec<u32>) {
-    if let Some(dispatch) = path
-        .iter()
-        .position(|key| keys.role(*key) == CodeRole::Dispatch)
-    {
-        path.truncate(dispatch + 1);
-        let machinery = |key: &u32| {
-            matches!(
-                keys.role(*key),
-                CodeRole::RuntimeInternal | CodeRole::Library | CodeRole::Wrapper
-            )
-        };
-
-        if let Some((root, &key)) = path
-            .iter()
-            .enumerate()
-            .take(dispatch)
-            .rfind(|(_, key)| !machinery(key))
-            && let Some(task) = keys.task(key)
-        {
-            path.splice(root + 1..dispatch, [task]);
-        }
-    }
-
-    path.retain(|key| keys.role(*key) != CodeRole::Wrapper);
-}
-
-fn code(keys: &Keys<'_>, path: &mut Vec<u32>) {
-    let Some(outermost) = path.iter().rposition(|key| keys.interpreted(*key)) else {
-        return;
-    };
-
-    path.truncate(outermost + 1);
-    path.retain(|key| keys.role(*key) != CodeRole::Interpreter);
 }
 
 #[expect(

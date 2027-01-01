@@ -122,7 +122,7 @@ bytecheck = "0.8"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
 crc32fast = "1.5"
-duckdb = { version = "=1.10505.0", default-features = false }
+duckdb = { version = "=1.20001.0", default-features = false }
 expectrl = "0.9"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
@@ -157,7 +157,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs
 rustyline = "18.0"
 ruzstd = "0.9.1"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 skrifa = "0.50"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 serde_path_to_error = "0.1"

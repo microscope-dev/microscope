@@ -356,9 +356,13 @@ impl ProfileInteractiveController {
             Some(map) => projected
                 .indices
                 .into_iter()
-                .filter_map(|i| map.get(i).copied())
+                .filter_map(|i| usize::try_from(i).ok().and_then(|u| map.get(u).copied()))
                 .collect(),
-            None => projected.indices,
+            None => projected
+                .indices
+                .into_iter()
+                .filter_map(|i| usize::try_from(i).ok())
+                .collect(),
         };
         self.staged_indices.insert(job_id, mapped_indices);
         while self.staged_indices.len() > 16 {
@@ -758,6 +762,7 @@ mod tests {
             to_ns: None,
             resolution: None,
             truncated: false,
+            functions: None,
         }
     }
 

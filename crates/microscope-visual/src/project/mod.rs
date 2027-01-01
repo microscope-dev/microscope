@@ -205,7 +205,10 @@ pub fn project(
         let mut times_ns = Vec::new();
         collect_times_from_host(&input, &mut times_ns);
         ProjectedSlice {
-            indices,
+            indices: indices
+                .into_iter()
+                .map(|i| isize::try_from(i).unwrap_or(-1))
+                .collect(),
             input,
             total_height: total,
             row_count: visible_rows,

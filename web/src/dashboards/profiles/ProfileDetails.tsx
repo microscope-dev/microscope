@@ -70,6 +70,7 @@ function CaptureDetails(props: {
     props.name,
     props.source.range,
     runtime.mode === "local" ? localSources() : NO_SOURCES,
+    props.source.showAllFrames,
   );
   const { head, base, query, set } = session;
   const capture = () => session.shown().capture;
@@ -101,6 +102,13 @@ function CaptureDetails(props: {
             </select>
           </label>
         </Show>
+        <Button
+          aria-pressed={query().allFrames ? "true" : "false"}
+          variant={query().allFrames ? "primary" : "default"}
+          onClick={() => set({ allFrames: !query().allFrames })}
+        >
+          Show all frames
+        </Button>
         <label class={styles.field}>
           Thread in {capture().name}
           <select

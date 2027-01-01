@@ -532,11 +532,19 @@ pub fn accumulate_flame_samples(
     let Some(keys) = resp.get("keys").and_then(serde_json::Value::as_array) else {
         return false;
     };
-    let Some(own) = resp.get("own").and_then(serde_json::Value::as_array) else {
-        return false;
-    };
-    let Some(key_idx) = resp.get("key").and_then(serde_json::Value::as_array) else {
-        return false;
+    let (key_idx, own) = if let (Some(fk), Some(fo)) = (
+        resp.get("fnKey").and_then(serde_json::Value::as_array),
+        resp.get("fnOwn").and_then(serde_json::Value::as_array),
+    ) {
+        (fk, fo)
+    } else {
+        let Some(own) = resp.get("own").and_then(serde_json::Value::as_array) else {
+            return false;
+        };
+        let Some(key_idx) = resp.get("key").and_then(serde_json::Value::as_array) else {
+            return false;
+        };
+        (key_idx, own)
     };
 
     let mut any = false;

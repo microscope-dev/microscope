@@ -1127,6 +1127,7 @@ fn three_way_conformance_2000_vs_2001_threshold_and_dense_flame_raster() {
         to_ns: None,
         resolution: None,
         truncated: false,
+        functions: None,
     };
     let slice = crate::tree_slice(crate::ProfileMark::Flame, &tree, 286.0, 0.0, 1056.0, None)
         .expect("slice");

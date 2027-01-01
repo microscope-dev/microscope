@@ -389,17 +389,9 @@ build-release-macos *ARGS: web-build
         echo "error: build-release-macos must run on macOS" >&2
         exit 1
     fi
-    static_dir="$PWD/target/duckdb-static"
-    static_lib="$static_dir/libduckdb_static.a"
-    if [[ ! -f "$static_lib" || "$DUCKDB_LIB_DIR/libduckdb_static.a" -nt "$static_lib" ]]; then
-        mkdir -p "$static_dir"
-        llvm-libtool-darwin -static -o "$static_lib" \
-            "$DUCKDB_LIB_DIR/libduckdb_static.a" \
-            "$DUCKDB_LIB_DIR/libduckdb_generated_extension_loader.a" \
-            "$DUCKDB_LIB_DIR"/lib*_extension.a
-    fi
     export DUCKDB_STATIC=1
-    export DUCKDB_LIB_DIR="$static_dir"
+    export DUCKDB_LIB_DIR="$MICROSCOPE_DUCKDB_STATIC_LIB_DIR"
+    export DUCKDB_INCLUDE_DIR="$MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR"
     cargo build --release --locked --bin microscope "$@"
     binary="target/release/microscope"
     ./scripts/finalize-macos-binary.sh "$binary"
@@ -408,7 +400,6 @@ build-release-macos *ARGS: web-build
 [private]
 audit-bin PROFILE="release": (build-static PROFILE)
     cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings \
-        --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0429 \
         bin --max-binary-size 4294967296 "target/x86_64-unknown-linux-musl/$1/microscope"
 
 [private]

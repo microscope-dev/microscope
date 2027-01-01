@@ -35,21 +35,24 @@ pub(super) fn encode_syscalls(
         .syscalls
         .iter()
         .find_map(|c| {
-            let t = if c.exited != UNSEEN {
-                c.exited
-            } else if c.entered != UNSEEN {
-                c.entered
+            let (entered, exited) =
+                super::round_interval_preserving_duration(c.entered, c.exited, time_unit);
+            if exited != UNSEEN {
+                Some(exited)
+            } else if entered != UNSEEN {
+                Some(entered)
             } else {
-                return None;
-            };
-            Some(time_unit.to_units(t))
+                None
+            }
         })
         .unwrap_or(0);
 
+    // Always encode syscall timestamps in nanoseconds so entry wall-clock timestamps can be
+    // quantized to `time_unit` while preserving exact nanosecond durations.
     let mut w = SectionWriter::new(
         SectionKind::Syscalls,
         TABLE_VERSION,
-        time_unit,
+        TimeUnit::Ns,
         count_u32(total)?,
         first_time,
         zstd_level,
@@ -84,26 +87,23 @@ pub(super) fn encode_syscalls(
 
             // Substitute `entered` (or `prev_exit`) when `exited == UNSEEN` so delta
             // coding stays near zero; a 2-bit `unseen` mask column restores `UNSEEN`.
-            let exited_raw = call.exited;
-            let entered_raw = call.entered;
-            let raw_t = if exited_raw != UNSEEN {
-                Some(exited_raw)
-            } else if entered_raw != UNSEEN {
-                Some(entered_raw)
+            let (entered_ns, exited_ns) =
+                super::round_interval_preserving_duration(call.entered, call.exited, time_unit);
+            let raw_t = if exited_ns != UNSEEN {
+                Some(exited_ns)
+            } else if entered_ns != UNSEEN {
+                Some(entered_ns)
             } else {
                 None
             };
             let t = raw_t.map_or(prev_exit, |rt| {
-                let u = time_unit.to_units(rt);
-                let decoded_t = time_unit.to_nanos(u);
-                min_t = min_t.min(decoded_t);
-                max_t = max_t.max(decoded_t);
-                u
+                min_t = min_t.min(rt);
+                max_t = max_t.max(rt);
+                rt
             });
-            if entered_raw != UNSEEN {
-                let decoded_entered = time_unit.to_nanos(time_unit.to_units(entered_raw));
-                min_t = min_t.min(decoded_entered);
-                max_t = max_t.max(decoded_entered);
+            if entered_ns != UNSEEN {
+                min_t = min_t.min(entered_ns);
+                max_t = max_t.max(entered_ns);
             }
             exit_times.push(t);
             prev_exit = t;
@@ -124,18 +124,7 @@ pub(super) fn encode_syscalls(
 
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 0, &order)?;
         let exit_deltas = delta_encode_i64(&exit_times, first_time);
-        if time_unit == TimeUnit::Ns {
-            w.add_binned_2b(WHOLE_SECTION_GROUP, 1, &exit_deltas)?;
-        } else {
-            add_u64_col(
-                &mut w,
-                WHOLE_SECTION_GROUP,
-                1,
-                Coding::VarintPlain,
-                NO_KEY_COLUMN,
-                &exit_deltas,
-            )?;
-        }
+        w.add_binned_2b(WHOLE_SECTION_GROUP, 1, &exit_deltas)?;
 
         let mut pending_args: Vec<(u16, Vec<u32>, Vec<Vec<u64>>)> =
             Vec::with_capacity(sorted_slots.len());
@@ -179,8 +168,8 @@ pub(super) fn encode_syscalls(
                 if nr == u16::MAX {
                     overflow_numbers.push(u64::from(call.number));
                 }
-                let entered = call.entered;
-                let exited = call.exited;
+                let (entered, exited) =
+                    super::round_interval_preserving_duration(call.entered, call.exited, time_unit);
                 let mask = u8::from(entered == UNSEEN) | (u8::from(exited == UNSEEN) << 1);
                 if mask != 0 {
                     if !any_unseen {
@@ -190,9 +179,7 @@ pub(super) fn encode_syscalls(
                     unseen[row_i] = u64::from(mask);
                 }
                 let dur = if mask == 0 {
-                    time_unit
-                        .to_units(exited)
-                        .wrapping_sub(time_unit.to_units(entered))
+                    exited.wrapping_sub(entered)
                 } else {
                     0
                 };
@@ -210,11 +197,7 @@ pub(super) fn encode_syscalls(
                 }
             }
 
-            if time_unit == TimeUnit::Ns {
-                w.add_binned_2b(g, 0, &durations)?;
-            } else {
-                add_plain_u64_col(&mut w, g, 0, &durations)?;
-            }
+            w.add_binned_2b(g, 0, &durations)?;
             add_plain_u64_col(&mut w, g, 1, &threads)?;
             let rets_enc =
                 delta_by_key_encode_u64_with_scratch(&rets, &threads_u32, &mut delta_scratch);

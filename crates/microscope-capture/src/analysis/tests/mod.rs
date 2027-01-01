@@ -1172,3 +1172,167 @@ fn a_name_without_its_parameters_finds_the_function() {
     assert_eq!(similar, ["blink::PaintLayer::Update()"]);
     assert!(keys.similar("nothing like it", 5).is_empty());
 }
+
+mod frame_visibility_props {
+    use super::*;
+    use crate::CodeRole;
+    use crate::analysis::{FrameMeta, StackStep, filter_callee_to_caller, filter_stack_frames};
+    use crate::capture::records::role_number;
+
+    fn role_strategy() -> impl Strategy<Value = CodeRole> {
+        prop_oneof![
+            Just(CodeRole::Ordinary),
+            Just(CodeRole::Interpreter),
+            Just(CodeRole::Dispatch),
+            Just(CodeRole::RuntimeInternal),
+            Just(CodeRole::Library),
+            Just(CodeRole::Wrapper),
+        ]
+    }
+
+    fn stack_strategy() -> impl Strategy<Value = Vec<(bool, CodeRole)>> {
+        prop::collection::vec(
+            prop_oneof![
+                Just((true, CodeRole::Ordinary)),
+                role_strategy().prop_map(|role| (false, role)),
+            ],
+            1..14,
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn filter_stack_frames_invariants_and_capture_parity(
+            spec in stack_strategy(),
+            look_idx in 0_usize..3,
+        ) {
+            let look = [Look::Code, Look::Tasks, Look::Native][look_idx];
+            let indices: Vec<usize> = (0..spec.len()).collect();
+            let meta = |i: usize| FrameMeta {
+                interpreted: spec[i].0,
+                role: spec[i].1,
+            };
+
+            let filtered = filter_stack_frames(look, &indices, meta);
+
+            // 1. Non-empty input never produces an empty stack.
+            prop_assert!(!filtered.is_empty());
+
+            // 2. Idempotence: applying filter_callee_to_caller a second time with the same
+            // FrameMeta / task_frame rules yields the exact same stack.
+            let mut second: Vec<StackStep<usize>> = filtered.iter().rev().copied().collect();
+            filter_callee_to_caller(
+                look,
+                &mut second,
+                |step| match step {
+                    StackStep::Frame(i) => meta(i),
+                    StackStep::TaskOf(_) => FrameMeta {
+                        interpreted: false,
+                        role: CodeRole::Ordinary,
+                    },
+                },
+                |step| match step {
+                    StackStep::Frame(i) => Some(StackStep::TaskOf(i)),
+                    StackStep::TaskOf(_) => None,
+                },
+            );
+            if second.is_empty() {
+                second = filtered.iter().rev().copied().collect();
+            }
+            second.reverse();
+            prop_assert_eq!(&second, &filtered);
+
+            // 3. Safety invariant: native-only stacks without async roles stay untouched.
+            let has_interp = spec.iter().any(|(i, _)| *i);
+            let has_async = spec
+                .iter()
+                .any(|(_, r)| matches!(r, CodeRole::Dispatch | CodeRole::Wrapper));
+            if !has_interp && !has_async {
+                let expected: Vec<StackStep<usize>> =
+                    indices.iter().copied().map(StackStep::Frame).collect();
+                prop_assert_eq!(&filtered, &expected);
+            }
+
+            // 4. Under Look::Code with interpreted frames and non-empty result without fallback,
+            // no frame precedes the outermost kept interpreted frame unless it is a fallback.
+            if look == Look::Code && has_interp && !has_async {
+                let first_interp = spec.iter().position(|(i, _)| *i).unwrap();
+                let expected: Vec<StackStep<usize>> = (first_interp..spec.len())
+                    .filter(|&i| spec[i].1 != CodeRole::Interpreter)
+                    .map(StackStep::Frame)
+                    .collect();
+                if !expected.is_empty() {
+                    prop_assert_eq!(&filtered, &expected);
+                }
+            }
+
+            // 5. Parity with Capture + Keys::new + aggregate() when all frames survive
+            // without triggering the empty-stack fallback.
+            let has_non_interp = spec.iter().any(|(i, _)| !*i);
+            let has_non_wrapper = spec.iter().any(|(_, r)| *r != CodeRole::Wrapper);
+            if (look != Look::Native || has_non_interp) && (look == Look::Native || has_non_wrapper) {
+                let mut builder = CaptureBuilder::new();
+                let module = builder.module("/app/bin", None, [0; 16], 0);
+                let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+                let mut frame_ids = Vec::with_capacity(spec.len());
+                for (i, &(interpreted, role)) in spec.iter().enumerate() {
+                    let name = format!("f{i}");
+                    let f = if interpreted {
+                        builder.interpreted(&InterpretedPlace {
+                            function: &name,
+                            file: Some("/app/script.py"),
+                            line: u32::try_from(i + 1).unwrap_or(1),
+                            declared: None,
+                        })
+                    } else {
+                        let frame = builder.frame(
+                            FrameKind::Native,
+                            module,
+                            (i as u64 + 1) * 0x10,
+                            role_number(role),
+                        );
+                        builder.symbolize(
+                            frame,
+                            module,
+                            &[LineInput {
+                                function: &name,
+                                file: None,
+                                line: 0,
+                                column: 0,
+                                declared: None,
+                                role: role_number(role),
+                            }],
+                        );
+                        frame
+                    };
+                    frame_ids.push(f);
+                }
+                // CaptureBuilder::stack takes callee-to-caller (leaf-first).
+                let leaf_first: Vec<u32> = frame_ids.into_iter().rev().collect();
+                let stack = builder.stack(&leaf_first);
+                builder.sample(thread, 100, 1, stack, NONE);
+                let capture = builder.finish();
+                let keys = Keys::new(&capture, Granularity::Function);
+                let tree = aggregate(
+                    &capture,
+                    &keys,
+                    &Query {
+                        look,
+                        ..Query::default()
+                    },
+                );
+                let capture_paths = ending_paths(&tree, &keys);
+                let expected_names: Vec<String> = filtered
+                    .iter()
+                    .map(|step| match step {
+                        StackStep::Frame(i) => format!("f{i}"),
+                        StackStep::TaskOf(i) => format!("[task] f{i}"),
+                    })
+                    .collect();
+                if let Some((only_path, _)) = capture_paths.into_iter().next() {
+                    prop_assert_eq!(only_path, expected_names);
+                }
+            }
+        }
+    }
+}

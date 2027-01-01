@@ -22,8 +22,9 @@ pub use kernel::{KernelLane, kernel_active_threads, kernel_lanes};
 pub use keys::{Granularity, KeyKind, Keys, KeysIndex, address_name, module_basename};
 pub use metric::{Metric, MetricScale};
 pub use query::{
-    CallTree, Cost, Costs, Lanes, Look, OffCpuLane, Query, Source, Transform, ZoneScope, aggregate,
-    density, density_lanes, functions, off_cpu, off_cpu_lanes, syscalls,
+    CallTree, Cost, Costs, FrameMeta, Lanes, Look, OffCpuLane, Query, Source, StackStep, Transform,
+    ZoneScope, aggregate, density, density_lanes, filter_callee_to_caller, filter_stack_frames,
+    functions, off_cpu, off_cpu_lanes, syscalls,
 };
 pub use recorded_syscalls::{RecordedEvent, RecordedSyscalls, SyscallFrame, SyscallPlace};
 

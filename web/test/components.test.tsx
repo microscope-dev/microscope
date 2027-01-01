@@ -14,7 +14,7 @@ import { EmptyState, ErrorState, LoadingState } from "../src/ui/States";
 import { Tabs } from "../src/ui/Tabs";
 import { toast, ToastRegion } from "../src/ui/Toast";
 import { expectBudget, measure, PERF } from "./perf";
-import { act, expectAccessible, render, settleTransitions } from "./render";
+import { act, cleanup, expectAccessible, render, settleTransitions } from "./render";
 
 const focused = () => document.activeElement;
 
@@ -131,6 +131,40 @@ describe("Menu", () => {
     expect(focused()?.textContent).toContain("Debug Alpha");
     expect(document.querySelectorAll(":popover-open")).toHaveLength(1);
     await expectAccessible();
+  });
+
+  test("a stationary pointer over a menu button does not steal focus from arrow-key navigation", async () => {
+    render(() => (
+      <MenuGroup label="Menus">
+        <Menu label="File" items={entries([], "File")} />
+        <Menu label="Edit" items={entries([], "Edit")} />
+        <Menu label="Debug" items={entries([], "Debug")} />
+      </MenuGroup>
+    ));
+    await userEvent.hover(page.getByRole("button", { name: "File" }));
+    cleanup();
+
+    render(() => (
+      <MenuGroup label="Menus">
+        <Menu label="File" items={entries([], "File")} />
+        <Menu label="Edit" items={entries([], "Edit")} />
+        <Menu label="Debug" items={entries([], "Debug")} />
+      </MenuGroup>
+    ));
+    const fileBtn = page.getByRole("button", { name: "File" }).element() as HTMLElement;
+    fileBtn.focus();
+    fileBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    focused()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(focused()?.textContent).toContain("Edit Alpha");
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+    expect(focused()?.textContent).toContain("Edit Alpha");
+
+    await userEvent.hover(page.getByRole("button", { name: "Debug" }));
+    await expect.element(page.getByRole("menuitem", { name: "Debug Alpha" })).toHaveFocus();
   });
 
   test("stays inside a phone-sized viewport when opened at the right edge", async () => {

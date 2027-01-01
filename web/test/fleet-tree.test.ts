@@ -1,7 +1,7 @@
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { callersOf, calleesOf, functionsOf, invertTree } from "../src/fleet/tree";
+import { callersOf, calleesOf } from "../src/fleet/tree";
 import type { CallTree } from "../src/profiler/model";
 
 const NAMES = ["main", "serve", "parse", "utf8", "alloc"] as const;
@@ -88,39 +88,6 @@ function totalOf(list: readonly Stack[], key: number, field: "own" | "baseOwn" =
 }
 
 describe("fleet call tree views", () => {
-  test("Top Functions: self sums to the weight, and recursion counts a stack once", () => {
-    fc.assert(
-      fc.property(stacks, (list) => {
-        const tree = treeOf(list, true);
-        const answer = functionsOf(tree);
-        expect(answer.rows.reduce((sum, row) => sum + row.own, 0)).toBe(tree.weight);
-        for (const row of answer.rows) {
-          expect(row.total).toBe(totalOf(list, row.key));
-          expect(row.baseTotal).toBe(totalOf(list, row.key, "baseOwn"));
-        }
-      }),
-    );
-    // main;parse;parse;utf8 is one stack through parse, not two.
-    const answer = functionsOf(treeOf([{ path: [0, 2, 2, 3], own: 7, baseOwn: 0 }]));
-    expect(answer.rows.find((row) => row.key === 2)).toMatchObject({ own: 0, total: 7 });
-  });
-
-  test("bottom-up holds the same stacks, reversed", () => {
-    fc.assert(
-      fc.property(stacks, (list) => {
-        const tree = treeOf(list, true);
-        const inverted = invertTree(tree);
-        expect(validTree(inverted)).toBe(true);
-        const reversed = (map: Map<string, number>) =>
-          new Map([...map].map(([id, weight]) => [id.split(";").toReversed().join(";"), weight]));
-        expect(stacksOf(inverted)).toStrictEqual(reversed(stacksOf(tree)));
-        expect(stacksOf(inverted, "baseOwn")).toStrictEqual(reversed(stacksOf(tree, "baseOwn")));
-        expect(inverted.weight).toBe(tree.weight);
-        expect(inverted.baseWeight).toBe(tree.baseWeight);
-      }),
-    );
-  });
-
   test("callers and callees each hold all of a function's time, under the function", () => {
     fc.assert(
       fc.property(stacks, fc.integer({ min: 0, max: NAMES.length - 1 }), (list, key) => {

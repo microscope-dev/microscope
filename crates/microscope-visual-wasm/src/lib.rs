@@ -83,7 +83,7 @@ struct ProfileSummaryRow {
 
 #[derive(Serialize)]
 struct PrepareResponse {
-    indices: Vec<usize>,
+    indices: Vec<isize>,
     height: f64,
     #[serde(rename = "rowCount")]
     row_count: usize,
@@ -127,7 +127,9 @@ pub fn handle_prepare<'a>(
         let (host_input, row_count, times) = prepare_custom_input(result);
         let binary = encode_value(&host_input);
         let resp = PrepareResponse {
-            indices: (0..row_count).collect(),
+            indices: (0..row_count)
+                .map(|i| isize::try_from(i).unwrap_or(-1))
+                .collect(),
             height: req.height,
             row_count,
             times: times.into_iter().map(|t| t.to_string()).collect(),

@@ -1617,7 +1617,319 @@ proptest! {
                 prop_assert_eq!(s.time % step, 0);
             }
             prop_assert_eq!(decoded.capture.samples.weight, capture.samples.weight);
-            prop_assert_eq!(decoded.capture.syscalls.number, capture.syscalls.number);
+            prop_assert_eq!(
+                &decoded.capture.syscalls.number,
+                &capture.syscalls.number
+            );
+            // Interval durations stay exact in nanoseconds even under Us/Ms timestamp rounding.
+            for (dec_sc, orig_sc) in decoded.capture.syscalls.iter().zip(&capture.syscalls) {
+                prop_assert_eq!(dec_sc.exited - dec_sc.entered, orig_sc.exited - orig_sc.entered);
+            }
+            for (dec_z, orig_z) in decoded.capture.zones.iter().zip(&capture.zones) {
+                prop_assert_eq!(dec_z.end - dec_z.start, orig_z.end - orig_z.start);
+            }
+            prop_assert_eq!(decoded.capture.off_cpu.duration, capture.off_cpu.duration);
         }
     }
+
+    #[test]
+    fn prop_sub_microsecond_durations_survive_time_unit_us_rounding_and_uscopeob_round_trip(
+        sample_ts in prop::collection::vec(1_000_000_i64..50_000_000, 1..8),
+        sub_us_syscalls in prop::collection::vec((1_000_000_i64..50_000_000, 1_i64..999), 1..8),
+        sub_us_zones in prop::collection::vec((1_000_000_i64..50_000_000, 1_i64..999), 1..8),
+        sub_us_off_cpu in prop::collection::vec((1_000_000_i64..50_000_000, 1_u64..999), 1..8),
+    ) {
+        use crate::capture::records::Zone;
+
+        let mut f = CaptureFixture::empty();
+        f.process(10, Some("app"), 1_000_000);
+        let tid = f.thread(10, 10, Some("main"), 1_000_000);
+        let module = f.module("/bin/app", None, [2; 16], 4096);
+        let frame = f.frame_in(module, "work", Some("app.rs"), 1, None);
+        let stack = f.stack(&[frame]);
+        for ts in &sample_ts {
+            f.sample(tid, *ts, 1_000_000, stack);
+        }
+        let b = f.builder_mut();
+        let site = b.site("fast_op", "app.rs", 10, module, 1);
+        for &(start, dur) in &sub_us_zones {
+            b.zone(tid, Zone { start, end: start + dur, site, flags: 0, value: NONE });
+        }
+        for &(ts, dur) in &sub_us_off_cpu {
+            b.off_cpu(tid, ts, dur, false, 0);
+        }
+        for &(entered, dur) in &sub_us_syscalls {
+            b.syscall(
+                Syscall {
+                    entered,
+                    exited: entered + dur,
+                    ret: 0,
+                    args: [0; 6],
+                    thread: tid,
+                    number: 1,
+                    stack,
+                    captures: NONE,
+                    captures_len: 0,
+                    abi: 0,
+                    outcome: CallOutcome::Returned as u8,
+                    flags: 0,
+                },
+                &[],
+            );
+        }
+        let mut capture = f.finish();
+        let orig_sc_durs: Vec<i64> = capture.syscalls.iter().map(|s| s.exited - s.entered).collect();
+        let orig_zone_durs: Vec<i64> = capture.zones.iter().map(|z| z.end - z.start).collect();
+        let orig_off_durs: Vec<u64> = capture.off_cpu.duration.clone();
+
+        round_capture_times(&mut capture, TimeUnit::Us);
+        capture.validate().expect("rounded capture must stay valid");
+        let after_first = capture.clone();
+        round_capture_times(&mut capture, TimeUnit::Us);
+        prop_assert_eq!(&capture.zones, &after_first.zones);
+        prop_assert_eq!(&capture.syscalls, &after_first.syscalls);
+        prop_assert_eq!(&capture.off_cpu, &after_first.off_cpu);
+        for s in &capture.samples {
+            prop_assert_eq!(s.time % 1_000, 0);
+        }
+        let data = ChunkData {
+            capture,
+            chunks: vec![ChunkRow {
+                agent: 1,
+                number: 1,
+                start: 1_000_000,
+                end: 60_000_000,
+                sampled_ns: 1_000_000,
+                preset: 0,
+                time_unit: TimeUnit::Us,
+                policy: 1,
+                rules: String::new(),
+            }],
+            dimensions: Vec::new(),
+            sanitizer_counts: Vec::new(),
+        };
+        let enc = encode_tables(&data, TimeUnit::Us, DEFAULT_ZSTD_LEVEL, 0).expect("encode");
+        let raw: Vec<super::RawSection<'_>> = enc
+            .iter()
+            .map(|s| super::RawSection {
+                kind: s.kind,
+                rows: s.rows,
+                key: s.key,
+                checksum: 0,
+                bytes: &s.bytes,
+            })
+            .collect();
+        let dec = decode_tables(&raw).expect("decode");
+        for s in &dec.capture.samples {
+            prop_assert_eq!(s.time % 1_000, 0);
+        }
+        let dec_sc_durs: Vec<i64> = dec.capture.syscalls.iter().map(|s| s.exited - s.entered).collect();
+        let dec_zone_durs: Vec<i64> = dec.capture.zones.iter().map(|z| z.end - z.start).collect();
+        prop_assert_eq!(dec_sc_durs, orig_sc_durs);
+        prop_assert_eq!(dec_zone_durs, orig_zone_durs);
+        prop_assert_eq!(dec.capture.off_cpu.duration, orig_off_durs);
+    }
+}
+
+#[test]
+fn nested_zones_preserve_parent_containment_and_same_us_off_cpu_never_merges() {
+    use crate::capture::Zone;
+
+    let mut f = CaptureFixture::empty();
+    f.process(10, Some("app"), 1_000);
+    let tid = f.thread(10, 10, Some("main"), 1_000);
+    let module = f.module("/bin/app", None, [3; 16], 4096);
+    let b = f.builder_mut();
+    let site_a = b.site("zone_a", "app.rs", 1, module, 1);
+    let site_b = b.site("zone_b", "app.rs", 2, module, 1);
+    let site_c = b.site("zone_c", "app.rs", 3, module, 1);
+
+    // Depth 0: A=[1_000, 1_100], B=[1_200, 1_600]; Depth 1 inside B: C=[1_300, 1_400].
+    b.zone(
+        tid,
+        Zone {
+            start: 1_000,
+            end: 1_100,
+            site: site_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_200,
+            end: 1_600,
+            site: site_b,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_300,
+            end: 1_400,
+            site: site_c,
+            flags: 0,
+            value: NONE,
+        },
+    );
+
+    // Two sequential sub-µs off-CPU spans in the same µs bucket (total 200 ns).
+    b.off_cpu(tid, 10_000, 100, false, 0);
+    b.off_cpu(tid, 10_300, 100, false, 0);
+
+    let mut cap = f.finish();
+    round_capture_times(&mut cap, TimeUnit::Us);
+    cap.validate().expect("rounded capture must stay valid");
+
+    let by_site = |site: u32| {
+        cap.zones
+            .iter()
+            .find(|z| z.site == site)
+            .expect("zone present")
+    };
+    let za = by_site(site_a);
+    let zb = by_site(site_b);
+    let zc = by_site(site_c);
+    assert_eq!(za.end - za.start, 100);
+    assert_eq!(zb.end - zb.start, 400);
+    assert_eq!(zc.end - zc.start, 100);
+    assert!(
+        zb.start <= zc.start && zc.end <= zb.end,
+        "child zone C ({:?}..{:?}) must stay nested inside parent zone B ({:?}..{:?}), not drift into A ({:?}..{:?})",
+        zc.start,
+        zc.end,
+        zb.start,
+        zb.end,
+        za.start,
+        za.end,
+    );
+    assert!(za.end <= zb.start);
+
+    // Off-CPU spans must not collapse onto the same start time and merge away half their time.
+    let o0_end = cap.off_cpu.time[0].saturating_add_unsigned(cap.off_cpu.duration[0]);
+    assert!(
+        o0_end <= cap.off_cpu.time[1],
+        "same-us off-cpu spans must stay non-overlapping: [{}, {}] vs [{}, {}]",
+        cap.off_cpu.time[0],
+        o0_end,
+        cap.off_cpu.time[1],
+        cap.off_cpu.time[1].saturating_add_unsigned(cap.off_cpu.duration[1]),
+    );
+    let total_off_cpu: u64 = crate::analysis::off_cpu(
+        &cap,
+        &crate::analysis::Query {
+            range: Some((0, 20_000)),
+            ..crate::analysis::Query::default()
+        },
+        1,
+    )
+    .iter()
+    .flat_map(|lane| lane.preempted.iter().chain(lane.blocked.iter()))
+    .sum();
+    assert_eq!(total_off_cpu, 200);
+
+    // Idempotence: a second rounding pass must be a no-op.
+    let after_first = cap.clone();
+    round_capture_times(&mut cap, TimeUnit::Us);
+    assert_eq!(cap.zones, after_first.zones);
+    assert_eq!(cap.off_cpu, after_first.off_cpu);
+}
+
+#[test]
+fn multi_range_same_depth_zones_preserve_parent_containment() {
+    use crate::capture::{Zone, ZoneRange};
+
+    let mut f = CaptureFixture::empty();
+    f.process(10, Some("app"), 1_000);
+    let tid = f.thread(10, 10, Some("main"), 1_000);
+    let module = f.module("/bin/app", None, [3; 16], 4096);
+    let b = f.builder_mut();
+    let site_parent_a = b.site("parent_1", "app.rs", 1, module, 1);
+    let site_parent_b = b.site("parent_2", "app.rs", 2, module, 1);
+    let site_child = b.site("child_1", "app.rs", 3, module, 1);
+
+    // Build a valid capture first, then split depth-0 into two ZoneRanges for the same thread
+    // (as happens when segments are combined) so child_1 at depth 1 belongs to the first range.
+    b.zone(
+        tid,
+        Zone {
+            start: 1_000,
+            end: 1_100,
+            site: site_parent_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_200,
+            end: 1_600,
+            site: site_parent_a,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 1_300,
+            end: 1_400,
+            site: site_child,
+            flags: 0,
+            value: NONE,
+        },
+    );
+    b.zone(
+        tid,
+        Zone {
+            start: 5_200,
+            end: 5_600,
+            site: site_parent_b,
+            flags: 0,
+            value: NONE,
+        },
+    );
+
+    let mut cap = f.finish();
+    // Split depth-0's single range (3 zones: [0..3)) into two depth-0 ranges: [0..2) and [2..3),
+    // leaving depth-1's range [3..4) referencing child_1 inside parent [1_200, 1_600] (range 1).
+    assert_eq!(cap.zone_ranges.len(), 2);
+    let d0_thread = cap.zone_ranges.thread[0];
+    let d1_start = cap.zone_ranges.start[1];
+    let d1_count = cap.zone_ranges.count[1];
+    cap.zone_ranges.clear();
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 0,
+        start: 0,
+        count: 2,
+    });
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 0,
+        start: 2,
+        count: 1,
+    });
+    cap.zone_ranges.push(ZoneRange {
+        thread: d0_thread,
+        depth: 1,
+        start: d1_start,
+        count: d1_count,
+    });
+
+    round_capture_times(&mut cap, TimeUnit::Us);
+    let p_b = cap.zones.get(1).unwrap();
+    let c_1 = cap.zones.get(d1_start as usize).unwrap();
+    assert!(
+        p_b.start <= c_1.start && c_1.end <= p_b.end,
+        "child ({}..{}) must stay inside first-range parent ({}..{}) when depth 0 spans multiple ZoneRanges",
+        c_1.start,
+        c_1.end,
+        p_b.start,
+        p_b.end,
+    );
 }

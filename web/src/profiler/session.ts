@@ -12,6 +12,7 @@ type Query = Decoded<typeof SCHEMA> & {
   group: (typeof SYSCALL_GROUPS)[number];
   filter: string;
   event: number | null;
+  allFrames: boolean;
 };
 
 /** Filters local to the selected dashboard frame. */
@@ -37,6 +38,7 @@ export function createSession(
   fn: string,
   range: Window | null,
   readSource: ReadSource = NO_SOURCES,
+  allFrames = false,
 ): Session {
   const [query, update] = createSignal<Query>({
     ...decode(SCHEMA, ""),
@@ -46,6 +48,7 @@ export function createSession(
     group: "syscall",
     filter: "",
     event: null,
+    allFrames,
   });
   const set = (values: Partial<Query>) => update((old) => ({ ...old, event: null, ...values }));
   const head = captures.at(-1);
@@ -71,6 +74,7 @@ export function createSession(
       granularity: query().g,
       transforms: transformsOf(query().tf),
       range: query().range,
+      look: query().allFrames ? "native" : "code",
     });
     const thread = query().thread;
     return thread === null ? request : { ...request, threads: [thread] };

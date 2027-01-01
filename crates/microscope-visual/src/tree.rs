@@ -27,6 +27,17 @@ pub struct ProfileFrame {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProfileFunction {
+    pub index: isize,
+    pub name: String,
+    #[serde(rename = "self")]
+    pub self_weight: f64,
+    pub inclusive: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProfileTree {
     pub frames: Vec<ProfileFrame>,
     pub unit: String,
@@ -38,6 +49,8 @@ pub struct ProfileTree {
     pub resolution: Option<String>,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<Vec<ProfileFunction>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,7 +110,7 @@ impl ProfileMark {
 /// as a columnar `HostValue::Table`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeSlice {
-    pub indices: Vec<usize>,
+    pub indices: Vec<isize>,
     pub rows: Table,
     pub peak_delta: Option<f64>,
     pub profile: ProfileTotals,
@@ -115,7 +128,7 @@ struct TreeLayout {
 }
 
 struct FunctionCost {
-    index: usize,
+    index: isize,
     name: String,
     self_weight: f64,
     inclusive: f64,
@@ -145,7 +158,43 @@ fn compute_totals(frames: &[ProfileFrame]) -> ProfileTotals {
     ProfileTotals { current, baseline }
 }
 
-fn compute_functions(frames: &[ProfileFrame], compare: bool) -> Vec<FunctionCost> {
+fn sort_function_costs(grouped: &mut [FunctionCost], compare: bool) {
+    // Rust's `slice::sort_by` is a stable sort, matching JS `toSorted`.
+    grouped.sort_by(|a, b| {
+        let va = if compare {
+            (a.inclusive - a.baseline).abs()
+        } else {
+            a.self_weight
+        };
+        let vb = if compare {
+            (b.inclusive - b.baseline).abs()
+        } else {
+            b.self_weight
+        };
+        vb.total_cmp(&va)
+    });
+}
+
+fn compute_functions(
+    frames: &[ProfileFrame],
+    exact: Option<&[ProfileFunction]>,
+    compare: bool,
+) -> Vec<FunctionCost> {
+    if let Some(exact) = exact {
+        let mut costs: Vec<FunctionCost> = exact
+            .iter()
+            .map(|f| FunctionCost {
+                index: f.index,
+                name: f.name.clone(),
+                self_weight: f.self_weight,
+                inclusive: f.inclusive,
+                baseline: f.baseline.unwrap_or(0.0),
+            })
+            .collect();
+        sort_function_costs(&mut costs, compare);
+        return costs;
+    }
+
     let score = |idx: usize| -> f64 {
         frames.get(idx).map_or(0.0, |f| {
             if compare {
@@ -189,7 +238,7 @@ fn compute_functions(frames: &[ProfileFrame], compare: bool) -> Vec<FunctionCost
         } else {
             let slot = grouped.len();
             grouped.push(FunctionCost {
-                index,
+                index: isize::try_from(index).unwrap_or(-1),
                 name: frame.name.clone(),
                 self_weight: 0.0,
                 inclusive: 0.0,
@@ -202,8 +251,9 @@ fn compute_functions(frames: &[ProfileFrame], compare: bool) -> Vec<FunctionCost
         let is_active = active.contains(&key);
         let cost = &mut grouped[slot];
         cost.self_weight += frame.self_weight;
-        if (!compare || !is_active) && score(index) > score(cost.index) {
-            cost.index = index;
+        let current_idx = usize::try_from(cost.index).unwrap_or(usize::MAX);
+        if (!compare || !is_active) && score(index) > score(current_idx) {
+            cost.index = isize::try_from(index).unwrap_or(-1);
         }
         if is_active {
             path.push(None);
@@ -215,20 +265,7 @@ fn compute_functions(frames: &[ProfileFrame], compare: bool) -> Vec<FunctionCost
         }
     }
 
-    // Rust's `slice::sort_by` is a stable sort, matching JS `toSorted`.
-    grouped.sort_by(|a, b| {
-        let va = if compare {
-            (a.inclusive - a.baseline).abs()
-        } else {
-            a.self_weight
-        };
-        let vb = if compare {
-            (b.inclusive - b.baseline).abs()
-        } else {
-            b.self_weight
-        };
-        vb.total_cmp(&va)
-    });
+    sort_function_costs(&mut grouped, compare);
     grouped
 }
 
@@ -320,7 +357,7 @@ pub fn tree_slice(
     let top = first_f * step - offset;
 
     if mark == ProfileMark::Functions || compare {
-        let costs = compute_functions(frames, compare);
+        let costs = compute_functions(frames, tree.functions.as_deref(), compare);
         let end = last.min(costs.len());
         let start_idx = first.min(end);
         let visible = &costs[start_idx..end];
@@ -417,7 +454,7 @@ pub fn tree_slice(
         let mut any_null_base = false;
 
         for (i, f) in frames[start_idx..end].iter().enumerate() {
-            indices.push(start_idx + i);
+            indices.push(isize::try_from(start_idx + i).unwrap_or(-1));
             names.push(f.name.clone());
             #[expect(clippy::cast_precision_loss, reason = "stack depth fits in f64")]
             depths.push(f.depth as f64);
@@ -540,7 +577,7 @@ pub fn tree_slice(
                 ));
             }
             let f = &frames[i];
-            indices.push(i);
+            indices.push(isize::try_from(i).unwrap_or(-1));
             names.push(f.name.clone());
             #[expect(clippy::cast_precision_loss, reason = "stack depth fits in f64")]
             depths.push(f.depth as f64);

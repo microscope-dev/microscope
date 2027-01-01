@@ -96,6 +96,7 @@ pub fn fleet_flame_tree(resp: &Value) -> ProfileTree {
             .get("truncated")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        functions: None,
     }
 }
 

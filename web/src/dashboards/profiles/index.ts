@@ -15,13 +15,18 @@ import { decodeRows, previousHour, type Scope, sqlRequest, windowFor } from "../
 
 export { ProfileDetails } from "./ProfileDetails";
 
-export type ProfileScope = Scope & { host?: string; pid?: number; fn?: string };
+export type ProfileScope = Scope & {
+  host?: string;
+  pid?: number;
+  fn?: string;
+  showAllFrames?: boolean;
+};
 
 interface Analysis {
   tree: CallTree;
   result: Tree;
   source:
-    | { kind: "capture"; captures: Capture[]; range: Window | null }
+    | { kind: "capture"; captures: Capture[]; range: Window | null; showAllFrames: boolean }
     | {
         kind: "fleet";
         machine: number | undefined;
@@ -66,7 +71,11 @@ async function hosted(
   };
   const load = async (compare: boolean, abort: AbortSignal) => {
     const query = compare ? { ...request, compare: scope.compare ?? previousHour } : request;
-    const answer = await client.query("flame", { scope: query }, abort);
+    const answer = await client.query(
+      "flame",
+      { scope: query, ...(scope.showAllFrames ? { show_all_frames: true } : {}) },
+      abort,
+    );
     if (answer.locked) throw new ApiError(403, "The selected project is no longer available.");
     if (compare && (answer.gaps.length > 0 || answer.truncated || answer.tree.baseTotal === null)) {
       throw new Error("No complete comparison is available for this window.");
@@ -122,7 +131,11 @@ async function matchesRun(
   );
 }
 
-async function local(captures: Capture[], scope: Scope, signal: AbortSignal): Promise<Analysis> {
+async function local(
+  captures: Capture[],
+  scope: ProfileScope,
+  signal: AbortSignal,
+): Promise<Analysis> {
   const head = captures.at(-1);
   if (!head) throw new Error("No capture is open.");
   const base = captures.length === 2 ? captures[0] : null;
@@ -157,7 +170,16 @@ async function local(captures: Capture[], scope: Scope, signal: AbortSignal): Pr
     ((scope.service || scope.environment) &&
       !(await matchesRun(head.summary, scope, start, end, signal)))
   ) {
-    return { source: { kind: "capture", captures, range: null }, tree: EMPTY_TREE, result };
+    return {
+      source: {
+        kind: "capture",
+        captures,
+        range: null,
+        showAllFrames: Boolean(scope.showAllFrames),
+      },
+      tree: EMPTY_TREE,
+      result,
+    };
   }
   result.fromNs = String(start);
   result.toNs = String(end);
@@ -174,11 +196,17 @@ async function local(captures: Capture[], scope: Scope, signal: AbortSignal): Pr
     granularity: "function",
     transforms: [],
     range,
+    look: scope.showAllFrames ? "native" : "code",
   });
   const answer = await head.source.query<TreeAnswer>("profileTree", params);
   signal.throwIfAborted();
   return {
-    source: { kind: "capture", captures, range },
+    source: {
+      kind: "capture",
+      captures,
+      range,
+      showAllFrames: Boolean(scope.showAllFrames),
+    },
     tree: decodeTree(answer.value, answer.binary),
     result,
   };
@@ -235,6 +263,8 @@ export function createProfiles() {
     const keys = tree.keys.map(({ name, kind, module, file, line }) =>
       JSON.stringify([name, kind, module, file, line]),
     );
+    const bestFrameForKey = new Int32Array(tree.keys.length).fill(-1);
+    const bestScoreForKey = new Float64Array(tree.keys.length).fill(-1);
     for (let i = 0; i < tree.count; i += 1) {
       const depth = tree.depth[i] ?? 0;
       if (depth > ancestors.length) throw new Error("Missing parent in profile tree.");
@@ -250,9 +280,27 @@ export function createProfiles() {
         inclusive: tree.total[i] ?? 0,
       };
       if (tree.baseTotal) frame.baseline = tree.baseTotal[i] ?? 0;
+      const score = tree.baseTotal ? Math.abs(frame.inclusive - (frame.baseline ?? 0)) : frame.self;
+      if (score > (bestScoreForKey[key] ?? -1)) {
+        bestScoreForKey[key] = score;
+        bestFrameForKey[key] = i;
+      }
       ancestors.push(i);
       result.frames.push(frame);
       current.set(frame, analysis);
+    }
+    if (tree.functions) {
+      const { key: fnKey, own: fnOwn, total: fnTotal, baseTotal: fnBaseTotal } = tree.functions;
+      result.functions = Array.from({ length: fnKey.length }, (_, i) => {
+        const k = fnKey[i] ?? 0;
+        const row = {
+          index: bestFrameForKey[k] ?? -1,
+          name: tree.keys[k]?.name ?? "Unknown",
+          self: fnOwn[i] ?? 0,
+          inclusive: fnTotal[i] ?? 0,
+        };
+        return fnBaseTotal ? { ...row, baseline: fnBaseTotal[i] ?? 0 } : row;
+      });
     }
     return result;
   }

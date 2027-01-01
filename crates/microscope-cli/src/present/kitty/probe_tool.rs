@@ -799,6 +799,7 @@ fn build_dense_tree() -> ProfileTree {
         to_ns: None,
         resolution: None,
         truncated: false,
+        functions: None,
     }
 }
 
@@ -852,6 +853,7 @@ fn load_terrain_tree(explicit_path: Option<&std::path::Path>) -> Result<ProfileT
         to_ns: None,
         resolution: None,
         truncated: false,
+        functions: None,
     })
 }
 

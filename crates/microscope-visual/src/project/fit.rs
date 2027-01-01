@@ -259,7 +259,7 @@ pub enum DataResult {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedSlice {
-    pub indices: Vec<usize>,
+    pub indices: Vec<isize>,
     pub input: HostValue,
     pub total_height: f64,
     pub row_count: usize,

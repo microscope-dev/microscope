@@ -162,6 +162,7 @@ pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> Prof
         to_ns: None,
         resolution: None,
         truncated: prepared.head.truncated || prepared.base.as_ref().is_some_and(|b| b.truncated),
+        functions: None,
     }
 }
 
@@ -243,6 +244,7 @@ pub(super) fn narrow_tree_to_focus(
             to_ns: tree.to_ns.clone(),
             resolution: tree.resolution.clone(),
             truncated: tree.truncated,
+            functions: None,
         },
         orig_indices,
     )

@@ -125,7 +125,12 @@ pub fn build_projection_scene(
         return Ok(None);
     };
     let scene = resolve_scene(&drawing, &palette)?;
-    Ok(Some((scene, projected.indices, projected.total_height)))
+    let indices = projected
+        .indices
+        .into_iter()
+        .filter_map(|i| usize::try_from(i).ok())
+        .collect();
+    Ok(Some((scene, indices, projected.total_height)))
 }
 
 /// Rasterizes a [`Projection`] into an opaque RGBA8 [`RasterImage`].

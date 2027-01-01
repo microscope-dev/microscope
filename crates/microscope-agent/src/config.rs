@@ -605,7 +605,7 @@ fn load_record(
         Some(raw) => parse_preset_str(&raw, "preset")?,
     };
     let time_unit = match env.get("MICROSCOPE_RECORD_TIME_UNIT").or(file.time_unit) {
-        None => TimeUnit::Ms,
+        None => TimeUnit::Us,
         Some(raw) => parse_time_unit_str(&raw, "time_unit")?,
     };
 

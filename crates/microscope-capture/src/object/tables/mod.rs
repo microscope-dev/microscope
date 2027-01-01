@@ -361,6 +361,166 @@ pub fn shift_capture_times(capture: &mut Capture, delta_ns: i64) {
     }
 }
 
+pub(super) fn round_interval_preserving_duration(
+    start: i64,
+    end: i64,
+    unit: TimeUnit,
+) -> (i64, i64) {
+    if unit == TimeUnit::Ns {
+        return (start, end);
+    }
+    match (start == UNSEEN, end == UNSEEN) {
+        (true, true) => (UNSEEN, UNSEEN),
+        (true, false) => (UNSEEN, unit.round_down(end)),
+        (false, true) => (unit.round_down(start), UNSEEN),
+        (false, false) => {
+            let dur = end.saturating_sub(start).max(0);
+            let new_s = unit.round_down(start);
+            (new_s, new_s.saturating_add(dur))
+        }
+    }
+}
+
+fn round_intervals_preserving_duration(starts: &mut [i64], ends: &mut [i64], unit: TimeUnit) {
+    for (s, e) in starts.iter_mut().zip(ends.iter_mut()) {
+        (*s, *e) = round_interval_preserving_duration(*s, *e, unit);
+    }
+}
+
+pub(super) fn round_zone_ranges_preserving_duration(
+    starts: &mut [i64],
+    ends: &mut [i64],
+    ranges: &crate::capture::ZoneRangesTable,
+    unit: TimeUnit,
+) {
+    if unit == TimeUnit::Ns {
+        return;
+    }
+    let len = starts.len().min(ends.len());
+    if ranges.is_empty() {
+        round_intervals_preserving_duration(starts, ends, unit);
+        return;
+    }
+
+    // Group ranges by thread and process in increasing depth order so child zones at depth `d`
+    // inherit the exact left-shift of their enclosing parent zone at depth `d - 1`, preserving
+    // parent-child containment, sibling non-overlap, exact ns durations, and idempotence.
+    let mut by_thread: std::collections::BTreeMap<u32, Vec<(u32, usize, usize)>> =
+        std::collections::BTreeMap::new();
+    for range in ranges {
+        let lo = (range.start as usize).min(len);
+        let hi = lo.saturating_add(range.count as usize).min(len);
+        by_thread
+            .entry(range.thread)
+            .or_default()
+            .push((range.depth, lo, hi));
+    }
+
+    for mut thread_ranges in by_thread.into_values() {
+        thread_ranges.sort_unstable_by_key(|&(depth, lo, _)| (depth, lo));
+        let mut prev_depth: Option<u32> = None;
+        let mut prev_parents: Vec<(i64, i64, i64)> = Vec::new();
+        let mut cur_parents: Vec<(i64, i64, i64)> = Vec::new();
+
+        let mut idx = 0;
+        while idx < thread_ranges.len() {
+            let depth = thread_ranges[idx].0;
+            let use_parents = prev_depth.is_some_and(|pd| pd.saturating_add(1) == depth);
+            if !use_parents {
+                prev_parents.clear();
+            }
+            cur_parents.clear();
+            let mut p_cursor = 0_usize;
+            let mut prev_end: Option<i64> = None;
+            while idx < thread_ranges.len() && thread_ranges[idx].0 == depth {
+                let (_, lo, hi) = thread_ranges[idx];
+                idx += 1;
+                let (Some(s_slice), Some(e_slice)) = (starts.get_mut(lo..hi), ends.get_mut(lo..hi))
+                else {
+                    continue;
+                };
+                for (s_slot, e_slot) in s_slice.iter_mut().zip(e_slice.iter_mut()) {
+                    let s = *s_slot;
+                    let e = *e_slot;
+                    if s == UNSEEN || e == UNSEEN {
+                        let (rs, re) = round_interval_preserving_duration(s, e, unit);
+                        *s_slot = rs;
+                        *e_slot = re;
+                        continue;
+                    }
+                    let dur = e.saturating_sub(s).max(0);
+                    let mut parent_shift = None;
+                    if use_parents {
+                        while let Some(&(_, pe, _)) = prev_parents.get(p_cursor) {
+                            if pe < e && pe <= s {
+                                p_cursor += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Some(&(ps, pe, delta)) = prev_parents.get(p_cursor)
+                            && ps <= s
+                            && e <= pe
+                        {
+                            parent_shift = Some(delta);
+                        }
+                    }
+                    let base_s = parent_shift
+                        .map_or_else(|| unit.round_down(s), |delta| s.saturating_sub(delta));
+                    let new_s = prev_end.map_or(base_s, |pe| base_s.max(pe));
+                    let new_e = new_s.saturating_add(dur);
+                    *s_slot = new_s;
+                    *e_slot = new_e;
+                    prev_end = Some(new_e);
+                    cur_parents.push((s, e, s.saturating_sub(new_s)));
+                }
+            }
+            std::mem::swap(&mut prev_parents, &mut cur_parents);
+            prev_depth = Some(depth);
+        }
+    }
+}
+
+pub(super) fn round_off_cpu_preserving_duration(
+    times: &mut [i64],
+    durations: &[u64],
+    ranges: &ThreadRangesTable,
+    unit: TimeUnit,
+) {
+    if unit == TimeUnit::Ns {
+        return;
+    }
+    let len = times.len().min(durations.len());
+    let round_slice = |t_slice: &mut [i64], d_slice: &[u64]| {
+        let mut prev_end: Option<i64> = None;
+        for (t_slot, &dur) in t_slice.iter_mut().zip(d_slice.iter()) {
+            let t = *t_slot;
+            if t == UNSEEN {
+                continue;
+            }
+            let mut new_s = unit.round_down(t);
+            if let Some(pe) = prev_end {
+                new_s = new_s.max(pe);
+            }
+            *t_slot = new_s;
+            prev_end = Some(new_s.saturating_add_unsigned(dur));
+        }
+    };
+    if ranges.is_empty() {
+        if let (Some(ts), Some(ds)) = (times.get_mut(..len), durations.get(..len)) {
+            round_slice(ts, ds);
+        }
+        return;
+    }
+    for range in ranges {
+        let lo = (range.start as usize).min(len);
+        let hi = lo.saturating_add(range.count as usize).min(len);
+        if let (Some(ts), Some(ds)) = (times.get_mut(lo..hi), durations.get(lo..hi)) {
+            round_slice(ts, ds);
+        }
+    }
+}
+
 pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
     if unit == TimeUnit::Ns {
         return;
@@ -373,43 +533,39 @@ pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
         round,
     );
     transform_intervals(&mut capture.threads.start, &mut capture.threads.end, round);
-    transform_intervals(&mut capture.zones.start, &mut capture.zones.end, round);
+    // Quantize interval start wall-clock timestamps to `unit` while preserving nanosecond
+    // durations so sub-microsecond zones, syscalls, and off-CPU spans never collapse to 0 ns.
+    // Within each `(thread, depth)` zone range, clamp each start to `prev_end` so sequential
+    // sub-unit zones never overlap after rounding.
+    round_zone_ranges_preserving_duration(
+        &mut capture.zones.start,
+        &mut capture.zones.end,
+        &capture.zone_ranges,
+        unit,
+    );
+    round_intervals_preserving_duration(
+        &mut capture.syscalls.entered,
+        &mut capture.syscalls.exited,
+        unit,
+    );
     transform_intervals(
         &mut capture.tasks.first_seen,
         &mut capture.tasks.last_seen,
         round,
     );
     transform_intervals(&mut capture.gaps.start, &mut capture.gaps.end, round);
-    for (time, duration) in capture
-        .off_cpu
-        .time
-        .iter_mut()
-        .zip(capture.off_cpu.duration.iter_mut())
-    {
-        let raw_t = *time;
-        let s = if raw_t == UNSEEN {
-            UNSEEN
-        } else {
-            round(raw_t)
-        };
-        let end_raw = raw_t.saturating_add_unsigned(*duration);
-        let e = (if end_raw == UNSEEN {
-            UNSEEN
-        } else {
-            round(end_raw)
-        })
-        .max(s);
-        *time = s;
-        *duration = e.abs_diff(s);
-    }
+    round_off_cpu_preserving_duration(
+        &mut capture.off_cpu.time,
+        &capture.off_cpu.duration,
+        &capture.off_cpu_ranges,
+        unit,
+    );
     for col in [
         &mut capture.mappings.time,
         &mut capture.samples.time,
         &mut capture.plots.time,
         &mut capture.markers.time,
         &mut capture.task_waits.time,
-        &mut capture.syscalls.entered,
-        &mut capture.syscalls.exited,
         &mut capture.syscall_notes.time,
     ] {
         transform_times(col, round);

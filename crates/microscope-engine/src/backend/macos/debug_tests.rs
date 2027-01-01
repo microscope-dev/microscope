@@ -1653,3 +1653,106 @@ int main(void) {
     debugger.shutdown().await.expect("shut the debugger down");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Detaching from a breakpoint immediately before `_exit(23)` must pin the
+/// target at its stopped PC until BSD `SSTOP` + `PT_DETACH` completes so XNU
+/// never stops the exiting thread on `SYS_exit`'s return AST and lets
+/// `PT_DETACH(pid, 0)` clobber `p_xstat` to `0`.
+#[tokio::test]
+async fn live_macos_detach_from_breakpoint_near_exit_preserves_exit_code() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    const ITERATIONS: usize = 24;
+
+    let dir = temp_dir("detach-near-exit");
+    let bin = compile_c(
+        &dir,
+        "detach_near_exit",
+        r#"
+#include <errno.h>
+#include <stdint.h>
+#include <unistd.h>
+
+volatile uint64_t sentinel = UINT64_C(0x1122334455667788);
+
+__attribute__((noinline)) static int near_exit_breakpoint(void) {
+    return sentinel == UINT64_C(0x1122334455667788) ? 23 : 24;
+}
+
+int main(void) {
+    static const char ready[] = "READY\n";
+    char release = 0;
+    if (write(STDOUT_FILENO, ready, sizeof(ready) - 1) != (ssize_t)(sizeof(ready) - 1)) {
+        return 2;
+    }
+    ssize_t n;
+    do {
+        n = read(STDIN_FILENO, &release, 1);
+    } while (n == -1 && errno == EINTR);
+    if (n != 1) {
+        return 3;
+    }
+    return near_exit_breakpoint();
+}
+"#,
+        &[],
+    );
+    sign_get_task_allow(&bin);
+
+    // Run multiple rapid iterations to catch the XNU skipped-AST race between
+    // `EXC_BREAKPOINT` reply and `SYS_exit(23)`.
+    for iter in 0..ITERATIONS {
+        let mut child = Command::new(&bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn detach_near_exit");
+
+        let mut stdout = BufReader::new(child.stdout.take().expect("child stdout"));
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read READY line");
+        assert_eq!(line, "READY\n");
+
+        let pid = crate::ProcessId::new(u64::from(child.id()));
+        let debugger = Debugger::attach(pid)
+            .await
+            .expect("attach to detach_near_exit");
+        let handle = debugger.handle();
+
+        handle
+            .add_breakpoint(BreakpointSpec::Function("near_exit_breakpoint".into()))
+            .await
+            .expect("add breakpoint on near_exit_breakpoint");
+
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let resume_fut = handle.resume();
+        stdin.write_all(b"g").expect("release child");
+        stdin.flush().expect("flush stdin");
+        drop(stdin);
+
+        let reason = tokio::time::timeout(Duration::from_secs(5), resume_fut)
+            .await
+            .unwrap_or_else(|_| panic!("iter {iter}: timed out waiting for breakpoint"))
+            .expect("hit near_exit_breakpoint");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "iter {iter}: expected breakpoint stop, got {reason:?}"
+        );
+
+        // Shutdown detaches an attached inferior from the breakpoint stop.
+        debugger
+            .shutdown()
+            .await
+            .expect("detach and shutdown debugger");
+
+        let status = child.wait().expect("wait for detached child");
+        assert_eq!(
+            status.code(),
+            Some(23),
+            "iter {iter}: detached child exited with {status:?} instead of code 23"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

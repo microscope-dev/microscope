@@ -191,16 +191,19 @@ pub fn fetch_projects(
     let mut resp = agent
         .get(server.url("/api/projects"))
         .header("authorization", &format!("Bearer {token}"))
+        .header("accept-encoding", "gzip")
         .call()
         .context("could not fetch projects")?;
     let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 1024 * 1024);
     if status != 200 {
+        let text = read_body(&mut resp, 1024 * 1024);
         bail!(
             "could not list projects ({status}): {}",
             extract_error(&text)
         );
     }
+    let text = read_body_checked(&mut resp, 1024 * 1024)
+        .context("could not decode /api/projects response")?;
     serde_json::from_str(&text).context("unexpected /api/projects response")
 }
 
@@ -391,22 +394,65 @@ pub fn post_json_authed(
         .post(server.url(path))
         .header("authorization", &format!("Bearer {token}"))
         .header("content-type", "application/json")
+        .header("accept-encoding", "gzip")
         .send(&payload)
         .with_context(|| format!("request to {path} failed"))?;
     let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 32 * 1024 * 1024);
     if status != 200 {
+        let text = read_body(&mut resp, 32 * 1024 * 1024);
         bail!("{path} failed ({status}): {}", extract_error(&text));
     }
+    let text = read_body_checked(&mut resp, 32 * 1024 * 1024)
+        .with_context(|| format!("could not decode response from {path}"))?;
     serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
 }
 
-fn read_body(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> String {
-    resp.body_mut()
+fn is_gzip_encoded(resp: &ureq::http::Response<ureq::Body>) -> bool {
+    resp.headers()
+        .get_all("content-encoding")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|token| {
+            let trimmed = token.trim();
+            trimmed.eq_ignore_ascii_case("gzip") || trimmed.eq_ignore_ascii_case("x-gzip")
+        })
+}
+
+fn decode_body_bytes(raw: &[u8], gzip: bool, limit: u64) -> Result<String> {
+    use std::io::Read as _;
+
+    let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+    if !gzip {
+        if raw.len() > cap {
+            bail!("response body exceeded {limit} byte limit");
+        }
+        return Ok(String::from_utf8_lossy(raw).into_owned());
+    }
+    let mut decoder = flate2::read::GzDecoder::new(raw).take(limit.saturating_add(1));
+    let mut out = Vec::new();
+    decoder
+        .read_to_end(&mut out)
+        .context("corrupt gzip response body")?;
+    if out.len() > cap {
+        bail!("decompressed gzip response exceeded {limit} byte limit");
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+fn read_body_checked(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<String> {
+    let gzip = is_gzip_encoded(resp);
+    let raw = resp
+        .body_mut()
         .with_config()
         .limit(limit)
-        .read_to_string()
-        .unwrap_or_default()
+        .read_to_vec()
+        .context("could not read response body")?;
+    decode_body_bytes(&raw, gzip, limit)
+}
+
+fn read_body(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> String {
+    read_body_checked(resp, limit).unwrap_or_default()
 }
 
 pub fn format_missing_project_error(
@@ -593,6 +639,36 @@ mod tests {
         assert!(
             fallback.contains("microscope profile dimensions"),
             "{fallback}"
+        );
+    }
+
+    #[test]
+    fn decode_body_bytes_handles_plain_gzip_corrupt_and_size_limit() {
+        use std::io::Write as _;
+
+        let payload = r#"{"ok":true,"data":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        assert_eq!(
+            decode_body_bytes(payload.as_bytes(), false, 1024).unwrap(),
+            payload
+        );
+        assert!(decode_body_bytes(payload.as_bytes(), false, 10).is_err());
+
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(payload.as_bytes()).expect("gzip write");
+        let gz = enc.finish().expect("gzip finish");
+
+        assert_eq!(decode_body_bytes(&gz, true, 1024).unwrap(), payload);
+        assert!(
+            decode_body_bytes(&gz, true, 10)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeded 10 byte limit")
+        );
+        assert!(
+            decode_body_bytes(b"not-valid-gzip", true, 1024)
+                .unwrap_err()
+                .to_string()
+                .contains("corrupt gzip")
         );
     }
 }
