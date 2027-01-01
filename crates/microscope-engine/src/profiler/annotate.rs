@@ -587,11 +587,22 @@ pub(super) fn collect_text_symbol_spans<'data, R: object::ReadRef<'data>>(
         .filter(|sym| sym.is_definition() && sym.kind() == SymbolKind::Text)
         .filter_map(|sym| {
             let sec_idx = sym.section_index()?;
+            let sec = file.section_by_index(sec_idx).ok()?;
+            let sec_start = sec.address();
+            let sec_end = sec_start.saturating_add(sec.size());
+            let addr = sym.address();
+            // Mach-O linker header symbols (e.g. `__mh_execute_header`) have
+            // `n_sect = 1` (`__TEXT,__text`) with an address before the section
+            // starts; reject any symbol outside its section's `[start, end)`.
+            if addr < sec_start || addr >= sec_end {
+                return None;
+            }
             let mut name = sym.name().ok().filter(|n| !n.is_empty())?;
             if is_macho {
                 name = name.strip_prefix('_').unwrap_or(name);
             }
-            Some((sec_idx, sym.address(), sym.size(), name))
+            let clamped_size = sym.size().min(sec_end.saturating_sub(addr));
+            Some((sec_idx, addr, clamped_size, name))
         })
         .collect();
     raw.sort_by_key(|&(sec_idx, addr, size, _)| (sec_idx.0, addr, std::cmp::Reverse(size)));
