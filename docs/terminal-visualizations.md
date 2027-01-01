@@ -60,6 +60,10 @@ visualizers (`line-plot`, `bar-chart`, `scatter-plot`, `histogram`, `box-plot`,
 (microscope) draw --set scale=2.0 life
 ```
 
+`draw` fits the drawing to the available space using the terminal’s cell dimensions.
+Partial cells get background padding so drawings keep their proportions. Use `draw -i`
+for a larger view with hover and click support.
+
 Stepping, continuing, switching frames/threads, mutating variables (`set`/`call`), or
 reloading views invalidates cached drawings and selection paths before any target memory
 read. `microscope dap` never emits terminal graphics or probe bytes.

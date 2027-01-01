@@ -161,6 +161,17 @@ fmt:
 dev *ARGS="":
     exec ./scripts/dev.sh "$@"
 
+# Build the debug binary and run it with the supplied arguments.
+[group('core')]
+[script]
+run *ARGS:
+    cargo build --quiet --locked --bin microscope
+    bin="${CARGO_TARGET_DIR:-target}/debug/microscope"
+    if [[ "$(uname -s)" == Darwin ]]; then
+        ./scripts/sign.sh --debugger "$bin" >/dev/null
+    fi
+    exec "$bin" "$@"
+
 # Run Rust tests via nextest (pass nextest flags/filters; warms fixtures only when integration tests run).
 [group('focused')]
 [script]

@@ -36,3 +36,30 @@ pub use viewer::{
     ControllerAction, InteractiveController, InteractiveFrame, InteractiveOptions,
     InteractiveOutcome, TerminalGuard, run_interactive_viewer, run_interactive_viewer_with_options,
 };
+
+/// Kitty scales each axis to the requested cell count. Fit in device pixels
+/// first, then extend the background to the next cell boundary. Keeping the
+/// padded dimensions on the scene also keeps mouse coordinates in sync.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "bounded cell counts and raster scale"
+)]
+fn fit_scene(
+    scene: &mut microscope_visual::ResolvedScene,
+    cols: u16,
+    rows: u16,
+    (cw, ch): (f64, f64),
+) -> (u16, u16, f32) {
+    let scale = (f64::from(cols) * cw / scene.width).min(f64::from(rows) * ch / scene.height);
+    let pad = |size: &mut f64, cell: f64, limit: u16| {
+        let cells = (*size * scale / cell).ceil().clamp(1.0, f64::from(limit));
+        *size = cells * cell / scale;
+        cells as u16
+    };
+    (
+        pad(&mut scene.width, cw, cols),
+        pad(&mut scene.height, ch, rows),
+        scale as f32,
+    )
+}

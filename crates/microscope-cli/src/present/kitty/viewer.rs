@@ -79,6 +79,9 @@ pub enum ControllerAction {
 /// Controller trait implemented by interactive terminal views (profiles, telemetry,
 /// debugger visualizers) to decouple domain state from Kitty protocol/TTY I/O.
 pub trait InteractiveController {
+    /// Fit fixed-size drawings to the grid and deliver mouse positions in scene units.
+    const FIT_SCENE: bool = false;
+
     /// Supplies a [`WakeWriter`] so background workers (query pools, run watchers)
     /// can unblock the viewer's `poll()` loop immediately when new data arrives.
     fn set_wake(&mut self, _wake: WakeWriter) {}
@@ -305,6 +308,7 @@ impl Drop for TerminalGuard {
 }
 
 struct WorkerJob {
+    scale: f32,
     job_id: u64,
     key: RenderKey,
     frame: InteractiveFrame,
@@ -335,9 +339,8 @@ impl RenderWorker {
             .spawn(move || {
                 let mut session = RasterSession::new();
                 while let Ok(job) = job_rx.recv() {
-                    let (_, _, scale) = job.key.logical_viewport();
                     let opts = RasterOptions {
-                        scale,
+                        scale: job.scale,
                         ..RasterOptions::default()
                     };
                     let (raster_res, scene) = match job.frame {
@@ -512,11 +515,21 @@ fn dispatch_render_job<C: InteractiveController>(
     next_job_id: &mut u64,
     active_job_id: &mut Option<u64>,
 ) {
+    let (_, _, mut scale) = key.logical_viewport();
     *next_job_id = next_job_id.saturating_add(1);
     let job_id = *next_job_id;
-    if let Ok(Some(frame)) = controller.build_frame(job_id, key) {
+    if let Ok(Some(mut frame)) = controller.build_frame(job_id, key) {
         *active_job_id = Some(job_id);
+        let mut key = key;
+        if C::FIT_SCENE
+            && let InteractiveFrame::Scene(ref mut scene) = frame
+        {
+            let cell = (f64::from(key.cell_w_px), f64::from(key.cell_h_px));
+            (key.cols, key.chart_rows, scale) =
+                super::fit_scene(scene, key.cols, key.chart_rows, cell);
+        }
         worker.send(WorkerJob {
+            scale,
             job_id,
             key,
             frame,
@@ -791,8 +804,19 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
                     ControllerAction::Suspend => need_suspend = true,
                 },
                 TermEvent::Mouse(m) => {
-                    let logical =
-                        map_mouse_to_logical(m, presenter.caps().pixel_mouse, displayed_scene_key);
+                    let logical = if C::FIT_SCENE
+                        && let Some(scene) = &active_scene
+                    {
+                        super::presenter::map_mouse(
+                            m,
+                            presenter.caps().pixel_mouse,
+                            displayed_scene_key,
+                            scene.width,
+                            scene.height,
+                        )
+                    } else {
+                        map_mouse_to_logical(m, presenter.caps().pixel_mouse, displayed_scene_key)
+                    };
                     match controller.on_mouse(m, logical, active_scene.as_ref()) {
                         ControllerAction::None => {}
                         ControllerAction::RedrawStatus => need_redraw_status = true,
@@ -1037,6 +1061,7 @@ mod tests {
             theme: ThemeMode::Dark,
         };
         worker.send(WorkerJob {
+            scale: 2.0,
             job_id: 7,
             key,
             frame: InteractiveFrame::Composite(build_frame(120)),

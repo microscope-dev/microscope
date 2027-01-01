@@ -10,6 +10,8 @@ use microscope_visualizer::{
 use crate::chart::{ChartFrame, host_width, plural, previous};
 
 const MOST: usize = 40;
+const ROW: u32 = 22;
+const MARGINS: u32 = 30;
 const MOST_IN_ORDER: usize = 400;
 
 struct Bar<'a> {
@@ -64,10 +66,17 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         _ => {}
     }
 
-    // A long ranking folds its tail into one bar. A long sequence is cut.
+    let vertical = raw.choice("orientation", &["horizontal", "vertical"])? == Some("vertical");
+    // Reserve a row for Other only if the ranking overflows.
+    let rows = (ctx.height.saturating_sub(MARGINS) / ROW).max(2) as usize;
+    let limit = if !vertical && sorted.len() > rows {
+        MOST.min(rows - 1)
+    } else {
+        MOST
+    };
     let (mut other, mut cut) = (None, 0);
-    if order == "value" && sorted.len() > MOST {
-        let rest = sorted.split_off(MOST);
+    if order == "value" && sorted.len() > limit {
+        let rest = sorted.split_off(limit);
         other = Some(Rest {
             count: rest.len(),
             total: Total::of(rest.iter().map(|bar| &bar.raw)),
@@ -84,10 +93,11 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             .chain(before.values().copied())
             .filter(|v| v.is_finite())
     };
-    let lo = known().fold(0.0, f64::min);
+    let mut lo = known().fold(0.0, f64::min);
     let mut hi = known().fold(0.0, f64::max);
     if let Some(other) = &other {
-        hi = f64::max(hi, other.total.number());
+        lo = lo.min(other.total.number());
+        hi = hi.max(other.total.number());
     }
     if lo == hi {
         hi = 1.0;
@@ -102,7 +112,6 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         other: other.as_ref(),
         ctx,
     };
-    let vertical = raw.choice("orientation", &["horizontal", "vertical"])? == Some("vertical");
     let mut d = if vertical {
         chart.vertical()
     } else {
@@ -135,7 +144,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     );
     if let Some(other) = &other {
         caption.push(format!(
-            "top {MOST} + Other ({} more, total {})",
+            "top {limit} + Other ({} more, total {})",
             other.count, other.total
         ));
     }
@@ -212,16 +221,14 @@ impl Chart<'_, '_> {
     }
 
     fn horizontal(&self) -> Drawing {
-        const ROW: f64 = 22.0;
         let theme = &self.ctx.theme;
         let items = self.items();
-        let label_width = self
-            .shown
+        let label_width = items
             .iter()
             .map(|bar| len(&bar.label) as f64 * 6.4 + 8.0)
             .fold(48.0, f64::max)
             .min(180.0);
-        let height = 30.0 + items.len() as f64 * ROW;
+        let height = f64::from(MARGINS) + items.len() as f64 * f64::from(ROW);
         let frame = ChartFrame::new(self.width, height, label_width + 8.0, 72.0, 4.0, 22.0);
         let to_x = |v: f64| frame.to_x(&self.axis, v);
 
@@ -237,7 +244,7 @@ impl Chart<'_, '_> {
 
         let zero = to_x(0.0);
         for (k, bar) in items.into_iter().enumerate() {
-            let y = 8.0 + k as f64 * ROW;
+            let y = 8.0 + k as f64 * f64::from(ROW);
             let end = if bar.value.is_finite() {
                 to_x(bar.value)
             } else {

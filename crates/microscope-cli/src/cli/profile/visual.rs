@@ -381,8 +381,8 @@ pub fn try_render_inline(prepared: &PreparedProfile, args: &ReportArgs) -> Resul
 
     let outcome = render_inline_to_terminal(
         desired_logical_height,
-        |caps: &TerminalCaps, geom: InlineGeometry| {
-            rasterize_profile_tree(&tree, has_base, use_tree, focus, caps.theme, geom)
+        |caps: &TerminalCaps, geom: &mut InlineGeometry| {
+            rasterize_profile_tree(&tree, has_base, use_tree, focus, caps.theme, *geom)
         },
     )?;
 
@@ -510,6 +510,7 @@ mod tests {
         let tree = build_profile_tree(&prepared, &w.report);
         assert!(!tree.frames.is_empty());
         let geom = InlineGeometry {
+            cell_px: (18.0, 36.0),
             logical_width: 900.0,
             logical_height: 360.0,
             scale: 2.0,

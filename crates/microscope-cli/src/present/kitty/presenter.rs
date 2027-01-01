@@ -130,6 +130,16 @@ pub fn map_mouse_to_logical(
     key: RenderKey,
 ) -> Option<(f64, f64)> {
     let (logical_w, logical_h, _) = key.logical_viewport();
+    map_mouse(ev, pixel_mouse, key, logical_w, logical_h)
+}
+
+pub(super) fn map_mouse(
+    ev: MouseEvent,
+    pixel_mouse: bool,
+    key: RenderKey,
+    logical_w: f64,
+    logical_h: f64,
+) -> Option<(f64, f64)> {
     let chart_dev_height = f64::from(key.chart_rows) * f64::from(key.cell_h_px.max(1));
     let chart_dev_width = f64::from(key.cols) * f64::from(key.cell_w_px.max(1));
     if chart_dev_width <= 0.0 || chart_dev_height <= 0.0 {

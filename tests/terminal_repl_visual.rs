@@ -712,6 +712,9 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
     );
     let gen1_placement = new_placement_since(&term, &before_life1).expect("gen1 placement");
     assert_valid_rgba8_placement(&gen1_placement, "life gen 1");
+    // The 408px board gets 6px of padding to fill 46 columns.
+    assert_eq!((gen1_placement.cols, gen1_placement.rows), (46, 17));
+    assert_eq!((gen1_placement.width, gen1_placement.height), (414, 306));
     let gen1_rgba = gen1_placement.rgba;
 
     // 2. Hostile trapping WASM visualizer falls back cleanly to variable text summary.
@@ -744,10 +747,12 @@ fn repl_life_cells_interactive_hit_marker_controls_diff_and_stale_invalidation()
         term.screen_text()
     );
 
-    // Chart area occupies cols x (rows - 2) device pixels; cells scene is 384 x 288 logical.
-    let chart_dev_w = f32::from(cols) * f32::from(cell_w);
-    let chart_dev_h = f32::from(rows - 2) * f32::from(cell_h);
-    let to_dev = |sx: f32, sy: f32| (sx / 384.0 * chart_dev_w, sy / 288.0 * chart_dev_h);
+    // The 384 x 288 scene occupies 624 x 468 pixels plus 6px of right padding.
+    let placement = &term.placements()[0];
+    assert_eq!((placement.cols, placement.rows), (70, 26));
+    assert_eq!((placement.width, placement.height), (630, 468));
+    let scale = f32::from(rows - 2) * f32::from(cell_h) / 288.0;
+    let to_dev = |sx: f32, sy: f32| (sx * scale, sy * scale);
 
     // Click cell (31, 20) center = (31*6 + 3, 20*6 + 3) = (189, 123).
     let (cell_x, cell_y) = to_dev(189.0, 123.0);

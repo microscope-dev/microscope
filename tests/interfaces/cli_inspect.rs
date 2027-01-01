@@ -9,6 +9,22 @@ use crate::cli::{
 use crate::support;
 
 #[test]
+fn draw_chess_board_reads_piece_and_turn_enums() {
+    let stdout = batch(
+        &["build/test-programs/chess"],
+        &[
+            "break tests/fixtures/rust/chess/main.rs:173",
+            "run",
+            "draw board",
+        ],
+    );
+    assert!(
+        stdout.contains("board (chess-board): Black to move"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn command_errors_show_the_usage_or_the_reason() {
     let (stdout, stderr) = piped(
         &[BASIC],

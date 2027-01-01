@@ -51,6 +51,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let block_height = grid_height + 38.0;
     let width = host_width(ctx, 1600.0);
     let across = (((width - 8.0) / block_width).floor() as usize).max(1);
+    let width = width.min(8.0 + words.len().min(across) as f64 * block_width);
     let single = values.count().is_none();
     let height = 6.0 + words.len().div_ceil(across) as f64 * block_height;
 
@@ -159,7 +160,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         caption.push(diff_caption(changes, "bit", "bits", ", outlined"));
     }
     Ok(Drawing {
-        width: (width as u32).max(1),
+        width: width.ceil() as u32,
         height: (height.ceil() as u32).max(1),
         caption: Some(caption.join(", ")),
         marks,

@@ -190,13 +190,11 @@ pub fn try_render_inline_projection(
     if !inline_tty_preflight() {
         return Ok(false);
     }
-    let clamped_rows = desired_rows.clamp(4, INLINE_MAX_LEVELS);
     #[expect(clippy::cast_precision_loss, reason = "clamped_rows <= 22")]
-    let desired_h = (clamped_rows as f64).mul_add(LEVEL_HEIGHT, 48.0);
-    let outcome =
-        render_inline_to_terminal(desired_h, |caps: &TerminalCaps, geom: InlineGeometry| {
-            rasterize_projection(projection, fields, data, options, caps.theme, geom)
-        })?;
+    let desired_h = (desired_rows.clamp(4, INLINE_MAX_LEVELS) as f64).mul_add(LEVEL_HEIGHT, 48.0);
+    let outcome = render_inline_to_terminal(desired_h, |caps, geom| {
+        rasterize_projection(projection, fields, data, options, caps.theme, *geom)
+    })?;
     Ok(outcome == InlineOutcome::Rendered)
 }
 
@@ -1384,10 +1382,6 @@ pub fn handle_traces_visual_or_selection(
 }
 
 /// Handles `--selection-json` or `--visual` for `microscope logs`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatches logs across --selection-json, inline, and interactive live-tail follow modes"
-)]
 pub fn handle_logs_visual_or_selection(
     target: &QueryTarget,
     window: (i64, i64),
@@ -1435,26 +1429,23 @@ pub fn handle_logs_visual_or_selection(
             }
             VisualMode::Interactive => {
                 if inline_tty_preflight() {
-                    let max_initial_ts = logs
+                    let follow_from_ns = logs
                         .iter()
                         .map(|l| l.ts_ns)
                         .max()
-                        .and_then(|ns| i64::try_from(ns).ok());
-                    let mut ctrl = TelemetryVisualController::new(
-                        target.clone(),
-                        TelemetryView::Logs {
-                            buffer: LiveTailBuffer::from_initial(DEFAULT_LIVE_TAIL_CAPACITY, logs),
-                            selected: sel_idx,
-                            scope_interval: interval,
-                            scroll_px: 0.0,
-                        },
-                    )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        .and_then(|ns| i64::try_from(ns).ok())
+                        .unwrap_or(from_ns);
+                    let view = TelemetryView::Logs {
+                        buffer: LiveTailBuffer::from_initial(DEFAULT_LIVE_TAIL_CAPACITY, logs),
+                        selected: sel_idx,
+                        scope_interval: interval,
+                        scroll_px: 0.0,
+                    };
+                    let mut ctrl = TelemetryVisualController::new(target.clone(), view)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
                     if let Some(sql) = follow_sql {
-                        let follow_from_ns = max_initial_ts.unwrap_or(from_ns);
                         let (tx, rx) = mpsc::channel::<LogItem>();
-                        let follow_target = target.clone();
-                        let sql_owned = sql.to_owned();
+                        let (follow_target, sql_owned) = (target.clone(), sql.to_owned());
                         let _ = std::thread::Builder::new()
                             .name("microscope-logs-tail".to_owned())
                             .spawn(move || {

@@ -564,6 +564,44 @@ prop_state_machine! {
 }
 
 #[test]
+fn fit_drawing_in_device_pixels_and_pad_partial_cells() {
+    let mut scene = microscope_visual::ResolvedScene {
+        width: 320.0,
+        height: 320.0,
+        background: microscope_visual::Color::Rgb(0, 0, 0),
+        caption: None,
+        time_axis: None,
+        bands: None,
+        shapes: Vec::new(),
+    };
+    for (cols, rows, cell, expected, pixels) in [
+        (112, 13, (13.0, 24.0), (24, 13), 312.0),
+        (112, 13, (26.0, 48.0), (24, 13), 624.0),
+        (16, 20, (9.0, 18.0), (16, 8), 144.0),
+        (80, 1, (9.0, 18.0), (2, 1), 18.0),
+    ] {
+        let (w, h, scale) = super::fit_scene(&mut scene, cols, rows, cell);
+        assert_eq!((w, h), expected);
+        assert!(scale.mul_add(320.0, -pixels).abs() < 0.01);
+    }
+
+    // A 98px flame graph needs six 18px rows without stretching the text.
+    scene.width = 612.0;
+    scene.height = 98.0;
+    let (cols, rows, scale) = super::fit_scene(&mut scene, 68, 17, (9.0, 18.0));
+    assert_eq!((cols, rows), (68, 6));
+    let image = microscope_visual::rasterize_scene(
+        &scene,
+        microscope_visual::RasterOptions {
+            scale,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((image.width, image.height), (612, 108));
+}
+
+#[test]
 fn apc_chunk_boundaries_ws_row_clamping_and_sanitization_table() {
     // 1. APC chunk boundary table: 0, 1, 3071, 3072, 3073, 6144 raw bytes
     let chunk_cases: &[(usize, usize)] = &[

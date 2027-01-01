@@ -344,6 +344,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             lx + 14.0,
             ly + 7.0,
         ));
+        lx += 64.0;
     }
 
     let kind = if diverging {
@@ -372,7 +373,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         caption.push(diff_caption(changes, "", "", ""));
     }
     Ok(Drawing {
-        width: width as u32,
+        width: width.min((left + grid_width + 12.0).max(lx)).ceil() as u32,
         height: (ly + 30.0).ceil() as u32,
         caption: Some(caption.join(", ")),
         marks,
