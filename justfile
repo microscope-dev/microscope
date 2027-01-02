@@ -384,30 +384,21 @@ build-static PROFILE="debug" *ARGS: web-build
     ! (readelf -lW "$binary" | grep -q INTERP || readelf -dW "$binary" | grep -q NEEDED) || { echo "error: $binary links dynamically" >&2; exit 1; }
     echo "$binary (static-PIE, musl $MICROSCOPE_MUSL_VERSION)"
 
-# Build a release `microscope` binary with the embedded web UI.
+# Build a release `microscope` binary with the embedded web UI (signed standalone binary on macOS).
 [group('core')]
 [script]
 build-release *ARGS: web-build
-    cargo build --release --locked --bin microscope "$@"
     if [[ "$(uname -s)" == Darwin ]]; then
-        ./scripts/sign.sh --debugger ./target/release/microscope >/dev/null
+        export DUCKDB_STATIC=1
+        export DUCKDB_LIB_DIR="$MICROSCOPE_DUCKDB_STATIC_LIB_DIR"
+        export DUCKDB_INCLUDE_DIR="$MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR"
+        cargo build --release --locked --bin microscope "$@"
+        binary="target/release/microscope"
+        ./scripts/finalize-macos-binary.sh "$binary"
+        echo "$binary (aarch64-apple-darwin release, signed, Apple-system dylibs only)"
+    else
+        cargo build --release --locked --bin microscope "$@"
     fi
-
-# Build a stripped, signed release binary on macOS arm64 and audit that only Apple system dylibs are linked.
-[group('core')]
-[script]
-build-release-macos *ARGS: web-build
-    if [[ "$(uname -s)" != Darwin ]]; then
-        echo "error: build-release-macos must run on macOS" >&2
-        exit 1
-    fi
-    export DUCKDB_STATIC=1
-    export DUCKDB_LIB_DIR="$MICROSCOPE_DUCKDB_STATIC_LIB_DIR"
-    export DUCKDB_INCLUDE_DIR="$MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR"
-    cargo build --release --locked --bin microscope "$@"
-    binary="target/release/microscope"
-    ./scripts/finalize-macos-binary.sh "$binary"
-    echo "$binary (aarch64-apple-darwin release, signed, Apple-system dylibs only)"
 
 [private]
 audit-bin PROFILE="release": (build-static PROFILE)

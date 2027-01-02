@@ -16,7 +16,7 @@ All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`
 | `just fmt` | Format all Rust (`workspace`, `fuzz/`, `sdk/rust-probes/`) and web TypeScript/JSON files. |
 | `just dev` | Enter the Nix shell (`MICROSCOPE_SHELL=core`, `web`, `compiler-matrix`, or `rust-matrix` for specialized shells). |
 
-Focused recipes: `just test [FILTER]`, `just build-release-macos`, `just web [dev|lint|test|e2e|e2e-cloud|props|wasm]`, `just fuzz <TARGET|replay>`, `just tool <bench|bench-smoke|compiler-matrix|rust-matrix|unwind-oracle|dump|...>`. For macOS release packaging (`.tar.gz` + `.pkg` + optional notarization), run `./scripts/package-macos.sh`.
+Focused recipes: `just test [FILTER]`, `just build-release`, `just web [dev|lint|test|e2e|e2e-cloud|props|wasm]`, `just fuzz <TARGET|replay>`, `just tool <bench|bench-smoke|compiler-matrix|rust-matrix|unwind-oracle|dump|...>`. For macOS release packaging (`.tar.gz` + `.pkg` + optional notarization), run `./scripts/package-macos.sh`.
 
 After changing the dev shell (`flake.nix`, `flake.lock`, `bench/corpus/`, or tokio fixture lockfiles), run `just cache-push` with `CACHIX_AUTH_TOKEN` set so Amp orb setup stays green.
 
