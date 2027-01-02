@@ -1,4 +1,14 @@
-```microscope-view-example
+# Views & visualizers
+
+Microscope lets you customize how your own data types appear in the debugger, web UI, and terminal using `.views` files and WebAssembly visualizers.
+
+## Custom type views (`.views`)
+
+A `.views` file tells Microscope how to format a type's summary and children without running code inside the target process. Place `.views` files in `.microscope/views/` (loaded automatically) or pass `--views FILE` / `--views-dir DIR` to `microscope debug`.
+
+Example (`intvec.views`):
+
+```text
 microscope-views 1
 
 view c intvec {
@@ -6,91 +16,48 @@ view c intvec {
     show sequence(n) for i in range(n) => data[i]
     field capacity = cap
 }
----
-v => len=3 [10, 20, 30]
-v => children: [0] = 10, [1] = 20, [2] = 30, capacity = 4, [raw]
-none => len=0 []
-bad => problem: check `n <= cap` failed: `n` is 9, `cap` is 4
 ```
 
-```microscope-view-example
-microscope-views 1
-view c++ app::**::Pair<T, N> {
-    show sequence(N) for i in range(N) => items[i]
-}
----
-p => len=3 [2, 3, 4]
-p => children: [0] = 2, [1] = 3, [2] = 4, [raw]
+Views support sequences, maps, text buffers, tagged unions (`match`), linked lists (`list`), binary trees (`inorder`), and extensions (`extend`) across C, C++, Rust, Go, Zig, and Python types.
+
+Check which views bind to a binary's types, or explain why a view did or did not match a specific type:
+
+```sh
+microscope debug views check ./target/debug/my-app
+microscope debug views explain ./target/debug/my-app "app::Point"
 ```
 
-```microscope-view-example
-microscope-views 1
-view c str_t {
-    show text(p, len)
-}
-view rust alloc::**::Box<T> {
-    show value(*inner(self))
-}
----
-s => "hello"
-b => 42
+Replay recorded view kernel runs in CI without launching the target program:
+
+```sh
+microscope debug views replay ./views-recording.json
 ```
 
-```microscope-view-example
-microscope-views 1
-view c tagged {
-    show match kind {
-        0 => empty("None")
-        1 => value(value)
-    }
-}
----
-nothing => None
-something => 7
-strange => problem: `kind` is 5, which no arm of the match names
+## WebAssembly visualizers
+
+When text summaries are not enough (for example, 2D grids, trees, waveforms, or 3D meshes), write a standalone WebAssembly visualizer. Visualizers run inside a sandboxed `wasmi` runtime with zero host imports.
+
+Scaffold a new Rust visualizer (created in `.microscope/views` by default):
+
+```sh
+microscope visualizer new my-grid
 ```
 
-```microscope-view-example
-microscope-views 1
-view c list {
-    show sequence(count) for x in list(head, p => p->next) => x->value
-}
----
-three => len=3 [1, 2, 3]
-short => problem: the view declares 5 elements and generates 3
+Build the `.wasm` module and verify it has zero imports:
+
+```sh
+microscope visualizer build .microscope/views/my-grid
 ```
 
-```microscope-view-example
-microscope-views 1
-view c tree {
-    show map(count) for x in inorder(root, p => p->left, p => p->right)
-        => x->key : x->value
-}
----
-balanced => len=3 {1: 10, 2: 20, 3: 30}
-balanced => children: 1: 10, 2: 20, 3: 30, [raw]
+Rebuild on save with a live-reloading browser preview:
+
+```sh
+microscope visualizer watch .microscope/views/my-grid
 ```
 
-```microscope-view-example
-microscope-views 1
-extend c tagged {
-    hide value
-    format kind as hex
-    field next_kind = kind + 1
-}
----
-something => {kind: 0x1}
-something => children: kind = 0x1, next_kind = 2, [raw]
-```
+In CI, pass `--check` to `build` to verify a checked-in `.wasm` matches the source byte-for-byte, or `--once` to `watch` to run a single `wasmi` validation draw and exit:
 
-```microscope-view-example
-microscope-views 1
-view python app::Point {
-    show record { x = self.x, y = self.y }
-    summary "Point({self.x}, {self.y})"
-}
----
-point => Point(3, 4)
-point => children: x = 3, y = 4, [raw]
-gone => problem: the `app.Point` has no attribute `x`
+```sh
+microscope visualizer build --check .microscope/views/my-grid
+microscope visualizer watch --once .microscope/views/my-grid
 ```

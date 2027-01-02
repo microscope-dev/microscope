@@ -8,7 +8,7 @@ use super::number::{Exact, Float};
 use super::syntax::Expression;
 use microscope_core::{FloatValue, IntegerValue, ScalarValue, VariableState, VariableValue};
 
-const REFERENCE: &str = include_str!("../../../../docs/expressions.md");
+const REFERENCE: &str = include_str!("examples.txt");
 
 struct Row<'text> {
     line: usize,
@@ -184,7 +184,7 @@ fn every_example_in_the_reference_holds() {
     assert!(rows.len() > 50, "the reference's examples were found");
     let mut failures = Vec::new();
     for row in rows {
-        let context = format!("docs/expressions.md:{}: `{}`", row.line, row.expression);
+        let context = format!("examples.txt:{}: `{}`", row.line, row.expression);
         if let Some(normal) = row.outcome.strip_prefix("reads as ") {
             let normal = code(normal).unwrap_or_else(|| panic!("{context}: malformed outcome"));
             match Expression::parse(row.expression) {

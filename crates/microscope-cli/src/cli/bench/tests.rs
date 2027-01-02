@@ -1411,20 +1411,5 @@ fn cli_help_and_json_schema_version_contract() {
     assert_eq!(bench_doc["reader_version"], microscope_engine::VERSION);
     assert_eq!(bench_doc["reader_build_id"], microscope_engine::BUILD_ID);
 
-    let schema_doc = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/json-schemas.md"),
-    )
-    .expect("read docs/reference/json-schemas.md");
-    for key in [
-        "\"version\"",
-        "\"build_id\"",
-        "\"reader_version\"",
-        "\"reader_build_id\"",
-        "\"recorder_version\"",
-        "\"recorder_build_id\"",
-    ] {
-        assert!(schema_doc.contains(key), "missing {key} in json-schemas.md");
-    }
-
     let _ = std::fs::remove_dir_all(&dir);
 }

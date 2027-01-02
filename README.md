@@ -15,7 +15,7 @@ It combines interactive debugging, core-dump analysis, sampling profiling, sysca
 
 - **Platforms:**
   - **Linux `x86-64`:** Kernel 5.15+ with BTF is required for eBPF profiling and non-stopping syscall tracing; `ptrace` is available as an unprivileged fallback on local dev machines only (`ptrace` is not safe in production).
-  - **macOS Apple Silicon (`arm64`):** macOS 26 and 27 (officially supported) and macOS 15 (best-effort). Uses native Mach debugging, Mach-O / `.dSYM` / `dyld_shared_cache` debug info, suspend-and-copy profiling, and stub-breakpoint syscall tracing (local development; see [docs/macos.md](docs/macos.md) for signing and entitlement details).
+  - **macOS Apple Silicon (`arm64`):** macOS 26 and 27 (officially supported) and macOS 15 (best-effort). Uses native Mach debugging, Mach-O / `.dSYM` / `dyld_shared_cache` debug info, suspend-and-copy profiling, and stub-breakpoint syscall tracing (local development; see [docs/install.md](docs/install.md) for signing and entitlement details).
 - **Interfaces:** CLI REPL, built-in web UI (`microscope web`), and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
 - **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig (0.17), Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
 
@@ -44,11 +44,7 @@ Development uses a pinned Nix shell (`./scripts/dev.sh`) and [`just`](https://gi
 just build-release
 ```
 
-This builds `./target/release/microscope`. On macOS, sign a plain `cargo build` binary with `./scripts/sign.sh --debugger ./target/release/microscope` for PID attach and Mach debugging, or build a standalone signed release binary (static DuckDB, embedded web UI, Apple system dylibs only):
-
-```sh
-just build-release-macos
-```
+This builds `./target/release/microscope` (including static DuckDB, embedded web UI, and code signing on macOS).
 
 On Linux, to build a static `musl` binary instead:
 

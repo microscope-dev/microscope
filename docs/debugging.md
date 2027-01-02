@@ -1,76 +1,72 @@
 # Debugging
 
-`microscope debug` debugs native executables (C, C++, Rust, Go, Zig) and interpreted runtimes (Python 3.12+, Node.js) from an interactive prompt, a browser UI, or a batch script.
+`microscope debug` debugs a launched program, a running process, or a core dump from an interactive REPL, a script, or the browser UI.
 
 ## Starting a session
 
+Launch a program with arguments:
+
 ```sh
-microscope debug ./server -- --port 8080
-microscope debug --attach 1234
-microscope debug --core core.1234
-microscope debug --web ./server -- --port 8080
+microscope debug ./target/debug/my-app -- --port 8080
 ```
 
-To debug a Python or Node.js script, launch the interpreter or attach to a running process:
+Attach to a running process by PID or name, or open a core dump:
 
 ```sh
-microscope debug python3 -- app.py
-microscope debug --attach 1234
+microscope debug --attach 12345
+microscope debug --core core.12345 ./target/debug/my-app
 ```
 
-You can also define named `[[launch]]` configurations in `.microscope/config.toml` and trust the project once with `microscope config trust`:
+Follow child processes (forks/execs) or open the web debugger:
 
 ```sh
-microscope debug --launch server
+microscope debug --follow ./my-launcher
+microscope debug --web ./target/debug/my-app
 ```
 
-## Breakpoints, watchpoints, and stepping
-
-At the prompt, type `help` or `help COMMAND` for full syntax. The most common commands:
-
-- `break main`, `break app.py:42`, `tbreak file.c:18` — set a breakpoint (or one-shot breakpoint).
-- `break app.py:42 if total > 100` — stop only when the condition is true.
-- `break app.py:42 log "total={total}"` — log without stopping.
-- `rbreak ^parse_` — set breakpoints on every function matching a regex.
-- `watch expr` — break when a memory location is written.
-- `run`, `continue`, `next`, `step`, `finish` — start, resume, and step execution.
-- `breakpoints`, `delete 1` — list or remove breakpoints.
-
-For Python programs, conditions are evaluated with Python's own rules inside the stopped frame, and breakpoints have near-zero overhead on lines that do not match.
-
-## Inspecting state
-
-- `backtrace` (`bt`) and `frame N` — inspect the call stack and switch frames.
-- `locals` and `print expr` — inspect local variables and evaluate expressions (see [Expressions](/expressions) and [Views](/views)).
-- `tasks` — list goroutines, Tokio tasks, or Python `asyncio` tasks (Python 3.14+).
-- `catch` and `handle` — stop on language exceptions/panics or configure per-signal stop/pass behavior. Signals the target ignores (such as `SIGPIPE`) are passed through without stopping unless overridden with `handle`.
-
-## Multi-process debugging
-
-Use `--follow` to control which child processes started by the target are debugged alongside it:
+Stop immediately at the program entry point before `main` when launching with `--web`:
 
 ```sh
-microscope debug --follow all ./supervisor
-microscope debug --follow 'py*' ./runner
+microscope debug --web --stop-at-entry ./target/debug/my-app
 ```
 
-Valid modes are `auto`, `all`, `none`, or a filename glob pattern.
+## Common REPL commands
 
-## Batch mode and exit codes
-
-Pass `--batch` with `-e` / `--eval` or `-s` / `--script` (or commands on stdin) to run non-interactively:
-
-```sh
-microscope debug --batch -e 'break main' -e run -e backtrace ./server
-microscope debug --batch --json -e run -e 'print config' ./server
+```text
+(microscope) break main.rs:141          # set a breakpoint by file:line or symbol
+(microscope) break search if count > 10 # conditional breakpoint
+(microscope) watch counter              # hardware watchpoint on a variable
+(microscope) run                        # start or restart the program
+(microscope) continue                   # resume execution
+(microscope) next                       # step over one source line
+(microscope) step                       # step into a call
+(microscope) finish                     # run until the current function returns
+(microscope) backtrace                  # print the call stack
+(microscope) frame 2                    # select stack frame 2
+(microscope) locals                     # print local variables in the current frame
+(microscope) print search_result        # evaluate an expression
+(microscope) print/x flags              # format an integer in hexadecimal
+(microscope) threads                    # list threads
+(microscope) catch rust-panic on        # stop on language exceptions or panics
+(microscope) quit                       # exit the debugger
 ```
 
-In `--batch` mode, Microscope stops at the first failing command. If the debugged program runs to exit, `microscope debug --batch` propagates its exit code, or returns `128 + N` when terminated by signal `N`.
+When attaching to a running process, language exception and panic stops start off by default so that killing the debugger never leaves traps behind in the target. Use `catch` to opt in after attaching.
 
-## Core dumps
+## Batch and scripted debugging
 
-Open ELF or Mach-O (`MH_CORE`) core dumps with `--core`. When inspecting a dump taken on another machine, pass `--sysroot`, `--module-path`, `--debug-dir`, or `--source-map` so Microscope can resolve modules and source files:
+Run commands non-interactively with `--eval` (`-e`), `--script` (`-s`), `--batch`, and `--json`:
 
 ```sh
-microscope debug --core core.1234 --sysroot /srv/rootfs --debug-dir /srv/debug
+microscope debug --batch -e "break main" -e "run" -e "backtrace" ./my-app
+microscope debug --batch --json -s inspect.dbg --core core.12345 ./my-app
+```
+
+## Symbols and source paths
+
+When debugging stripped binaries or builds from another machine, pass extra symbol paths or rewrite source paths:
+
+```sh
+microscope debug --debug-dir /srv/symbols --source-map /build/src=/home/me/src ./my-app
+microscope debug --sysroot /mnt/rootfs --core core.12345 ./my-app
 ```

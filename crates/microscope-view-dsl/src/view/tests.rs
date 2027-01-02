@@ -1119,7 +1119,7 @@ fn example_outcome(views: &ViewSet, name: &str, outcome: &str) -> String {
 
 #[test]
 fn every_example_in_the_views_reference_holds() {
-    const REFERENCE: &str = include_str!("../../../../docs/views.md");
+    const REFERENCE: &str = include_str!("examples.txt");
     let mut failures = Vec::new();
     let mut blocks = 0;
     let mut rows = 0;
@@ -1153,7 +1153,7 @@ fn every_example_in_the_views_reference_holds() {
             rows += 1;
             let (name, expected) = row
                 .split_once(" => ")
-                .unwrap_or_else(|| panic!("docs/views.md:{line}: `{row}` has no ` => `"));
+                .unwrap_or_else(|| panic!("examples.txt:{line}: `{row}` has no ` => `"));
             let actual = if name == "file" {
                 let errors = parsed
                     .errors
@@ -1177,7 +1177,7 @@ fn every_example_in_the_views_reference_holds() {
 
             if actual != expected {
                 failures.push(format!(
-                    "docs/views.md:{line}: `{name}`\n    expected {expected}\n    actual   {actual}"
+                    "examples.txt:{line}: `{name}`\n    expected {expected}\n    actual   {actual}"
                 ));
             }
         }

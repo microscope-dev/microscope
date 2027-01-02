@@ -1,90 +1,90 @@
 # Profiling
 
-`microscope record` samples a program from outside it and writes a `.usprof` capture. `microscope profile` analyzes recordings in the terminal, and `microscope web` opens flame graphs and timelines in the browser.
+Use `microscope record` to capture a `.usprof` profile from outside a program, and `microscope profile` to inspect or diff it.
 
 ## Recording
 
-Launch a program or attach to a running process by PID or name:
+Profile a command from start to finish and print a summary when it exits:
 
 ```sh
-microscope record -o out.usprof --report -- ./program arg1
-microscope record --attach 1234 --duration 30s
-microscope record --repeat 5 -o merged.usprof -- ./benchmark
+microscope record --report -o app.usprof -- ./my-app --work 1000
 ```
 
-Choose a preset with `--preset`:
-
-| Preset | Rate | Stack copy | Off-CPU | Syscalls | Budget |
-| --- | --- | --- | --- | --- | --- |
-| `prod` | 49 Hz | auto | off | counts | 1% CPU |
-| `dev` (default) | 999 Hz | deep | on | counts | none |
-| `max` | 9999 Hz | deep | on | full | none |
-
-Override individual settings with `--rate`, `--off-cpu on|off`, `--kernel-stacks`, `--event`, `--period`, `--snapshots`, `--function`, or `--set record.stack-bytes=32768`.
-
-### Events and kernel stacks
-
-Sample CPU time, hardware PMU events, page faults, or top-down pipeline slots (Linux):
+Attach to a running process for 30 seconds without stopping it:
 
 ```sh
-microscope record --event cpu-clock -- ./program
-microscope record --event cycles,instructions,branch-misses -- ./program
-microscope record --event page-faults -- ./program
-microscope record --kernel-stacks -- ./program
+microscope record --attach 12345 --duration 30s -o prod.usprof
 ```
 
-`--kernel-stacks` requires `CAP_BPF` and `CAP_PERFMON` (or `CAP_SYS_ADMIN`) on Linux.
-
-### System calls
-
-Control syscall capture with `--syscalls off|sampled|counts|calls|full` and filter with `--syscall-filter`:
+Pin the program to specific CPUs, repeat short commands, or record hardware counters:
 
 ```sh
-microscope record --syscalls calls --syscall-filter 'trace=%net,openat status=failed' -- ./program
-microscope record --syscalls calls --print-syscalls -- ./program
+microscope record --cpu 2 --repeat 5s -o cpu.usprof -- ./short-job
+microscope record --event cycles,cache-misses,branch-misses -o hw.usprof -- ./my-app
 ```
 
-On Linux, kernel syscall tracing uses eBPF (`CAP_BPF` + `CAP_PERFMON`); without those capabilities, `--syscalls sampled` samples blocking syscalls via `/proc` without stopping the target, or `--allow-stopping` uses `ptrace` (disallowed under `--preset prod`). On macOS, see [macOS](/macos).
-
-### Flight-recorder windows and continuous segments
-
-Keep a rolling ring window or write time-sliced segments to a directory:
+Capture off-CPU wait time (`on`/`off`) or system calls (`sampled`, `counts`, `calls`, `full`) alongside CPU samples:
 
 ```sh
-microscope record --window 30s --save-on-slow 100ms -o slow.usprof -- ./server
-microscope record --preset prod --continuous profiles/ --attach server
+microscope record --off-cpu on -o waits.usprof -- ./my-server
+microscope record --syscalls calls --syscall-filter read,write,futex -o sys.usprof -- ./my-server
 ```
 
-Send `SIGUSR2` to `microscope record` to flush the current window or rotate a segment early.
-
-### Deferred symbolization
-
-When production hosts lack debug info, record build IDs and addresses with `--symbolize later` and symbolize elsewhere:
+For long-running services, keep a rolling ring window or continuous segments:
 
 ```sh
-microscope record --symbolize later -o raw.usprof -- ./server
-microscope profile symbolize raw.usprof -o symbolized.usprof --debug-dir /srv/debug --debuginfod
+microscope record --attach my-server --window 60s -o latest.usprof
+microscope record --attach my-server --continuous ./profiles
 ```
 
-## Analyzing and comparing profiles
-
-Summarize a `.usprof` file, a `--continuous` directory, or the latest `microscope run`:
+When recording on a host without debug info, defer symbolization and symbolize later on a machine that has the binaries:
 
 ```sh
-microscope profile out.usprof
-microscope profile out.usprof --tree --focus parse_request
-microscope profile out.usprof --stacks native --lines
-microscope profile out.usprof --waits
-microscope profile out.usprof --syscalls --summary
-microscope profile out.usprof --disassemble hot_loop
+microscope record --symbolize later -o raw.usprof -- ./my-app
+microscope profile symbolize raw.usprof -o symbolized.usprof
 ```
 
-Stack shaping flags compose in order: `--stacks code|tasks|native`, `--fold-inlines`, `--invert`, `--merge SYMBOL`, `--drop SYMBOL`, `--collapse SYMBOL`, and `--collapse-recursion`.
+## Inspecting profiles
 
-Compare two recordings with `--base`, or export to `pprof`:
+Print top functions, a hierarchical call tree, or focus on one symbol:
 
 ```sh
-microscope profile --base before.usprof after.usprof
-microscope profile out.usprof --pprof out.pb.gz
-microscope web before.usprof after.usprof
+microscope profile app.usprof
+microscope profile app.usprof --tree --min-percent 1 --max-depth 6
+microscope profile app.usprof --focus parse_request --tree
 ```
+
+Show off-CPU waits or syscalls recorded in the file:
+
+```sh
+microscope profile waits.usprof --waits
+microscope profile sys.usprof --syscalls
+```
+
+Disassemble a hot function with sample counts per instruction:
+
+```sh
+microscope profile app.usprof --disassemble hot_loop
+```
+
+## Comparing two profiles
+
+Pass `--base` to see where time increased or decreased between two recordings:
+
+```sh
+microscope profile after.usprof --base before.usprof
+microscope profile after.usprof --base before.usprof --tree
+microscope profile after.usprof --base before.usprof --disassemble hot_loop
+```
+
+## Exporting and viewing
+
+Export to gzipped `pprof` protobuf, emit JSON, or open the web UI:
+
+```sh
+microscope profile app.usprof --pprof app.pb.gz
+microscope profile app.usprof --json
+microscope web app.usprof
+```
+
+You can also open a profile directly in a Kitty-capable terminal with `--visual inline` or `--visual interactive` (see [Web UI & terminal visuals](/ui)).

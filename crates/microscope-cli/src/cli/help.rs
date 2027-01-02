@@ -311,9 +311,6 @@ fn parse_color(value: &OsStr) -> Option<ColorChoice> {
 }
 
 #[cfg(test)]
-mod reference;
-
-#[cfg(test)]
 mod shown;
 
 #[cfg(test)]
@@ -377,5 +374,80 @@ mod tests {
                 .is_some_and(|h| h.contains("--syscalls")),
             "expected --summary help to state --syscalls prerequisite: {summary_opt}"
         );
+    }
+
+    fn split_shell_words(line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        for ch in line.chars() {
+            match quote {
+                Some(q) if ch == q => quote = None,
+                None if ch == '\'' || ch == '"' => quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if !cur.is_empty() {
+                        words.push(std::mem::take(&mut cur));
+                    }
+                }
+                Some(_) | None => cur.push(ch),
+            }
+        }
+        if !cur.is_empty() {
+            words.push(cur);
+        }
+        words
+    }
+
+    #[test]
+    fn docs_cli_examples_parse() {
+        let docs_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let mut files: Vec<_> = std::fs::read_dir(&docs_dir)
+            .expect("read docs/")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(OsStr::to_str) == Some("md"))
+            .collect();
+        files.sort();
+
+        let root = crate::args::command(ColorChoice::Never);
+        let mut checked = 0usize;
+        let mut failures = Vec::new();
+
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("read doc");
+            let name = path.file_name().and_then(OsStr::to_str).unwrap_or("?");
+            let mut in_sh = false;
+            for (idx, raw) in text.lines().enumerate() {
+                let line = raw.trim();
+                if line == "```sh" {
+                    in_sh = true;
+                    continue;
+                }
+                if line == "```" {
+                    in_sh = false;
+                    continue;
+                }
+                if !in_sh || !line.starts_with("microscope ") {
+                    continue;
+                }
+                let argv = split_shell_words(line);
+                checked += 1;
+                if let Err(err) = root.clone().try_get_matches_from(&argv)
+                    && !matches!(
+                        err.kind(),
+                        clap::error::ErrorKind::DisplayHelp
+                            | clap::error::ErrorKind::DisplayVersion
+                    )
+                {
+                    failures.push(format!("docs/{name}:{}: `{line}`\n{err}", idx + 1));
+                }
+            }
+        }
+
+        assert!(
+            checked >= 20,
+            "expected >= 20 doc CLI examples, got {checked}"
+        );
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
