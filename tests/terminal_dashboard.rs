@@ -545,9 +545,35 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
             if stop_server_bg.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
-            let mut buf = vec![0u8; 32_768];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+            let mut raw = Vec::with_capacity(4_096);
+            let mut chunk = [0u8; 4_096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                }
+                if header_end.is_none()
+                    && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let end = pos + 4;
+                    header_end = Some(end);
+                    for line in String::from_utf8_lossy(&raw[..end]).lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && raw.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&raw);
             let path = req
                 .lines()
                 .next()
@@ -587,6 +613,7 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
             );
             let _ = stream.write_all(resp.as_bytes());
             let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
 
