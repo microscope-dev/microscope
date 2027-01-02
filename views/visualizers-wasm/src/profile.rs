@@ -82,12 +82,7 @@ fn extract_rows<'a>(raw: &Value<'a>) -> Vec<Row<'a>> {
             let num_at = |col, i| col_num(col, i).unwrap_or(0.0);
             (0..table.row_count)
                 .map(|i| Row {
-                    name: c_name
-                        .and_then(|c| match c.data.cell(i) {
-                            Value::Str(s) => Some(s),
-                            _ => None,
-                        })
-                        .unwrap_or(""),
+                    name: c_name.and_then(|c| c.data.str_at(i)).unwrap_or(""),
                     x: num_at(c_x, i),
                     y: num_at(c_y, i),
                     end: num_at(c_end, i),
@@ -128,7 +123,6 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         step: raw.num("step").unwrap_or(18.0),
         unit: unit(&raw, "value"),
     };
-    let rows = extract_rows(&raw);
     let whole = |name: &str| {
         raw.get("profile")
             .and_then(|profile| profile.num(name))
@@ -139,8 +133,14 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     let current = p.with_unit(total);
     let change = format!("Inclusive Δ: {} → {current}", p.with_unit(baseline));
 
+    let row_count = match raw.get("rows") {
+        Some(Value::Table(t)) => t.row_count,
+        Some(Value::List(l)) => l.len(),
+        _ => 0,
+    };
+
     let caption = match projection {
-        _ if rows.is_empty() => {
+        _ if row_count == 0 => {
             p.text(
                 6.0,
                 (height - p.step) / 2.0,
@@ -152,7 +152,12 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
         }
         "flame" | "differential" => {
             let diff = projection == "differential";
-            flame(&mut p, &rows, total, diff);
+            if let Some(Value::Table(table)) = raw.get("rows") {
+                flame_table(&mut p, table, total, diff);
+            } else {
+                let rows = extract_rows(&raw);
+                flame(&mut p, &rows, total, diff);
+            }
             if diff {
                 change
             } else {
@@ -160,6 +165,7 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
             }
         }
         _ => {
+            let rows = extract_rows(&raw);
             let compare = projection == "comparison";
             table(&mut p, &rows, &raw, total, compare, projection == "tree");
             if compare {
@@ -172,6 +178,173 @@ pub fn draw(input: &Input<'_>, ctx: &Context<'_>) -> Result<Drawing> {
     Ok(p.panel.finish(caption))
 }
 
+fn flame_table(
+    p: &mut ProfilePanel<'_>,
+    table: &microscope_visualizer::value::Table<'_>,
+    total: f64,
+    diff: bool,
+) {
+    let row_count = table.row_count;
+    let c_name = table.column("name");
+    let c_x = table.column("x");
+    let c_y = table.column("y");
+    let c_end = table.column("end");
+    let c_own = table.column("self");
+    let c_incl = table.column("inclusive");
+    let c_base = diff.then(|| table.column("baseline")).flatten();
+
+    let theme = &p.ctx.theme;
+    let palette = theme.series_palette();
+    let columns = p.panel.width.ceil() as usize;
+    let last_y = col_num(c_y, row_count - 1).unwrap_or(0.0);
+    let lines = p.panel.height.min(last_y + p.step).ceil() as usize;
+    let use_raster =
+        row_count > 1000 && columns > 0 && lines > 0 && columns * lines <= 16 * 1024 * 1024;
+    let mut raster = use_raster.then(|| vec![0u8; columns * lines * 4]);
+    p.panel.marks.reserve(if use_raster {
+        row_count + 64
+    } else {
+        row_count * 2 + 64
+    });
+
+    let mut band_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut bands_disjoint = true;
+    let mut labels = Vec::new();
+
+    for i in 0..row_count {
+        let name = c_name.and_then(|c| c.data.str_at(i)).unwrap_or("");
+        let x = col_num(c_x, i).unwrap_or(0.0);
+        let y = col_num(c_y, i).unwrap_or(0.0);
+        let end = col_num(c_end, i).unwrap_or(0.0);
+        let w = end - x;
+        let (inclusive, baseline) = if diff || w >= 72.0 {
+            (
+                col_num(c_incl, i).unwrap_or(0.0),
+                if diff {
+                    col_num(c_base, i).unwrap_or(0.0)
+                } else {
+                    0.0
+                },
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let delta = if diff { inclusive - baseline } else { 0.0 };
+        let fill = if diff {
+            p.delta(delta)
+        } else if palette.is_empty() {
+            theme.accent
+        } else {
+            palette[hue(name) % palette.len()]
+        };
+        let opacity = match (diff, delta == 0.0) {
+            (false, _) => 0.45,
+            (_, true) => 0.12,
+            _ => 0.22 + 0.23 * delta.abs() / inclusive.max(baseline),
+        };
+        let right = if w >= 3.0 { end - 1.0 } else { end };
+        if let Some(raster) = &mut raster {
+            let x0 = (x.max(0.0) as usize).min(columns);
+            let x1 = (right.max(0.0) as usize).min(columns);
+            let y0 = (round(y).max(0.0) as usize).min(lines);
+            let y1 = (round(y + p.step - 1.0).max(0.0) as usize).min(lines);
+            if x1 > x0 && y1 > y0 {
+                let [r, g, b] = fill.channels();
+                let paint = [r, g, b, round(opacity * 255.0) as u8];
+                let span_bytes = (x1 - x0) * 4;
+                let first_start = (y0 * columns + x0) * 4;
+                if bands_disjoint && !band_ranges.contains(&(y0, y1)) {
+                    if band_ranges.iter().any(|&(a, b)| y0 < b && a < y1) {
+                        let row_bytes = columns * 4;
+                        for &(by0, by1) in &band_ranges {
+                            let src = by0 * row_bytes;
+                            for line in (by0 + 1)..by1 {
+                                raster.copy_within(src..src + row_bytes, line * row_bytes);
+                            }
+                        }
+                        band_ranges.clear();
+                        bands_disjoint = false;
+                    } else {
+                        band_ranges.push((y0, y1));
+                    }
+                }
+                raster[first_start..first_start + 4].copy_from_slice(&paint);
+                let mut filled = 4usize;
+                while filled < span_bytes {
+                    let chunk = filled.min(span_bytes - filled);
+                    raster.copy_within(first_start..first_start + chunk, first_start + filled);
+                    filled += chunk;
+                }
+                if !bands_disjoint {
+                    for line in (y0 + 1)..y1 {
+                        let dst_start = (line * columns + x0) * 4;
+                        raster.copy_within(first_start..first_start + span_bytes, dst_start);
+                    }
+                }
+            }
+        } else {
+            p.rect(x, y, right - x, p.step - 1.0, fill, opacity);
+        }
+        p.hit(y, x, end, i);
+        if w < 25.0 {
+            continue;
+        }
+
+        let mut detail = String::new();
+        if w >= 72.0 {
+            let own = col_num(c_own, i).unwrap_or(0.0);
+            let cost = if diff {
+                p.signed(delta)
+            } else {
+                percent_1dp(inclusive, total)
+            };
+            let full = if diff {
+                format!("{} → {}  {cost}", p.value(baseline), p.value(inclusive))
+            } else {
+                format!("{} self  {} incl  {cost}", p.value(own), p.value(inclusive))
+            };
+            let room = ((w - 19.0) / 7.0).floor() as usize;
+            if room >= len(&full) + len(name).min(12) {
+                detail = full;
+            } else if room >= len(&cost) + len(name).min(5) {
+                detail = cost;
+            }
+        }
+        let taken = if detail.is_empty() {
+            0.0
+        } else {
+            8.0 + len(&detail) as f64 * 7.0
+        };
+        let name = fit(name, w - 11.0 - taken);
+        if raster.is_some() {
+            labels.push((x, y, end, name, detail));
+        } else {
+            p.text(x + 5.0, y, &name, Anchor::Left, theme.ink);
+            p.text(end - 6.0, y, &detail, Anchor::Right, theme.ink);
+        }
+    }
+    if let Some(mut pixels) = raster {
+        if bands_disjoint {
+            let row_bytes = columns * 4;
+            for &(by0, by1) in &band_ranges {
+                let src = by0 * row_bytes;
+                for line in (by0 + 1)..by1 {
+                    pixels.copy_within(src..src + row_bytes, line * row_bytes);
+                }
+            }
+        }
+        let grid = Pixels::rgba(columns, pixels);
+        p.panel.marks.add(Image::new(
+            Rect::new(0.0..columns as f64, 0.0..lines as f64),
+            &grid,
+        ));
+        for (x, y, end, name, detail) in labels {
+            p.text(x + 5.0, y, &name, Anchor::Left, theme.ink);
+            p.text(end - 6.0, y, &detail, Anchor::Right, theme.ink);
+        }
+    }
+}
+
 fn flame(p: &mut ProfilePanel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
     let theme = &p.ctx.theme;
     let columns = p.panel.width.ceil() as usize;
@@ -180,6 +353,10 @@ fn flame(p: &mut ProfilePanel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
     let mut raster =
         (rows.len() > 1000 && columns > 0 && lines > 0 && columns * lines <= 16 * 1024 * 1024)
             .then(|| vec![0u8; columns * lines * 4]);
+    // Track disjoint horizontal depth bands `(y0, y1)` so we only paint scanline
+    // `y0` per bar and replicate the entire finished band once at the end.
+    let mut band_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut bands_disjoint = true;
     let mut labels = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let &Row {
@@ -205,20 +382,45 @@ fn flame(p: &mut ProfilePanel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
         let w = end - x;
         let right = if w >= 3.0 { end - 1.0 } else { end };
         if let Some(raster) = &mut raster {
-            let [r, g, b] = fill.channels();
-            let paint = [r, g, b, round(opacity * 255.0) as u8];
-            for line in
-                round(y).max(0.0) as usize..(round(y + p.step - 1.0).max(0.0) as usize).min(lines)
-            {
-                let x0 = (x.max(0.0) as usize).min(columns);
-                let x1 = (right.max(0.0) as usize).min(columns);
-                if x1 > x0 {
-                    let run = (line * columns + x0) * 4..(line * columns + x1) * 4;
-                    raster[run]
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .for_each(|pixel| *pixel = paint);
+            let x0 = (x.max(0.0) as usize).min(columns);
+            let x1 = (right.max(0.0) as usize).min(columns);
+            let y0 = (round(y).max(0.0) as usize).min(lines);
+            let y1 = (round(y + p.step - 1.0).max(0.0) as usize).min(lines);
+            if x1 > x0 && y1 > y0 {
+                let [r, g, b] = fill.channels();
+                let paint = [r, g, b, round(opacity * 255.0) as u8];
+                let span_bytes = (x1 - x0) * 4;
+                let first_start = (y0 * columns + x0) * 4;
+                if bands_disjoint && !band_ranges.contains(&(y0, y1)) {
+                    if band_ranges.iter().any(|&(a, b)| y0 < b && a < y1) {
+                        // Flush already-recorded bands before falling back to per-bar copy.
+                        let row_bytes = columns * 4;
+                        for &(by0, by1) in &band_ranges {
+                            let src = by0 * row_bytes;
+                            for line in (by0 + 1)..by1 {
+                                raster.copy_within(src..src + row_bytes, line * row_bytes);
+                            }
+                        }
+                        band_ranges.clear();
+                        bands_disjoint = false;
+                    } else {
+                        band_ranges.push((y0, y1));
+                    }
+                }
+                // Fill first scanline using doubling `copy_within` (compiles to native Wasm
+                // `memory.copy` bulk-memory ops) instead of interpreted pixel loops.
+                raster[first_start..first_start + 4].copy_from_slice(&paint);
+                let mut filled = 4usize;
+                while filled < span_bytes {
+                    let chunk = filled.min(span_bytes - filled);
+                    raster.copy_within(first_start..first_start + chunk, first_start + filled);
+                    filled += chunk;
+                }
+                if !bands_disjoint {
+                    for line in (y0 + 1)..y1 {
+                        let dst_start = (line * columns + x0) * 4;
+                        raster.copy_within(first_start..first_start + span_bytes, dst_start);
+                    }
                 }
             }
         } else {
@@ -265,7 +467,16 @@ fn flame(p: &mut ProfilePanel<'_>, rows: &[Row<'_>], total: f64, diff: bool) {
             p.text(end - 6.0, y, &detail, Anchor::Right, theme.ink);
         }
     }
-    if let Some(pixels) = raster {
+    if let Some(mut pixels) = raster {
+        if bands_disjoint {
+            let row_bytes = columns * 4;
+            for &(by0, by1) in &band_ranges {
+                let src = by0 * row_bytes;
+                for line in (by0 + 1)..by1 {
+                    pixels.copy_within(src..src + row_bytes, line * row_bytes);
+                }
+            }
+        }
         let grid = Pixels::rgba(columns, pixels);
         p.panel.marks.add(Image::new(
             Rect::new(0.0..columns as f64, 0.0..lines as f64),
@@ -433,9 +644,14 @@ fn count(n: f64) -> String {
 
 /// A frame keeps its color across zoom levels and changes in sibling order.
 fn hue(name: &str) -> usize {
-    let hash = name
-        .chars()
-        .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c.into()));
+    let hash = if name.is_ascii() {
+        name.bytes().fold(0u32, |hash, b| {
+            hash.wrapping_mul(31).wrapping_add(u32::from(b))
+        })
+    } else {
+        name.chars()
+            .fold(0u32, |hash, c| hash.wrapping_mul(31).wrapping_add(c.into()))
+    };
     (hash ^ hash >> 16) as usize
 }
 

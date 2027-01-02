@@ -182,9 +182,12 @@ fn blit_panel(
 }
 
 #[inline]
-fn blend_channel(src: u8, dst: u8, alpha: u16, inv_alpha: u16) -> u8 {
-    let blended = (u16::from(src) * alpha + u16::from(dst) * inv_alpha + 127) / 255;
-    u8::try_from(blended).unwrap_or(255)
+const fn blend_channel(src: u8, dst: u8, alpha: u16, inv_alpha: u16) -> u8 {
+    let x = (src as u16)
+        .wrapping_mul(alpha)
+        .wrapping_add((dst as u16).wrapping_mul(inv_alpha));
+    let t = x.wrapping_add(128);
+    (t.wrapping_add(t >> 8) >> 8) as u8
 }
 
 impl RasterSession {

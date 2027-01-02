@@ -47,6 +47,10 @@ impl Marks {
         }
     }
 
+    pub fn reserve(&mut self, additional: usize) {
+        self.all.reserve(additional);
+    }
+
     #[track_caller]
     pub fn add(&mut self, mark: impl Drawable) {
         let (kind, look) = mark.parts();

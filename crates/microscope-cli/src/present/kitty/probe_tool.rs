@@ -878,6 +878,7 @@ fn render_pipeline_once(
     compiled: &microscope_visual::CompiledVisualModule,
     which: u32,
     session: &mut RasterSession,
+    png_encoder: &mut microscope_visual::PngEncoder,
     tree: &ProfileTree,
     focus: Option<&str>,
     format: KittyFormat,
@@ -936,7 +937,7 @@ fn render_pipeline_once(
     let t_resolve = t2.elapsed();
 
     let t3 = Instant::now();
-    let img = session.rasterize_scene(
+    let (img_w, img_h, rgba) = session.rasterize_scene_ref(
         &scene,
         RasterOptions {
             scale: SCALE,
@@ -947,21 +948,13 @@ fn render_pipeline_once(
 
     let t4 = Instant::now();
     let payload = match format {
-        KittyFormat::Png => microscope_visual::encode_rgba_png(img.width, img.height, &img.rgba)?,
-        KittyFormat::ZlibRgba => microscope_visual::encode_rgba_zlib(&img.rgba)?,
+        KittyFormat::Png => png_encoder.encode_opaque_rgba_as_rgb(img_w, img_h, rgba)?,
+        KittyFormat::ZlibRgba => microscope_visual::encode_rgba_zlib(rgba)?,
     };
     let t_compress = t4.elapsed();
 
     let t5 = Instant::now();
-    let apc = super::encode::encode_alt_frame(
-        0x0100_0001,
-        format,
-        img.width,
-        img.height,
-        120,
-        26,
-        &payload,
-    );
+    let apc = super::encode::encode_alt_frame(0x0100_0001, format, img_w, img_h, 120, 26, &payload);
     let t_encode = t5.elapsed();
     let total = t0.elapsed();
 
@@ -979,10 +972,14 @@ fn render_pipeline_once(
             queue_depth_max: 1,
         },
         scene,
-        (img.width, img.height),
+        (img_w, img_h),
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs cold open, warm highlight, and warm zoom latency sweeps across benchmark fixtures"
+)]
 fn run_profile_latency_bench(
     runs: usize,
     format: KittyFormat,
@@ -1003,10 +1000,18 @@ fn run_profile_latency_bench(
             microscope_visual::Error::Module("missing built-in `profile` export".to_owned())
         })?;
         let mut session = RasterSession::new();
+        let mut png_encoder = microscope_visual::PngEncoder::new();
 
         // Cold open
-        let (cold_open, cold_scene, (pixel_width, pixel_height)) =
-            render_pipeline_once(&compiled, which, &mut session, &tree, None, format)?;
+        let (cold_open, cold_scene, (pixel_width, pixel_height)) = render_pipeline_once(
+            &compiled,
+            which,
+            &mut session,
+            &mut png_encoder,
+            &tree,
+            None,
+            format,
+        )?;
 
         // Warm highlights (hit_at + status readout formatting)
         let mut hi_samples = Vec::with_capacity(runs);
@@ -1038,8 +1043,15 @@ fn run_profile_latency_bench(
         let mut zoom_stages = Vec::with_capacity(runs);
         for i in 0..runs {
             let focus = focus_keys.get(i % focus_keys.len().max(1)).copied();
-            let (stages, _, _) =
-                render_pipeline_once(&compiled, which, &mut session, &tree, focus, format)?;
+            let (stages, _, _) = render_pipeline_once(
+                &compiled,
+                which,
+                &mut session,
+                &mut png_encoder,
+                &tree,
+                focus,
+                format,
+            )?;
             zoom_stages.push(stages);
         }
         let mut zoom_totals: Vec<f64> = zoom_stages.iter().map(|s| s.total_ms).collect();

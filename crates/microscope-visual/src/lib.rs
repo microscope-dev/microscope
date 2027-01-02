@@ -53,7 +53,7 @@ pub use decode::{
 pub use hit::{Hit, HitKind, MIN_STROKE_HIT_WIDTH, hit_at, navigate_band_vertical, pixel_tooltip};
 pub use palette::{Palette, ThemeMode, parse_hex_rgb};
 #[cfg(not(target_arch = "wasm32"))]
-pub use png::{decode_rgba_png, decode_rgba_zlib, encode_rgba_png, encode_rgba_zlib};
+pub use png::{PngEncoder, decode_rgba_png, decode_rgba_zlib, encode_rgba_png, encode_rgba_zlib};
 pub use project::{
     ColumnSpec, DataResult, FitProblem, FitResult, MAX_MARKS, ProjectedSlice, Projection,
     ROW_HEIGHT, RowsData, fit, prepare_custom_input, project, rows_to_columnar,

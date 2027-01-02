@@ -73,6 +73,55 @@ impl RasterSession {
         }
     }
 
+    /// Rasterizes a [`ResolvedScene`] into a reusable internal backing buffer and
+    /// returns `(width, height, rgba_bytes)` without allocating a new framebuffer
+    /// when viewport dimensions are unchanged.
+    pub fn rasterize_scene_ref(
+        &mut self,
+        scene: &ResolvedScene,
+        options: RasterOptions,
+    ) -> Result<(u32, u32, &[u8]), Error> {
+        let (scale, width, height, total_pixels) =
+            validate_backing_size(scene.width, scene.height, options)?;
+
+        let need_alloc = self
+            .composite_pixmap
+            .as_ref()
+            .is_none_or(|p| p.width() != width || p.height() != height);
+        if need_alloc {
+            let pixmap = Pixmap::new(width, height).ok_or_else(|| {
+                Error::WorkCapExceeded(format!("failed to allocate {width}x{height} pixmap"))
+            })?;
+            self.composite_pixmap = Some(pixmap);
+        }
+
+        let pixmap = self
+            .composite_pixmap
+            .as_mut()
+            .ok_or_else(|| Error::WorkCapExceeded("raster pixmap unavailable".to_owned()))?;
+
+        // Fill opaque theme surface background so every pixel maintains alpha == 255.
+        let (br, bg, bb) = match scene.background {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::None | Color::Transparent => (255, 255, 255),
+        };
+        pixmap.fill(tiny_skia::Color::from_rgba8(br, bg, bb, 255));
+
+        let mut budget = WriteBudget::new(total_pixels as u64);
+        paint_shapes(
+            pixmap,
+            &scene.shapes,
+            scale,
+            &mut self.text_cache,
+            &mut budget,
+            &mut self.scratch,
+            0,
+            1.0,
+        )?;
+
+        Ok((width, height, pixmap.data()))
+    }
+
     /// Rasterizes a [`ResolvedScene`] into an opaque RGBA8 [`RasterImage`].
     pub fn rasterize_scene(
         &mut self,

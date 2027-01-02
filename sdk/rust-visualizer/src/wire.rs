@@ -27,7 +27,15 @@ impl Drawing {
             ));
         }
 
-        let mut w = Writer(vec![answer_tag::DRAWING]);
+        let mut est_cap = 64 + marks.all.len().saturating_mul(64);
+        for (kind, _) in &marks.all {
+            if let Kind::Image(img) = kind {
+                est_cap = est_cap.saturating_add(img.pixels.0.rgba.len());
+            }
+        }
+        let mut buf = Vec::with_capacity(est_cap);
+        buf.push(answer_tag::DRAWING);
+        let mut w = Writer(buf);
         w.floats(&[f64::from(width), f64::from(height)]);
         w.maybe(caption.as_deref(), |w, s| w.str(s));
         write_marks(&mut w, marks.all);
@@ -36,28 +44,32 @@ impl Drawing {
 }
 
 fn write_marks(w: &mut Writer, marks: Vec<(Kind, Look)>) {
-    // Expand arrowed lines into (arrowhead polygon + line) so the count is exact.
-    let mut expanded: Vec<(Kind, Look)> = Vec::with_capacity(marks.len());
+    // Count arrowed lines without copying every mark into a second Vec.
+    let arrow_count = marks
+        .iter()
+        .filter(|(kind, look)| {
+            matches!(kind, Kind::Line(line) if line.arrow && line.points.len() >= 2)
+                && look.stroke.is_some()
+        })
+        .count();
+
+    w.count(marks.len() + arrow_count);
     for (kind, look) in marks {
         if let Kind::Line(ref line) = kind
             && line.arrow
             && let (Some(stroke), [.., a, b]) = (&look.stroke, &line.points[..])
         {
             let tri = head(*a, *b, stroke.width).to_vec();
-            expanded.push((
+            write_mark(
+                w,
                 Kind::Polygon(crate::Polygon(tri)),
                 Look {
                     fill: Some(stroke.color),
                     opacity: look.opacity,
                     ..Look::default()
                 },
-            ));
+            );
         }
-        expanded.push((kind, look));
-    }
-
-    w.count(expanded.len());
-    for (kind, look) in expanded {
         write_mark(w, kind, look);
     }
 }
@@ -70,6 +82,30 @@ fn write_mark(w: &mut Writer, kind: Kind, look: Look) {
         meaning,
         tooltip,
     } = look;
+
+    // Fast path for the common invisible row-hit Rect mark emitted once per row
+    // in dense flamegraphs/tables/waterfalls (avoids 9 individual header calls in wasmi).
+    if fill.is_none()
+        && stroke.is_none()
+        && opacity.is_none()
+        && tooltip.is_none()
+        && let (Some(Meaning::Value(Some(path))), Kind::Rect(r)) = (&meaning, &kind)
+        && path.starts_with("rows[")
+    {
+        // fill=None(0), stroke=None(0), stroke_width=None(0), opacity=None(0),
+        // dashes_count=0(4 bytes), tooltip=None(0), meaning=SHOWS(1)
+        w.0.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, meaning_tag::SHOWS]);
+        w.str(path);
+        w.byte(shape_tag::RECT);
+        let mut rect_bytes = [0u8; 40];
+        rect_bytes[0..8].copy_from_slice(&r.x.start.to_le_bytes());
+        rect_bytes[8..16].copy_from_slice(&r.y.start.to_le_bytes());
+        rect_bytes[16..24].copy_from_slice(&(r.x.end - r.x.start).to_le_bytes());
+        rect_bytes[24..32].copy_from_slice(&(r.y.end - r.y.start).to_le_bytes());
+        rect_bytes[32..40].copy_from_slice(&r.corner.to_le_bytes());
+        w.0.extend_from_slice(&rect_bytes);
+        return;
+    }
 
     let seen = fill.is_some() || stroke.is_some();
     let closed = matches!(

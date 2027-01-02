@@ -1590,6 +1590,26 @@ fn png_decoder_all_five_filters_and_error_table() {
         assert_eq!(drgba, expected, "filter {filter} pixels");
     }
 
+    // 1b. Reusable PngEncoder opaque-RGB24 fast path round-trips across sizes & reuse.
+    let mut enc = crate::PngEncoder::new();
+    for (rw, rh) in [(w, h), (1, 1), (17, 13), (w, h)] {
+        let mut buf = Vec::with_capacity((rw as usize) * (rh as usize) * 4);
+        for y in 0..rh {
+            for x in 0..rw {
+                buf.push(u8::try_from((x * 29 + y * 7) % 256).unwrap_or(0));
+                buf.push(u8::try_from((x * 11 + y * 53) % 256).unwrap_or(0));
+                buf.push(u8::try_from((x * 71 + y * 17) % 256).unwrap_or(0));
+                buf.push(255);
+            }
+        }
+        let rgb_png = enc
+            .encode_opaque_rgba_as_rgb(rw, rh, &buf)
+            .expect("encode opaque rgb png");
+        let (dw, dh, drgba) = crate::decode_rgba_png(&rgb_png).expect("decode rgb png");
+        assert_eq!((dw, dh), (rw, rh), "rgb png dims");
+        assert_eq!(drgba, buf, "rgb png pixels");
+    }
+
     // 2. Sad paths table: bad sig, bad CRC, missing IEND, nonempty IEND, duplicate IHDR,
     //    IDAT before IHDR, trailing truncated header, MAX_PIXELS cap, zlib cap.
     let valid = encode_rgba_png(w, h, &expected).expect("encode valid");

@@ -159,7 +159,18 @@ pub fn paint_shapes(
                 radius,
             } => {
                 paint_rect(
-                    target, *x, *y, *width, *height, *radius, shape, opacity, scale, tx, budget,
+                    target,
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    *radius,
+                    shape,
+                    opacity,
+                    scale,
+                    tx,
+                    layer_depth == 0,
+                    budget,
                 )?;
             }
             ResolvedBody::Circle { x, y, r } => {
@@ -229,8 +240,19 @@ pub fn paint_shapes(
                 pixels,
             } => {
                 paint_image(
-                    target, *x, *y, *width, *height, *columns, *rows, *smooth, pixels, opacity,
-                    scale, budget,
+                    target,
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    *columns,
+                    *rows,
+                    *smooth,
+                    pixels,
+                    opacity,
+                    scale,
+                    layer_depth == 0,
+                    budget,
                 )?;
             }
         }
@@ -253,6 +275,7 @@ fn paint_rect(
     opacity: f64,
     scale: f32,
     tx: Transform,
+    dst_opaque: bool,
     budget: &mut WriteBudget,
 ) -> Result<(), Error> {
     if !valid_coord(x) || !valid_coord(y) || !valid_coord(width) || !valid_coord(height) {
@@ -289,7 +312,7 @@ fn paint_rect(
     }
 
     if !has_radius && stroke_rgba.is_none() {
-        // Fast path: axis-aligned filled rectangle via Pixmap::fill_rect.
+        // Fast path: axis-aligned filled rectangle.
         let Some([cr, cg, cb, ca]) = fill_rgba else {
             return Ok(());
         };
@@ -297,12 +320,26 @@ fn paint_rect(
             clippy::cast_possible_truncation,
             reason = "bounded rect coords fit in f32"
         )]
-        let Some(rect) = Rect::from_xywh(
+        let (rx, ry, rw, rh) = (
             (x as f32) * scale,
             (y as f32) * scale,
             (width as f32) * scale,
             (height as f32) * scale,
-        ) else {
+        );
+        if try_fill_aligned_rect(
+            target,
+            rx,
+            ry,
+            rw,
+            rh,
+            [cr, cg, cb, ca],
+            dst_opaque,
+            area,
+            budget,
+        )? {
+            return Ok(());
+        }
+        let Some(rect) = Rect::from_xywh(rx, ry, rw, rh) else {
             return Ok(());
         };
         budget.charge(area)?;
@@ -641,6 +678,7 @@ fn paint_image(
     pixels: &[u8],
     opacity: f64,
     scale: f32,
+    dst_opaque: bool,
     budget: &mut WriteBudget,
 ) -> Result<(), Error> {
     if !valid_coord(x) || !valid_coord(y) || !valid_coord(width) || !valid_coord(height) {
@@ -669,6 +707,16 @@ fn paint_image(
         return Ok(());
     }
     budget.charge(area)?;
+
+    // Fast direct nearest-neighbor integer-scale blit (covers 1x and 2x Retina dense
+    // flamegraphs with zero temporary Pixmap allocation and skips alpha == 0 pixels).
+    if !smooth
+        && try_blit_nearest_integer_image(
+            target, x, y, width, height, columns, rows, pixels, opacity, scale, dst_opaque,
+        )
+    {
+        return Ok(());
+    }
 
     // tiny-skia expects premultiplied RGBA8 input in Pixmap.
     let Some(mut src) = Pixmap::new(columns, rows) else {
@@ -833,6 +881,315 @@ fn build_stroke_dash(dash: &[f64], approx_perim: f64) -> Option<StrokeDash> {
     StrokeDash::new(vals, 0.0)
 }
 
+/// Exact bit-identical division `(x + 127) / 255` for all `x` in `0..=65025`
+/// (`255 * 255`) using wrapping shift-add so `overflow-checks = true` never
+/// inserts panic branches or blocks LLVM NEON/AVX2 auto-vectorization.
+#[inline]
+const fn div255(x: u16) -> u8 {
+    let t = x.wrapping_add(128);
+    (t.wrapping_add(t >> 8) >> 8) as u8
+}
+
+#[inline]
+fn blend_span_translucent(
+    dst_span: &mut [u8],
+    sr: u16,
+    sg: u16,
+    sb: u16,
+    eff_a: u16,
+    inv_a: u16,
+    dst_opaque: bool,
+) {
+    if dst_opaque {
+        // Uniform 16-byte loop (writing all 4 channels including alpha = 255 since
+        // `eff_a * 255 + 255 * (255 - eff_a) == 65025 -> div255(65025) == 255`)
+        // so LLVM emits full 128-bit NEON / AVX2 SIMD vector instructions.
+        let sa_full = eff_a.wrapping_mul(255);
+        let src_vec: [u16; 16] = [
+            sr, sg, sb, sa_full, sr, sg, sb, sa_full, sr, sg, sb, sa_full, sr, sg, sb, sa_full,
+        ];
+        let (chunks, rem) = dst_span.as_chunks_mut::<16>();
+        for c in chunks {
+            for i in 0..16 {
+                c[i] = div255(src_vec[i].wrapping_add(u16::from(c[i]).wrapping_mul(inv_a)));
+            }
+        }
+        for d in rem.as_chunks_mut::<4>().0 {
+            d[0] = div255(sr.wrapping_add(u16::from(d[0]).wrapping_mul(inv_a)));
+            d[1] = div255(sg.wrapping_add(u16::from(d[1]).wrapping_mul(inv_a)));
+            d[2] = div255(sb.wrapping_add(u16::from(d[2]).wrapping_mul(inv_a)));
+        }
+        return;
+    }
+
+    for d in dst_span.as_chunks_mut::<4>().0 {
+        d[0] = div255(sr.wrapping_add(u16::from(d[0]).wrapping_mul(inv_a)));
+        d[1] = div255(sg.wrapping_add(u16::from(d[1]).wrapping_mul(inv_a)));
+        d[2] = div255(sb.wrapping_add(u16::from(d[2]).wrapping_mul(inv_a)));
+        d[3] = eff_a
+            .wrapping_add(u16::from(div255(u16::from(d[3]).wrapping_mul(inv_a))))
+            .min(255) as u8;
+    }
+}
+
+#[inline]
+fn is_near_int(v: f32) -> bool {
+    (v - v.round()).abs() <= 1e-3
+}
+
+/// Fast direct scanline fill for pixel-aligned axis-aligned rectangles, bypassing
+/// `tiny_skia::fill_rect` pipeline setup and per-tile `u16x16` blending overhead.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pixel-aligned rectangle geometry, color, and write budget"
+)]
+fn try_fill_aligned_rect(
+    target: &mut Pixmap,
+    rx: f32,
+    ry: f32,
+    rw: f32,
+    rh: f32,
+    [cr, cg, cb, ca]: [u8; 4],
+    dst_opaque: bool,
+    area: u64,
+    budget: &mut WriteBudget,
+) -> Result<bool, Error> {
+    if !is_near_int(rx) || !is_near_int(ry) || !is_near_int(rx + rw) || !is_near_int(ry + rh) {
+        return Ok(false);
+    }
+    let Ok(tw) = i32::try_from(target.width()) else {
+        return Ok(false);
+    };
+    let Ok(th) = i32::try_from(target.height()) else {
+        return Ok(false);
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated finite coordinates within MAX_COORD"
+    )]
+    let x0 = (rx.round() as i32).clamp(0, tw);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated finite coordinates within MAX_COORD"
+    )]
+    let y0 = (ry.round() as i32).clamp(0, th);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated finite coordinates within MAX_COORD"
+    )]
+    let x1 = ((rx + rw).round() as i32).clamp(0, tw);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated finite coordinates within MAX_COORD"
+    )]
+    let y1 = ((ry + rh).round() as i32).clamp(0, th);
+    if x1 <= x0 || y1 <= y0 {
+        return Ok(true);
+    }
+
+    budget.charge(area)?;
+    let ux0 = usize::try_from(x0).unwrap_or(0);
+    let ux1 = usize::try_from(x1).unwrap_or(0);
+    let uy0 = usize::try_from(y0).unwrap_or(0);
+    let uy1 = usize::try_from(y1).unwrap_or(0);
+    let stride = (target.width() as usize) * 4;
+    let data = target.data_mut();
+
+    if ca == 255 {
+        let px = [cr, cg, cb, 255];
+        for row in uy0..uy1 {
+            let start = row * stride + ux0 * 4;
+            let end = row * stride + ux1 * 4;
+            data[start..end].as_chunks_mut::<4>().0.fill(px);
+        }
+    } else {
+        let a = u16::from(ca);
+        let inv_a = 255 - a;
+        let sr = u16::from(cr) * a;
+        let sg = u16::from(cg) * a;
+        let sb = u16::from(cb) * a;
+        for row in uy0..uy1 {
+            let start = row * stride + ux0 * 4;
+            let end = row * stride + ux1 * 4;
+            blend_span_translucent(&mut data[start..end], sr, sg, sb, a, inv_a, dst_opaque);
+        }
+    }
+    Ok(true)
+}
+
+/// Fast zero-allocation direct nearest-neighbor composite for integer-aligned
+/// integer-scaled RGBA8 images (e.g. 1x and 2x Retina dense flamegraph bitmaps),
+/// skipping `alpha == 0` pixels and avoiding a temporary premultiplied `Pixmap`.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "image geometry, pixel buffer, opacity, and target scale"
+)]
+fn try_blit_nearest_integer_image(
+    target: &mut Pixmap,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    columns: u32,
+    rows: u32,
+    pixels: &[u8],
+    opacity: f64,
+    scale: f32,
+    dst_opaque: bool,
+) -> bool {
+    let s = f64::from(scale);
+    let h_scale_f = (width * s) / f64::from(columns);
+    let v_scale_f = (height * s) / f64::from(rows);
+    let h_scale_r = h_scale_f.round();
+    let v_scale_r = v_scale_f.round();
+    if (h_scale_f - h_scale_r).abs() > 1e-3
+        || (v_scale_f - v_scale_r).abs() > 1e-3
+        || !(1.0..=4.0).contains(&h_scale_r)
+        || !(1.0..=4.0).contains(&v_scale_r)
+    {
+        return false;
+    }
+    let left_f = x * s;
+    let top_f = y * s;
+    if (left_f - left_f.round()).abs() > 1e-3 || (top_f - top_f.round()).abs() > 1e-3 {
+        return false;
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "validated in 1..=4"
+    )]
+    let h_scale = h_scale_r as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "validated in 1..=4"
+    )]
+    let v_scale = v_scale_r as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated bounded screen coordinates"
+    )]
+    let base_left = left_f.round() as i64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "validated bounded screen coordinates"
+    )]
+    let base_top = top_f.round() as i64;
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "opacity clamped to [0, 1]"
+    )]
+    let op_u16 = (opacity.clamp(0.0, 1.0) * 255.0).round() as u16;
+    if op_u16 == 0 {
+        return true;
+    }
+
+    let canvas_width = i64::from(target.width());
+    let canvas_height = i64::from(target.height());
+    let h_scale_i64 = i64::from(h_scale);
+    let v_scale_i64 = i64::from(v_scale);
+    let cols = columns as usize;
+    let dst_stride = (target.width() as usize) * 4;
+    let dst = target.data_mut();
+
+    for src_y in 0..rows {
+        let row_top = base_top + i64::from(src_y) * v_scale_i64;
+        if row_top >= canvas_height {
+            break;
+        }
+        let row_bot = row_top + v_scale_i64;
+        if row_bot <= 0 {
+            continue;
+        }
+        let dst_row_begin = usize::try_from(row_top.max(0)).unwrap_or(0);
+        let dst_row_end = usize::try_from(row_bot.min(canvas_height)).unwrap_or(0);
+        let src_row_idx = src_y as usize;
+        let src_row = &pixels[src_row_idx * cols * 4..(src_row_idx + 1) * cols * 4];
+        let (src_pxs, _) = src_row.as_chunks::<4>();
+
+        let col_start = if base_left < 0 {
+            usize::try_from((-base_left) / h_scale_i64).unwrap_or(0)
+        } else {
+            0
+        };
+        if col_start >= cols {
+            continue;
+        }
+
+        // Coalesce contiguous runs of identical source pixels (typical in
+        // flamegraph/heatmap bitmaps) so alpha skips and blend setup happen once per run.
+        let mut src_x = col_start;
+        while src_x < cols {
+            let s_px = src_pxs[src_x];
+            let sa = u16::from(s_px[3]);
+            if sa == 0 {
+                src_x += 1;
+                while src_x < cols && src_pxs[src_x][3] == 0 {
+                    src_x += 1;
+                }
+                continue;
+            }
+            let run_start = src_x;
+            src_x += 1;
+            while src_x < cols && src_pxs[src_x] == s_px {
+                src_x += 1;
+            }
+            let col_left = base_left + i64::try_from(run_start).unwrap_or(i64::MAX) * h_scale_i64;
+            if col_left >= canvas_width {
+                break;
+            }
+            let col_right = base_left + i64::try_from(src_x).unwrap_or(i64::MAX) * h_scale_i64;
+            if col_right <= 0 {
+                continue;
+            }
+            let dst_col_begin = usize::try_from(col_left.max(0)).unwrap_or(0);
+            let dst_col_end = usize::try_from(col_right.min(canvas_width)).unwrap_or(0);
+            let eff_a = if op_u16 == 255 {
+                sa
+            } else {
+                u16::from(div255(sa * op_u16))
+            };
+            if eff_a == 0 {
+                continue;
+            }
+
+            if eff_a == 255 {
+                let px = [s_px[0], s_px[1], s_px[2], 255];
+                for dy in dst_row_begin..dst_row_end {
+                    let row_off = dy * dst_stride;
+                    dst[row_off + dst_col_begin * 4..row_off + dst_col_end * 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .fill(px);
+                }
+            } else {
+                let inv_a = 255 - eff_a;
+                let sr = u16::from(s_px[0]) * eff_a;
+                let sg = u16::from(s_px[1]) * eff_a;
+                let sb = u16::from(s_px[2]) * eff_a;
+                for dy in dst_row_begin..dst_row_end {
+                    let row_off = dy * dst_stride;
+                    blend_span_translucent(
+                        &mut dst[row_off + dst_col_begin * 4..row_off + dst_col_end * 4],
+                        sr,
+                        sg,
+                        sb,
+                        eff_a,
+                        inv_a,
+                        dst_opaque,
+                    );
+                }
+            }
+        }
+    }
+    true
+}
+
 #[must_use]
 fn color_to_rgba8(color: Color, opacity: f64) -> Option<[u8; 4]> {
     match color {
@@ -892,4 +1249,17 @@ fn clipped_area(
     )]
     let h = (y1 - y0) as u64;
     w.saturating_mul(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::div255;
+
+    #[test]
+    fn div255_is_bit_exact_for_all_u8_product_sums() {
+        for x in 0..=65_025_u16 {
+            let expected = u8::try_from((u32::from(x) + 127) / 255).expect("<= 255");
+            assert_eq!(div255(x), expected, "mismatch at x={x}");
+        }
+    }
 }

@@ -70,6 +70,50 @@ impl<'a> ColumnData<'a> {
         }
     }
 
+    pub fn f64_at(&self, row: usize) -> Option<f64> {
+        match self {
+            Self::F64 { valid, bytes } => {
+                if !Self::is_valid(*valid, row) {
+                    return None;
+                }
+                let off = row * 8;
+                let b: [u8; 8] = bytes.get(off..off + 8)?.try_into().ok()?;
+                Some(f64::from_le_bytes(b))
+            }
+            Self::I128 { valid, bytes } => {
+                if !Self::is_valid(*valid, row) {
+                    return None;
+                }
+                let off = row * 16;
+                let b: [u8; 16] = bytes.get(off..off + 16)?.try_into().ok()?;
+                Some(i128::from_le_bytes(b) as f64)
+            }
+            Self::Any(values) => values.get(row).and_then(Value::number),
+            _ => None,
+        }
+    }
+
+    pub fn str_at(&self, row: usize) -> Option<&'a str> {
+        match self {
+            Self::Str {
+                valid,
+                offsets,
+                data,
+            } => {
+                if !Self::is_valid(*valid, row) {
+                    return None;
+                }
+                let off = row * 4;
+                let o0 = u32::from_le_bytes(offsets.get(off..off + 4)?.try_into().ok()?) as usize;
+                let o1 =
+                    u32::from_le_bytes(offsets.get(off + 4..off + 8)?.try_into().ok()?) as usize;
+                data.get(o0..o1).and_then(|s| std::str::from_utf8(s).ok())
+            }
+            Self::Any(values) => values.get(row).and_then(Value::as_str),
+            _ => None,
+        }
+    }
+
     pub fn cell(&self, row: usize) -> Value<'a> {
         match self {
             Self::Nulls => Value::Null,

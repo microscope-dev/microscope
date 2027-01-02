@@ -338,6 +338,7 @@ impl RenderWorker {
             .name("microscope-visual-raster".to_owned())
             .spawn(move || {
                 let mut session = RasterSession::new();
+                let mut png_encoder = microscope_visual::PngEncoder::new();
                 while let Ok(job) = job_rx.recv() {
                     let opts = RasterOptions {
                         scale: job.scale,
@@ -345,17 +346,19 @@ impl RenderWorker {
                     };
                     let (outcome, scene) = match job.frame {
                         InteractiveFrame::Scene(scene) => {
-                            let res = session.rasterize_scene(&scene, opts).and_then(|img| {
-                                let encoded = match job.format {
-                                    KittyFormat::Png => microscope_visual::encode_rgba_png(
-                                        img.width, img.height, &img.rgba,
-                                    ),
-                                    KittyFormat::ZlibRgba => {
-                                        microscope_visual::encode_rgba_zlib(&img.rgba)
-                                    }
-                                }?;
-                                Ok((img.width, img.height, encoded))
-                            });
+                            let res = session.rasterize_scene_ref(&scene, opts).and_then(
+                                |(w, h, rgba)| {
+                                    let encoded = match job.format {
+                                        KittyFormat::Png => {
+                                            png_encoder.encode_opaque_rgba_as_rgb(w, h, rgba)
+                                        }
+                                        KittyFormat::ZlibRgba => {
+                                            microscope_visual::encode_rgba_zlib(rgba)
+                                        }
+                                    }?;
+                                    Ok((w, h, encoded))
+                                },
+                            );
                             (res, Some(scene))
                         }
                         InteractiveFrame::Composite(composite) => {
@@ -363,7 +366,7 @@ impl RenderWorker {
                                 |(w, h, rgba)| {
                                     let encoded = match job.format {
                                         KittyFormat::Png => {
-                                            microscope_visual::encode_rgba_png(w, h, rgba)
+                                            png_encoder.encode_opaque_rgba_as_rgb(w, h, rgba)
                                         }
                                         KittyFormat::ZlibRgba => {
                                             microscope_visual::encode_rgba_zlib(rgba)

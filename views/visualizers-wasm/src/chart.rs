@@ -295,7 +295,7 @@ pub fn unit<'a>(raw: &'a Value<'a>, name: &str) -> &'a str {
 }
 
 pub fn col_num(col: Option<&Column<'_>>, i: usize) -> Option<f64> {
-    col.and_then(|c| c.data.cell(i).number())
+    col.and_then(|c| c.data.f64_at(i))
 }
 
 pub fn check_uniform_rows<T>(rows: &[Vec<T>]) -> Result<usize> {
@@ -415,7 +415,7 @@ impl Panel {
         let (top, end) = (y.max(0.0), (y + h).min(self.height));
         if right > left && end > top {
             self.marks
-                .add(Rect::new(left..right, top..end).shows_path(Some(format!("rows[{row}]"))));
+                .add(Rect::new(left..right, top..end).shows_path(Some(format_row_path(row))));
         }
     }
 
@@ -447,4 +447,27 @@ impl Panel {
             marks: self.marks,
         }
     }
+}
+
+/// Fast `rows[<n>]` formatter avoiding `core::fmt` overhead inside `wasmi`.
+fn format_row_path(mut row: usize) -> String {
+    let mut digits = [0u8; 20];
+    let mut len = 0usize;
+    if row == 0 {
+        digits[0] = b'0';
+        len = 1;
+    } else {
+        while row > 0 {
+            digits[len] = b'0' + (row % 10) as u8;
+            row /= 10;
+            len += 1;
+        }
+    }
+    let mut out = String::with_capacity(6 + len);
+    out.push_str("rows[");
+    for i in (0..len).rev() {
+        out.push(digits[i] as char);
+    }
+    out.push(']');
+    out
 }

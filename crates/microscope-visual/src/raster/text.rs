@@ -41,6 +41,15 @@ pub enum FaceId {
     SansSemiBold,
 }
 
+static FACE_FONTS: [OnceLock<Option<FontRef<'static>>>; 6] = [
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+    OnceLock::new(),
+];
+
 impl FaceId {
     #[must_use]
     pub const fn select(mono: bool, weight: u16) -> Self {
@@ -92,7 +101,9 @@ impl FaceId {
 
     #[must_use]
     pub fn font_ref(self) -> Option<FontRef<'static>> {
-        FontRef::new(self.bytes()).ok()
+        FACE_FONTS[face_index(self)]
+            .get_or_init(|| FontRef::new(self.bytes()).ok())
+            .clone()
     }
 }
 
@@ -305,11 +316,16 @@ pub struct ShapedRun {
     pub descent_px: f32,
 }
 
-/// Shapes `text` at `px_size` (device pixels), hoisting `charmap()` and
-/// `glyph_metrics()` outside the character loop and applying `Mono -> Sans`
-/// fallback and `GPOS` `PairPos` kerning on Sans.
-#[must_use]
-pub fn shape_text(text: &str, mono: bool, weight: u16, px_size: f32) -> ShapedRun {
+/// Shapes `text` into a caller-supplied `glyphs` buffer (reusing its heap
+/// allocation) and returns `(width_px, ascent_px, descent_px)`.
+fn shape_text_into(
+    text: &str,
+    mono: bool,
+    weight: u16,
+    px_size: f32,
+    glyphs: &mut Vec<PositionedGlyph>,
+) -> (f32, f32, f32) {
+    glyphs.clear();
     let primary = FaceId::select(mono, weight);
     let fallback = primary.sans_fallback();
     let clamped_px = if px_size.is_finite() {
@@ -339,7 +355,7 @@ pub fn shape_text(text: &str, mono: bool, weight: u16, px_size: f32) -> ShapedRu
             (m.ascent, m.descent.abs())
         });
 
-    let mut glyphs = Vec::with_capacity(text.len());
+    glyphs.reserve(text.len());
     let mut cursor_x = 0.0f32;
     let mut prev: Option<(FaceId, GlyphId)> = None;
 
@@ -386,9 +402,20 @@ pub fn shape_text(text: &str, mono: bool, weight: u16, px_size: f32) -> ShapedRu
         prev = Some((face, gid));
     }
 
+    (cursor_x.max(0.0), ascent_px, descent_px)
+}
+
+/// Shapes `text` at `px_size` (device pixels), hoisting `charmap()` and
+/// `glyph_metrics()` outside the character loop and applying `Mono -> Sans`
+/// fallback and `GPOS` `PairPos` kerning on Sans.
+#[must_use]
+pub fn shape_text(text: &str, mono: bool, weight: u16, px_size: f32) -> ShapedRun {
+    let mut glyphs = Vec::with_capacity(text.len());
+    let (width_px, ascent_px, descent_px) =
+        shape_text_into(text, mono, weight, px_size, &mut glyphs);
     ShapedRun {
         glyphs,
-        width_px: cursor_x.max(0.0),
+        width_px,
         ascent_px,
         descent_px,
     }
@@ -554,6 +581,7 @@ struct CachedGlyph {
 pub struct TextCache {
     hinters: BTreeMap<HinterKey, HintingInstance>,
     glyphs: BTreeMap<GlyphKey, Option<CachedGlyph>>,
+    shaped_buf: Vec<PositionedGlyph>,
 }
 
 impl Default for TextCache {
@@ -568,6 +596,7 @@ impl TextCache {
         Self {
             hinters: BTreeMap::new(),
             glyphs: BTreeMap::new(),
+            shaped_buf: Vec::new(),
         }
     }
 
@@ -739,11 +768,13 @@ impl TextCache {
             reason = "clamped_px is in [1.0, 1024.0]"
         )]
         let px_tenths = (clamped_px * 10.0).round() as u32;
-        let run = shape_text(text, mono, weight, clamped_px);
+        let mut shaped = std::mem::take(&mut self.shaped_buf);
+        let (run_width, run_ascent, run_descent) =
+            shape_text_into(text, mono, weight, clamped_px, &mut shaped);
         let start_x = match anchor {
             Anchor::Start => x_dev,
-            Anchor::Middle => run.width_px.mul_add(-0.5, x_dev),
-            Anchor::End => x_dev - run.width_px,
+            Anchor::Middle => run_width.mul_add(-0.5, x_dev),
+            Anchor::End => x_dev - run_width,
         };
         #[expect(
             clippy::cast_possible_truncation,
@@ -751,8 +782,8 @@ impl TextCache {
         )]
         let baseline_y = baseline_offset_y(
             f64::from(y_dev),
-            f64::from(run.ascent_px),
-            f64::from(run.descent_px),
+            f64::from(run_ascent),
+            f64::from(run_descent),
             middle_baseline,
         ) as f32;
 
@@ -768,6 +799,7 @@ impl TextCache {
         let canvas_height = target.height() as f32;
         let margin = clamped_px.mul_add(4.0, 256.0);
         if !baseline_y.is_finite() || baseline_y < -margin || baseline_y > canvas_height + margin {
+            self.shaped_buf = shaped;
             return Ok(());
         }
 
@@ -777,7 +809,7 @@ impl TextCache {
             let target_w = target.width();
             let target_h = target.height();
             let base_y_i = f64::from(baseline_y.round());
-            for glyph in &run.glyphs {
+            for glyph in &shaped {
                 let gx = start_x + glyph.x_px;
                 if !gx.is_finite() || gx < -margin || gx > canvas_width + margin {
                     continue;
@@ -818,7 +850,10 @@ impl TextCache {
                 if est == 0 {
                     continue;
                 }
-                budget.charge(est)?;
+                if let Err(e) = budget.charge(est) {
+                    self.shaped_buf = shaped;
+                    return Err(e);
+                }
                 let dst = target.data_mut();
                 let _ = blend_alpha_mask(
                     dst,
@@ -845,7 +880,7 @@ impl TextCache {
                 width: stroke_w,
                 ..Stroke::default()
             };
-            for glyph in &run.glyphs {
+            for glyph in &shaped {
                 let gx = start_x + glyph.x_px;
                 if !gx.is_finite() || gx < -margin || gx > canvas_width + margin {
                     continue;
@@ -879,12 +914,16 @@ impl TextCache {
                     let area = (stroke_w.mul_add(2.0, b.width().max(1.0))
                         * stroke_w.mul_add(2.0, b.height().max(1.0)))
                     .min(1e9) as u64;
-                    budget.charge(area)?;
+                    if let Err(e) = budget.charge(area) {
+                        self.shaped_buf = shaped;
+                        return Err(e);
+                    }
                     target.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
                 }
             }
         }
 
+        self.shaped_buf = shaped;
         Ok(())
     }
 }
@@ -920,6 +959,12 @@ fn clipped_mask_area(
         .saturating_mul(u64::try_from(y_end - y_start).unwrap_or(0))
 }
 
+#[inline]
+const fn div255(x: u16) -> u8 {
+    let t = x.wrapping_add(128);
+    (t.wrapping_add(t >> 8) >> 8) as u8
+}
+
 /// Composites an alpha glyph mask with straight color `[r, g, b, a]` onto a
 /// premultiplied RGBA8 target buffer, preserving `dst_alpha == 255` on opaque
 /// backgrounds.
@@ -953,46 +998,70 @@ fn blend_alpha_mask(
         return 0;
     }
 
-    let sr = u32::from(rgba[0]);
-    let sg = u32::from(rgba[1]);
-    let sb = u32::from(rgba[2]);
-    let sa = u32::from(rgba[3]);
+    let sr = u16::from(rgba[0]);
+    let sg = u16::from(rgba[1]);
+    let sb = u16::from(rgba[2]);
+    let sa = u16::from(rgba[3]);
+    let tw_usize = target_w as usize;
+    let mw_usize = mask.width as usize;
+    let ux_start = usize::try_from(x_start).unwrap_or(0);
+    let ux_end = usize::try_from(x_end).unwrap_or(0);
+    let mx_start = usize::try_from(x_start - origin_x).unwrap_or(0);
+    let span_w = ux_end.saturating_sub(ux_start);
+    let opaque_px = [rgba[0], rgba[1], rgba[2], 255];
 
     let mut writes = 0u64;
     for py in y_start..y_end {
         let my = usize::try_from(py - origin_y).unwrap_or(0);
-        let row_dst = usize::try_from(py).unwrap_or(0) * (target_w as usize);
-        let row_mask = my * (mask.width as usize);
-        for px in x_start..x_end {
-            let mx = usize::try_from(px - origin_x).unwrap_or(0);
-            let cov = u32::from(mask.alpha[row_mask + mx]);
-            if cov == 0 {
-                continue;
-            }
-            let eff_a = (cov * sa + 127) / 255;
-            if eff_a == 0 {
-                continue;
-            }
-            let idx = (row_dst + usize::try_from(px).unwrap_or(0)) * 4;
-            if idx + 4 > dst.len() {
-                continue;
-            }
-            let inv_a = 255 - eff_a;
-            let dr = u32::from(dst[idx]);
-            let dg = u32::from(dst[idx + 1]);
-            let db = u32::from(dst[idx + 2]);
-            let da = u32::from(dst[idx + 3]);
+        let row_dst_start = (usize::try_from(py).unwrap_or(0) * tw_usize + ux_start) * 4;
+        let row_dst_end = row_dst_start + span_w * 4;
+        let row_mask_start = my * mw_usize + mx_start;
+        let row_mask_end = row_mask_start + span_w;
+        if row_dst_end > dst.len() || row_mask_end > mask.alpha.len() {
+            continue;
+        }
+        let dst_slice = &mut dst[row_dst_start..row_dst_end];
+        let mask_slice = &mask.alpha[row_mask_start..row_mask_end];
+        let (dst_pxs, _) = dst_slice.as_chunks_mut::<4>();
 
-            // Source-over in premultiplied space: out_c = src_c * eff_a + dst_c * (1 - eff_a).
-            // When da == 255 (opaque background), out_a == 255 identically.
-            #[expect(clippy::cast_possible_truncation, reason = "result is in 0..=255")]
-            {
-                dst[idx] = ((sr * eff_a + dr * inv_a + 127) / 255) as u8;
-                dst[idx + 1] = ((sg * eff_a + dg * inv_a + 127) / 255) as u8;
-                dst[idx + 2] = ((sb * eff_a + db * inv_a + 127) / 255) as u8;
-                dst[idx + 3] = (eff_a + (da * inv_a + 127) / 255).min(255) as u8;
+        if sa == 255 {
+            for (d, &cov_u8) in dst_pxs.iter_mut().zip(mask_slice) {
+                if cov_u8 == 0 {
+                    continue;
+                }
+                if cov_u8 == 255 {
+                    *d = opaque_px;
+                    writes += 1;
+                    continue;
+                }
+                let eff_a = u16::from(cov_u8);
+                let inv_a = 255 - eff_a;
+                d[0] = div255(sr * eff_a + u16::from(d[0]) * inv_a);
+                d[1] = div255(sg * eff_a + u16::from(d[1]) * inv_a);
+                d[2] = div255(sb * eff_a + u16::from(d[2]) * inv_a);
+                if d[3] != 255 {
+                    d[3] = (eff_a + u16::from(div255(u16::from(d[3]) * inv_a))).min(255) as u8;
+                }
+                writes += 1;
             }
-            writes += 1;
+        } else {
+            for (d, &cov_u8) in dst_pxs.iter_mut().zip(mask_slice) {
+                if cov_u8 == 0 {
+                    continue;
+                }
+                let eff_a = u16::from(div255(u16::from(cov_u8) * sa));
+                if eff_a == 0 {
+                    continue;
+                }
+                let inv_a = 255 - eff_a;
+                d[0] = div255(sr * eff_a + u16::from(d[0]) * inv_a);
+                d[1] = div255(sg * eff_a + u16::from(d[1]) * inv_a);
+                d[2] = div255(sb * eff_a + u16::from(d[2]) * inv_a);
+                if d[3] != 255 {
+                    d[3] = (eff_a + u16::from(div255(u16::from(d[3]) * inv_a))).min(255) as u8;
+                }
+                writes += 1;
+            }
         }
     }
     writes

@@ -93,6 +93,11 @@ fn compile_visualizers_wasm(
     let remap = format!("--remap-path-prefix={}=/microscope", repo.display());
     let sdk_rlib = out.join("libmicroscope_visualizer.rlib");
 
+    let opt_flag = if release {
+        "opt-level=3"
+    } else {
+        "opt-level=s"
+    };
     let sdk_status = Command::new(rustc)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
@@ -105,7 +110,7 @@ fn compile_visualizers_wasm(
             "--crate-name",
             "microscope_visualizer",
             "-C",
-            "opt-level=s",
+            opt_flag,
             "-C",
             "panic=abort",
         ])
@@ -134,7 +139,7 @@ fn compile_visualizers_wasm(
             "--crate-name",
             "microscope_builtins_wasm",
             "-C",
-            "opt-level=s",
+            opt_flag,
             "-C",
             "panic=abort",
             "-C",
