@@ -85,8 +85,7 @@ impl SharedCache {
 
         // Validate that the primary + subcaches parse cleanly.
         let sub_slices: Vec<&[u8]> = subcaches.iter().map(AlignedBytes::as_bytes).collect();
-        let cache = DyldCache::<Endianness>::parse(primary.as_bytes(), &sub_slices)
-            .map_err(|error| cache_err(format!("malformed dyld shared cache: {error}")))?;
+        let cache = parse_cache(primary.as_bytes(), &sub_slices)?;
         let images = cache
             .images()
             .enumerate()
@@ -121,8 +120,7 @@ impl SharedCache {
 
     fn parse(&self) -> Result<DyldCache<'_, Endianness>> {
         let sub_slices: Vec<&[u8]> = self.subcaches.iter().map(AlignedBytes::as_bytes).collect();
-        DyldCache::<Endianness>::parse(self.primary.as_bytes(), &sub_slices)
-            .map_err(|error| cache_err(format!("malformed dyld shared cache: {error}")))
+        parse_cache(self.primary.as_bytes(), &sub_slices)
     }
 
     /// Lists all install paths contained in the shared cache.
@@ -214,6 +212,25 @@ impl SharedCache {
 
         seal_dyld_image(Path::new(image_path), &object, id)
     }
+}
+
+fn parse_cache<'data>(
+    primary: &'data [u8],
+    subcaches: &[&'data [u8]],
+) -> Result<DyldCache<'data, Endianness>> {
+    let cache = DyldCache::<Endianness>::parse(primary, subcaches)
+        .map_err(|error| cache_err(format!("malformed dyld shared cache: {error}")))?;
+    // `object` 0.39 adds to these offsets unchecked when it looks up an address.
+    if cache
+        .mappings()
+        .any(|mapping| mapping.file_offset().checked_add(mapping.size()).is_none())
+    {
+        return Err(cache_err(
+            "malformed dyld shared cache: a mapping's file offsets overflow",
+        ));
+    }
+
+    Ok(cache)
 }
 
 fn map_file(path: &Path) -> Result<AlignedBytes> {
@@ -474,7 +491,7 @@ fn merge_dyld_exports(
 /// extraction on untrusted bytes.
 pub(crate) fn fuzz_dyld_cache(data: &[u8]) {
     let _ = DyldCache::<Endianness>::subcache_suffixes(data);
-    if let Ok(cache) = DyldCache::<Endianness>::parse(data, &[]) {
+    if let Ok(cache) = parse_cache(data, &[]) {
         for image in cache.images().take(16) {
             let _ = image.path();
             if let Ok(obj) = image.parse_object() {
@@ -494,6 +511,20 @@ mod tests {
         fuzz_dyld_cache(&[]);
         fuzz_dyld_cache(b"dyld_v1   arm64e\0");
         fuzz_dyld_cache(&[0_u8; 512]);
+    }
+
+    #[test]
+    fn a_mapping_whose_file_offsets_overflow_is_malformed() {
+        const MAPPING_FILE_OFFSET: usize = 0x110;
+
+        let mut bytes =
+            include_bytes!("../../../../fuzz/corpus/dyld-cache/minimal_arm64e.dyldcache").to_vec();
+        let cache = parse_cache(&bytes, &[]).unwrap();
+        assert!(cache.images().next().unwrap().parse_object().is_ok());
+
+        bytes[MAPPING_FILE_OFFSET..][..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        fuzz_dyld_cache(&bytes);
+        assert!(parse_cache(&bytes, &[]).is_err());
     }
 
     fn macho_with(segments: &[(&str, u64, u64)]) -> Vec<u8> {
