@@ -32,7 +32,7 @@ use microscope_engine::profiler::{
 use microscope_telemetry::{
     BoundReceivers, TelemetryConfig, TelemetryRuntime,
     normalizer::{NormalizedBatch, NormalizerConfig, RawSenderContext, TelemetrySink, unix_now_ns},
-    prometheus::{DynamicScrapeTargets, ScrapeTarget, parse_prometheus_text},
+    prometheus::{DynamicScrapeTargets, ScrapeTarget},
 };
 use nix::sys::time::TimeValLike as _;
 use nix::time::{ClockId, clock_gettime};
@@ -151,6 +151,16 @@ pub struct RunArgs {
         help_heading = "Visual"
     )]
     pub visual: Option<VisualMode>,
+
+    /// Stack view for CPU flame graphs: `code` (hide interpreter frames), `tasks`, or `native`.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "VIEW",
+        default_value_t = crate::cli::profile::StacksArg::Code,
+        help_heading = "Visual"
+    )]
+    pub stacks: crate::cli::profile::StacksArg,
 
     #[command(flatten)]
     pub web: crate::web::WebOptArgs,
@@ -675,6 +685,7 @@ async fn run_local_inner(
                 sock_path.clone(),
                 run_id.clone(),
                 args.dashboard.as_deref(),
+                args.stacks,
             )
             .map_err(RunLocalError::Other)?,
         )
@@ -775,8 +786,13 @@ async fn run_local_inner(
     );
 
     if args.visual == Some(VisualMode::Inline)
-        && let Err(err) =
-            super::run_visual::emit_post_run_inline_visual(&run_dir, &run_id, started_ns, ended_ns)
+        && let Err(err) = super::run_visual::emit_post_run_inline_visual(
+            &run_dir,
+            &run_id,
+            started_ns,
+            ended_ns,
+            args.stacks,
+        )
     {
         eprintln!("warning: post-run inline visual failed: {err:#}");
     }
@@ -1397,31 +1413,6 @@ pub fn find_listening_tcp_ports(pids: &[u32]) -> BTreeSet<u16> {
 
 pub use microscope_engine::backend::parse_proc_net_tcp_listen;
 
-fn probe_prometheus_metrics(port: u16) -> bool {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(200)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .build()
-        .new_agent();
-    let url = format!("http://127.0.0.1:{port}/metrics");
-    let Ok(resp) = agent.get(&url).call() else {
-        return false;
-    };
-    if resp.status().as_u16() != 200 {
-        return false;
-    }
-    let Ok(body) = resp.into_body().read_to_string() else {
-        return false;
-    };
-    if body.is_empty() {
-        return false;
-    }
-    let parsed =
-        parse_prometheus_text(body.as_bytes(), unix_now_ns(), &RawSenderContext::default());
-    !parsed.events.is_empty()
-}
-
 const PROM_RETRY_INITIAL: Duration = Duration::from_millis(500);
 const PROM_RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -1455,7 +1446,7 @@ fn discover_and_probe_loop(
                 Some(PortProbeState::Retry { delay, .. }) => Some(*delay),
                 None => None,
             };
-            if probe_prometheus_metrics(port) {
+            if super::run_extra::probe_prometheus_metrics(port) {
                 let target = ScrapeTarget {
                     url: format!("http://127.0.0.1:{port}/metrics"),
                     job: format!("local-{service}-{port}"),

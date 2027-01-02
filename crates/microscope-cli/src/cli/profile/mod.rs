@@ -15,7 +15,7 @@ pub(super) mod visual;
 
 #[cfg(test)]
 pub use args::ReportArgs;
-pub use args::{ProfileArgs, ProfileCommand, RecordArgs};
+pub use args::{ProfileArgs, ProfileCommand, RecordArgs, StacksArg};
 pub(super) use record::duration;
 pub use record::{record_capture_path, run_record};
 pub use render::run_profile;

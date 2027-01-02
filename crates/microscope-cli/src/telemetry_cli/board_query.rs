@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 use microscope_visual::selection::TimeIntervalNs;
 use microscope_visual::tree::{ProfileFrame, ProfileTree};
 
+use crate::cli::profile::StacksArg;
 use crate::sys::WakeWriter;
 
 use super::board_chrome::{PanelLoadState, PanelSlot};
 use super::board_focus::{BoardFocus, apply_profile_focus, apply_sql_focus};
-use super::cross_signal::{CorrelatedProfile, load_correlated_profile};
+use super::cross_signal::{CorrelatedProfile, load_correlated_profile_with_look};
 use super::dashboard::{DashboardSpec, adapt_dashboard_buckets, load_panel_profile};
 use super::run_watcher::RunLifecycle;
 use super::{ExecutedQuery, QueryTarget, execute_query, parse_compound_duration_ns};
@@ -138,6 +139,7 @@ pub enum QueryKey {
         to_ns: i128,
         selection_fn: Option<String>,
         compare_prev: Option<PathBuf>,
+        stacks: StacksArg,
     },
 }
 
@@ -582,6 +584,7 @@ fn execute_task(target: &QueryTarget, key: &QueryKey) -> Result<PanelData, Query
             to_ns,
             selection_fn,
             compare_prev,
+            stacks,
         } => {
             let interval =
                 TimeIntervalNs::new(*from_ns, *to_ns).unwrap_or_else(|| TimeIntervalNs {
@@ -593,6 +596,7 @@ fn execute_task(target: &QueryTarget, key: &QueryKey) -> Result<PanelData, Query
                 service.as_deref(),
                 interval,
                 selection_fn.as_deref(),
+                *stacks,
             ) {
                 Ok(Some(mut head)) => {
                     if let Some(prev_dir) = compare_prev {
@@ -602,12 +606,13 @@ fn execute_task(target: &QueryTarget, key: &QueryKey) -> Result<PanelData, Query
                             run_id: "prev".to_owned(),
                         };
                         let wide = TimeIntervalNs::new(0, i128::from(i64::MAX)).unwrap_or(interval);
-                        if let Some(base) = load_correlated_profile(
+                        if let Some(base) = load_correlated_profile_with_look(
                             &prev_target,
                             service.as_deref(),
                             None,
                             None,
                             wide,
+                            stacks.look(),
                         ) {
                             head = diff_correlated_profiles(&head, &base);
                         }
@@ -727,6 +732,7 @@ pub(crate) fn submit_slot_query(
     service: Option<&str>,
     focus: &BoardFocus,
     compare_dir: Option<&PathBuf>,
+    stacks: StacksArg,
 ) {
     if slot.spec.is_profile() {
         match apply_profile_focus(service, base_interval, focus) {
@@ -737,6 +743,7 @@ pub(crate) fn submit_slot_query(
                     to_ns: iv.to_ns,
                     selection_fn: fn_name,
                     compare_prev: compare_dir.cloned(),
+                    stacks,
                 };
                 slot.query_key = Some(key.clone());
                 let _ = pool.submit(gen_id, target.clone(), key);
@@ -838,6 +845,7 @@ mod tests {
             to_ns: 1_000_000,
             selection_fn: None,
             compare_prev: None,
+            stacks: StacksArg::Code,
         };
         assert!(pool.submit(gen1, target.clone(), key.clone()));
         // Duplicate key in same generation must be deduplicated.
@@ -927,5 +935,56 @@ mod tests {
                 .map(|f| (f.name.as_str(), f.inclusive, f.baseline)),
             Some(("old_helper", 0.0, Some(20.0)))
         );
+    }
+
+    #[test]
+    fn refresh_cadence_and_content_fingerprint() {
+        assert_eq!(auto_refresh_cadence(true, 3_600), Duration::from_secs(2));
+        assert_eq!(auto_refresh_cadence(false, 600), Duration::from_secs(5));
+        assert_eq!(auto_refresh_cadence(false, 3_600), Duration::from_secs(10));
+        assert_eq!(auto_refresh_cadence(false, 21_600), Duration::from_secs(30));
+        assert_eq!(auto_refresh_cadence(false, 86_400), Duration::from_secs(60));
+        assert_eq!(
+            auto_refresh_cadence(false, 604_800),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            parse_refresh_policy(None).expect("none"),
+            RefreshPolicy::Auto
+        );
+        assert_eq!(
+            parse_refresh_policy(Some("off")).expect("off"),
+            RefreshPolicy::Off
+        );
+        assert_eq!(
+            parse_refresh_policy(Some("3s")).expect("3s"),
+            RefreshPolicy::Interval(Duration::from_secs(3))
+        );
+
+        let q1 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
+            engine: "duckdb".to_owned(),
+            table: "spans".to_owned(),
+            window: None,
+            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
+                name: "value".to_owned(),
+                ty: "f64".to_owned(),
+            }],
+            rows: vec![vec![serde_json::json!(12.5)]],
+            truncated: false,
+        });
+        let q2 = q1.clone();
+        let q3 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
+            engine: "duckdb".to_owned(),
+            table: "spans".to_owned(),
+            window: None,
+            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
+                name: "value".to_owned(),
+                ty: "f64".to_owned(),
+            }],
+            rows: vec![vec![serde_json::json!(13.0)]],
+            truncated: false,
+        });
+        assert_eq!(q1.content_fingerprint(), q2.content_fingerprint());
+        assert_ne!(q1.content_fingerprint(), q3.content_fingerprint());
     }
 }

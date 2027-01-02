@@ -400,6 +400,34 @@ impl TerminationSignals {
     }
 }
 
+pub(super) fn probe_prometheus_metrics(port: u16) -> bool {
+    use microscope_telemetry::normalizer::RawSenderContext;
+    use microscope_telemetry::prometheus::parse_prometheus_text;
+
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(200)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .build()
+        .new_agent();
+    let url = format!("http://127.0.0.1:{port}/metrics");
+    let Ok(resp) = agent.get(&url).call() else {
+        return false;
+    };
+    if resp.status().as_u16() != 200 {
+        return false;
+    }
+    let Ok(body) = resp.into_body().read_to_string() else {
+        return false;
+    };
+    if body.is_empty() {
+        return false;
+    }
+    let parsed =
+        parse_prometheus_text(body.as_bytes(), unix_now_ns(), &RawSenderContext::default());
+    !parsed.events.is_empty()
+}
+
 pub(super) async fn wait_termination_signal() {
     TerminationSignals::register().wait().await;
 }

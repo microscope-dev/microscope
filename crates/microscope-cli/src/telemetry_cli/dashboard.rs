@@ -19,11 +19,12 @@ use microscope_cloud_wire::wire::Server;
 
 use crate::cli::auth::http_agent;
 use crate::cli::cloud::{CONTROL_TIMEOUT, get_json_authed, post_json_authed};
+use crate::cli::profile::StacksArg;
 use crate::present::kitty::{InteractiveOutcome, inline_tty_preflight, run_interactive_viewer};
 
 use super::cross_signal::{
     CorrelatedProfile, DEFAULT_LIVE_TAIL_CAPACITY, LiveTailBuffer, executed_query_to_rows,
-    load_correlated_profile, logs_from_query, logs_to_rows, selection_for_log,
+    load_correlated_profile_with_look, logs_from_query, logs_to_rows, selection_for_log,
     selection_for_profile_tree, selection_for_query_row, selection_for_span, spans_from_query,
     spans_to_waterfall_rows, target_has_profile,
 };
@@ -453,10 +454,11 @@ pub fn load_panel_profile(
     service: Option<&str>,
     interval: TimeIntervalNs,
     selection_fn: Option<&str>,
+    stacks: StacksArg,
 ) -> Result<Option<CorrelatedProfile>> {
     match target {
         QueryTarget::LocalUds { .. } | QueryTarget::LocalDuckDb { .. } => Ok(
-            load_correlated_profile(target, service, None, None, interval),
+            load_correlated_profile_with_look(target, service, None, None, interval, stacks.look()),
         ),
         QueryTarget::Remote {
             server,
@@ -526,6 +528,7 @@ pub fn render_dashboard_panel_with(
     theme: ThemeMode,
     width: f64,
     height: f64,
+    stacks: StacksArg,
 ) -> Result<(Option<ResolvedScene>, Option<Selection>)> {
     let projection = Projection::parse(panel.view.mark())
         .with_context(|| format!("unknown dashboard view '{}'", panel.view.mark()))?;
@@ -533,7 +536,7 @@ pub fn render_dashboard_panel_with(
     let fields = panel.view.fields();
 
     if panel.is_profile() {
-        let Some(correlated) = load_panel_profile(target, service, interval, None)? else {
+        let Some(correlated) = load_panel_profile(target, service, interval, None, stacks)? else {
             return Ok((None, None));
         };
         let sel = selection_for_profile_tree(
@@ -632,7 +635,15 @@ pub fn render_dashboard_panel(
         .compile(BUILT_IN_VISUALIZERS_WASM)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     render_dashboard_panel_with(
-        &compiled, target, panel, interval, service, theme, width, height,
+        &compiled,
+        target,
+        panel,
+        interval,
+        service,
+        theme,
+        width,
+        height,
+        StacksArg::Code,
     )
 }
 
@@ -648,6 +659,7 @@ pub fn run_dashboard_panels(
     service: Option<&str>,
     window: (i64, i64),
     panel_selector: Option<&str>,
+    stacks: StacksArg,
     args: &QueryTargetArgs,
 ) -> Result<ExitCode> {
     if let Some(mode) = args.visual
@@ -687,7 +699,12 @@ pub fn run_dashboard_panels(
     };
 
     if args.selection_json {
-        let (_, sel) = render_dashboard_panel(
+        let engine = VisualEngine::new();
+        let compiled = engine
+            .compile(BUILT_IN_VISUALIZERS_WASM)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (_, sel) = render_dashboard_panel_with(
+            &compiled,
             target,
             panel,
             interval,
@@ -695,6 +712,7 @@ pub fn run_dashboard_panels(
             ThemeMode::Dark,
             800.0,
             260.0,
+            stacks,
         )?;
         let Some(selection) = sel else {
             return Ok(ExitCode::from(EXIT_EMPTY));
@@ -710,7 +728,8 @@ pub fn run_dashboard_panels(
 
     if let Some(mode) = args.visual {
         if panel.is_profile() {
-            let Some(correlated) = load_panel_profile(target, service, interval, None)? else {
+            let Some(correlated) = load_panel_profile(target, service, interval, None, stacks)?
+            else {
                 return Ok(ExitCode::from(EXIT_EMPTY));
             };
             match mode {
@@ -830,7 +849,7 @@ pub fn run_service_health_panels(
     args: &QueryTargetArgs,
 ) -> Result<ExitCode> {
     let spec = load_service_health_dashboard()?;
-    run_dashboard_panels(&spec, target, service, window, None, args)
+    run_dashboard_panels(&spec, target, service, window, None, StacksArg::Code, args)
 }
 
 #[cfg(test)]
@@ -1067,7 +1086,7 @@ mod tests {
         assert_eq!(q.rows[0][1], json!(42));
 
         let interval = TimeIntervalNs::new(1_000, 2_000).expect("interval");
-        let prof = load_panel_profile(&target, Some("api"), interval, None)
+        let prof = load_panel_profile(&target, Some("api"), interval, None, StacksArg::Code)
             .expect("remote flame")
             .expect("non-empty profile");
         assert_eq!(prof.tree.frames.len(), 2);

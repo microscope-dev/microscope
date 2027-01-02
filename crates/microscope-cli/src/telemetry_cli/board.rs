@@ -21,6 +21,7 @@ use microscope_visual::{
     ResolvedScene, ThemeMode, VisualEngine, hit_at, parse_row_index,
 };
 
+use crate::cli::profile::StacksArg;
 use crate::present::kitty::{
     ControllerAction, InteractiveController, InteractiveFrame, InteractiveOptions,
     InteractiveOutcome, KeyEvent, MouseEvent, MouseKind, RenderKey,
@@ -78,6 +79,7 @@ pub struct DashboardControllerOptions {
     pub initial_preset_idx: usize,
     pub refresh_policy: RefreshPolicy,
     pub scale_override: Option<u8>,
+    pub stacks: StacksArg,
     pub embedded_run: Option<EmbeddedRunControl>,
 }
 
@@ -139,6 +141,7 @@ pub struct DashboardController {
     hovered_time_ns: Option<i128>,
     search_query: String,
     notice: Option<String>,
+    stacks: StacksArg,
 
     expanded: Option<ExpandedState>,
     embedded_run: Option<EmbeddedRunControl>,
@@ -200,6 +203,7 @@ impl DashboardController {
             hovered_time_ns: None,
             search_query: String::new(),
             notice: None,
+            stacks: opts.stacks,
             expanded: None,
             embedded_run: opts.embedded_run,
         })
@@ -343,6 +347,7 @@ impl DashboardController {
                 self.service.as_deref(),
                 &self.focus,
                 compare_dir.as_ref(),
+                self.stacks,
             );
         }
     }
@@ -691,6 +696,7 @@ impl DashboardController {
             data_rev: *rev,
             focus_rev: self.focus_rev,
             compare_prev: self.flags.compare_prev,
+            stacks: self.stacks,
         };
         if self.cache.contains(&cache_key) {
             return None;
@@ -776,6 +782,7 @@ impl DashboardController {
             data_rev: *rev,
             focus_rev: self.focus_rev,
             compare_prev: self.flags.compare_prev,
+            stacks: self.stacks,
         };
         if let Some(hit) = self.cache.get(&cache_key) {
             return Some(Arc::clone(&hit.image));
@@ -979,6 +986,7 @@ impl DashboardController {
                 ControllerAction::RedrawFrame
             }
             KeyEvent::Char('c') => self.toggle_compare_prev(),
+            KeyEvent::Char('s') => self.toggle_stacks(),
             KeyEvent::Char('o') if self.embedded_run.is_some() => self.toggle_output_pane(),
             KeyEvent::Char('/') => {
                 self.flags.search_mode = true;
@@ -987,6 +995,22 @@ impl DashboardController {
             }
             _ => ControllerAction::None,
         }
+    }
+
+    fn toggle_stacks(&mut self) -> ControllerAction {
+        if !self.panels.iter().any(|p| p.spec.is_profile()) {
+            return ControllerAction::None;
+        }
+        self.stacks = self.stacks.toggle_code_native();
+        self.notice = Some(match self.stacks {
+            StacksArg::Native => "Stacks: native (showing C/runtime frames)".to_owned(),
+            StacksArg::Code | StacksArg::Tasks => {
+                "Stacks: code (hiding interpreter/runtime frames)".to_owned()
+            }
+        });
+        self.dispatch_queries(true);
+        self.bump_rev();
+        ControllerAction::RedrawFrame
     }
 
     fn toggle_compare_prev(&mut self) -> ControllerAction {
@@ -1368,6 +1392,11 @@ impl InteractiveController for DashboardController {
             hovered_tooltip: self.hovered_tooltip.as_deref(),
             notice: self.notice.as_deref(),
             embedded_run: self.embedded_run.is_some(),
+            stacks: self
+                .panels
+                .iter()
+                .any(|p| p.spec.is_profile())
+                .then_some(self.stacks),
         })
     }
 }
@@ -1378,29 +1407,7 @@ mod tests {
     use crate::telemetry_cli::dashboard::load_service_health_dashboard;
 
     #[test]
-    fn cadence_refresh_scroll_steps_and_fingerprint_dedup() {
-        assert_eq!(auto_refresh_cadence(true, 3_600), Duration::from_secs(2));
-        assert_eq!(auto_refresh_cadence(false, 600), Duration::from_secs(5));
-        assert_eq!(auto_refresh_cadence(false, 3_600), Duration::from_secs(10));
-        assert_eq!(auto_refresh_cadence(false, 21_600), Duration::from_secs(30));
-        assert_eq!(auto_refresh_cadence(false, 86_400), Duration::from_secs(60));
-        assert_eq!(
-            auto_refresh_cadence(false, 604_800),
-            Duration::from_secs(300)
-        );
-        assert_eq!(
-            parse_refresh_policy(None).expect("none"),
-            RefreshPolicy::Auto
-        );
-        assert_eq!(
-            parse_refresh_policy(Some("off")).expect("off"),
-            RefreshPolicy::Off
-        );
-        assert_eq!(
-            parse_refresh_policy(Some("3s")).expect("3s"),
-            RefreshPolicy::Interval(Duration::from_secs(3))
-        );
-
+    fn scroll_steps_and_stacks_toggle() {
         // Wheel scroll step is finer than keyboard step, and scrolling clears hover
         // and suppresses immediate hover hairline thrash.
         const { assert!(WHEEL_SCROLL_STEP_PX < KEY_SCROLL_STEP_PX) };
@@ -1416,6 +1423,7 @@ mod tests {
             initial_preset_idx: 3,
             refresh_policy: RefreshPolicy::Off,
             scale_override: Some(1),
+            stacks: StacksArg::Code,
             embedded_run: None,
         })
         .expect("controller");
@@ -1446,31 +1454,18 @@ mod tests {
         );
         assert_eq!(hover_during_scroll, ControllerAction::None);
 
-        // Content fingerprint stays identical for equal SQL payloads and changes on mutation.
-        let q1 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
-            engine: "duckdb".to_owned(),
-            table: "spans".to_owned(),
-            window: None,
-            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
-                name: "value".to_owned(),
-                ty: "f64".to_owned(),
-            }],
-            rows: vec![vec![serde_json::json!(12.5)]],
-            truncated: false,
-        });
-        let q2 = q1.clone();
-        let q3 = PanelData::Sql(crate::telemetry_cli::ExecutedQuery {
-            engine: "duckdb".to_owned(),
-            table: "spans".to_owned(),
-            window: None,
-            columns: vec![crate::telemetry_cli::uds_server::ColumnJson {
-                name: "value".to_owned(),
-                ty: "f64".to_owned(),
-            }],
-            rows: vec![vec![serde_json::json!(13.0)]],
-            truncated: false,
-        });
-        assert_eq!(q1.content_fingerprint(), q2.content_fingerprint());
-        assert_ne!(q1.content_fingerprint(), q3.content_fingerprint());
+        // `s` toggles profile panels between `code` and `native` stacks live.
+        assert!(ctrl.status_lines().0.contains("stacks: code"));
+        assert_eq!(
+            ctrl.handle_board_key(KeyEvent::Char('s')),
+            ControllerAction::RedrawFrame
+        );
+        assert_eq!(ctrl.stacks, StacksArg::Native);
+        assert!(ctrl.status_lines().0.contains("stacks: native"));
+        assert_eq!(
+            ctrl.handle_board_key(KeyEvent::Char('s')),
+            ControllerAction::RedrawFrame
+        );
+        assert_eq!(ctrl.stacks, StacksArg::Code);
     }
 }

@@ -93,6 +93,10 @@ microscope run [OPTIONS] [-- <PROGRAM>...]
 - `--visual <MODE>`: Render a live interactive terminal dashboard (`interactive`) or a compact post-run summary chart (`inline`) in a Kitty-capable terminal.
   - `inline`: Emit a crisp visual inline in terminal scrollback and exit.
   - `interactive`: Open an interactive alt-screen terminal viewer.
+- `--stacks <VIEW>`: Stack view for CPU flame graphs: `code` (hide interpreter frames), `tasks`, or `native`. Default: `code`.
+  - `code`: Each stack as its code sees it: Python and JavaScript functions without the interpreter's own frames, and each async task's own stack.
+  - `tasks`: Each async task's own stack, with the interpreter's frames.
+  - `native`: The native frames each thread ran.
 
 **Settings**
 
@@ -634,6 +638,10 @@ microscope dashboard [OPTIONS] [DASHBOARD]
 - `-s`, `--service <SERVICE>`: Narrow panel queries to this service name.
 - `--refresh <DURATION|off>`: Override auto-refresh interval (e.g. `2s`, `10s`, `off`).
 - `--scale <1|2>`: Override terminal backing pixel scale (`1` or `2`).
+- `--stacks <VIEW>`: Stack view for profile panels: `code` (hide interpreter frames), `tasks`, or `native`. Default: `code`.
+  - `code`: Each stack as its code sees it: Python and JavaScript functions without the interpreter's own frames, and each async task's own stack.
+  - `tasks`: Each async task's own stack, with the interpreter's frames.
+  - `native`: The native frames each thread ran.
 
 **Source**
 

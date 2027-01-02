@@ -29,11 +29,12 @@ pub enum SymbolsArg {
     Later,
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
 pub enum StacksArg {
     /// Each stack as its code sees it: Python and JavaScript functions
     /// without the interpreter's own frames, and each async task's own
     /// stack.
+    #[default]
     Code,
 
     /// Each async task's own stack, with the interpreter's frames.
@@ -41,6 +42,37 @@ pub enum StacksArg {
 
     /// The native frames each thread ran.
     Native,
+}
+
+impl StacksArg {
+    /// Maps this CLI view to the profiler query's [`Look`].
+    #[must_use]
+    pub const fn look(self) -> microscope_engine::profiler::Look {
+        match self {
+            Self::Code => microscope_engine::profiler::Look::Code,
+            Self::Tasks => microscope_engine::profiler::Look::Tasks,
+            Self::Native => microscope_engine::profiler::Look::Native,
+        }
+    }
+
+    /// Short human-readable label for status strips.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Tasks => "tasks",
+            Self::Native => "native",
+        }
+    }
+
+    /// Toggles between `code` (hiding interpreter/runtime frames) and `native`.
+    #[must_use]
+    pub const fn toggle_code_native(self) -> Self {
+        match self {
+            Self::Native => Self::Code,
+            Self::Code | Self::Tasks => Self::Native,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]

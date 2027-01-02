@@ -12,6 +12,7 @@ use microscope_visual::{
     ResolvedShape, ThemeMode,
 };
 
+use crate::cli::profile::StacksArg;
 use crate::present::kitty::{RenderKey, sanitize_terminal_text};
 
 use super::board_layout::{BoardLayout, CARD_HEADER_H, CardRect, SCROLLBAR_GUTTER};
@@ -32,6 +33,7 @@ pub(crate) struct PanelCacheKey {
     pub data_rev: u64,
     pub focus_rev: u64,
     pub compare_prev: bool,
+    pub stacks: StacksArg,
 }
 
 pub(crate) struct CachedPanel {
@@ -672,6 +674,7 @@ pub(crate) struct BoardStatusContext<'a> {
     pub hovered_tooltip: Option<&'a str>,
     pub notice: Option<&'a str>,
     pub embedded_run: bool,
+    pub stacks: Option<StacksArg>,
 }
 
 pub(crate) fn format_board_status_lines(ctx: &BoardStatusContext<'_>) -> (String, Option<String>) {
@@ -701,6 +704,9 @@ pub(crate) fn format_board_status_lines(ctx: &BoardStatusContext<'_>) -> (String
     if let Some(focus_str) = &ctx.focus_summary {
         parts.push(format!("focus: {focus_str}"));
     }
+    if let Some(stacks) = ctx.stacks {
+        parts.push(format!("stacks: {}", stacks.label()));
+    }
     if ctx.compare_prev {
         parts.push("DIFF vs prev".to_owned());
     }
@@ -709,6 +715,11 @@ pub(crate) fn format_board_status_lines(ctx: &BoardStatusContext<'_>) -> (String
     }
     let line1 = parts.join(" | ");
 
+    let stacks_hint = if ctx.stacks.is_some() {
+        " | s stacks"
+    } else {
+        ""
+    };
     let line2 = if ctx.search_mode {
         format!(
             "Jump to panel: /{}_ (Enter select, Esc cancel)",
@@ -719,11 +730,13 @@ pub(crate) fn format_board_status_lines(ctx: &BoardStatusContext<'_>) -> (String
     } else if let Some(notice) = ctx.notice {
         notice.to_owned()
     } else if ctx.embedded_run {
-        "Wheel/j/k scroll | Tab focus | Enter expand | o output | c diff | Ctrl-C stop target | q quit"
-            .to_owned()
+        format!(
+            "Wheel/j/k scroll | Tab focus | Enter expand | o output{stacks_hint} | c diff | Ctrl-C stop target | q quit"
+        )
     } else {
-        "Wheel/j/k scroll | Tab focus | Enter expand | t window | Space pause | r refresh | c diff | q quit"
-            .to_owned()
+        format!(
+            "Wheel/j/k scroll | Tab focus | Enter expand | t window{stacks_hint} | Space pause | r refresh | c diff | q quit"
+        )
     };
 
     (line1, Some(line2))
@@ -761,6 +774,7 @@ mod tests {
             data_rev: 1,
             focus_rev: 0,
             compare_prev: false,
+            stacks: StacksArg::Code,
         };
         cache.insert(mk_key(0), mk_img(), empty_scene.clone(), Vec::new());
         cache.insert(mk_key(1), mk_img(), empty_scene.clone(), Vec::new());

@@ -321,3 +321,74 @@ fn load_spans_for_bucket_returns_empty_when_no_span_matches_duration_range() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn correlate_profile_code_look_hides_interpreter_frames_while_native_keeps_them() {
+    use microscope_data::capture::builder::{InterpretedPlace, LineInput};
+    use microscope_data::capture::{CaptureBuilder, FrameKind};
+    use microscope_primitives::{CodeRole, role_number};
+
+    let interp_role = role_number(CodeRole::Interpreter);
+    let mut b = CaptureBuilder::new();
+    let module = b.module("/usr/bin/python3", None, [0; 16], 0);
+    let thread = b.thread(Pid::new(10), Tid::new(10), 0);
+
+    let f_eval = b.frame(FrameKind::Native, module, 0x1000, interp_role);
+    b.symbolize(
+        f_eval,
+        module,
+        &[LineInput {
+            function: "_PyEval_EvalFrameDefault",
+            file: None,
+            line: 0,
+            column: 0,
+            declared: None,
+            role: interp_role,
+        }],
+    );
+    let f_py = b.interpreted(&InterpretedPlace {
+        function: "ShopHandler.do_GET",
+        file: Some("server.py"),
+        line: 120,
+        declared: None,
+    });
+    // Leaf-first: Python frame called through CPython interpreter frame.
+    let stack = b.stack(&[f_py, f_eval]);
+    b.sample(thread, 1_000, 5_000_000, stack, NONE);
+    let cap = b.finish();
+    let iv = TimeIntervalNs::new(0, 10_000).expect("iv");
+
+    let code_prof =
+        correlate_profile_for_interval_with_look(&cap, None, None, None, iv, Look::Code);
+    let code_names: Vec<&str> = code_prof
+        .tree
+        .frames
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(
+        code_names.iter().any(|&n| n.contains("ShopHandler.do_GET")),
+        "Look::Code must keep Python frames: {code_names:?}"
+    );
+    assert!(
+        !code_names
+            .iter()
+            .any(|&n| n.contains("_PyEval_EvalFrameDefault")),
+        "Look::Code must hide interpreter frames: {code_names:?}"
+    );
+
+    let native_prof =
+        correlate_profile_for_interval_with_look(&cap, None, None, None, iv, Look::Native);
+    let native_names: Vec<&str> = native_prof
+        .tree
+        .frames
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(
+        native_names
+            .iter()
+            .any(|&n| n.contains("_PyEval_EvalFrameDefault")),
+        "Look::Native must include C/interpreter frames: {native_names:?}"
+    );
+}

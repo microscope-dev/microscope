@@ -10,6 +10,7 @@ use microscope_telemetry::normalizer::unix_now_ns;
 
 use crate::cli::auth::http_agent;
 use crate::cli::cloud::{CONTROL_TIMEOUT, ca_file, fetch_projects, resolve_org_id, signed_in};
+use crate::cli::profile::StacksArg;
 
 use super::super::board::{
     DashboardController, DashboardControllerOptions, RefreshPolicy, parse_refresh_policy,
@@ -83,6 +84,10 @@ pub struct DashboardArgs {
     /// Override terminal backing pixel scale (`1` or `2`).
     #[arg(long, value_name = "1|2", value_parser = clap::value_parser!(u8).range(1..=2))]
     pub scale: Option<u8>,
+
+    /// Stack view for profile panels: `code` (hide interpreter frames), `tasks`, or `native`.
+    #[arg(long, value_enum, value_name = "VIEW", default_value_t = StacksArg::Code)]
+    pub stacks: StacksArg,
 
     #[command(flatten)]
     pub target: QueryTargetArgs,
@@ -286,6 +291,7 @@ fn run_interactive_board(args: &DashboardArgs, refresh_policy: RefreshPolicy) ->
         initial_preset_idx: 3,
         refresh_policy,
         scale_override: args.scale,
+        stacks: args.stacks,
         embedded_run: None,
     };
     let mut ctrl = match DashboardController::new(opts) {
@@ -380,6 +386,7 @@ pub fn run_dashboard(args: &DashboardArgs) -> ExitCode {
         args.service.as_deref(),
         (from_ns, to_ns),
         args.panel.as_deref(),
+        args.stacks,
         &args.target,
     ) {
         Ok(code) => code,

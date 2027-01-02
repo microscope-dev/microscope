@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use microscope_engine::profiler::{NO_KEY, Query, Side, diff_trees};
+use microscope_engine::profiler::{Look, NO_KEY, Query, Side, diff_trees};
 use microscope_visual::{
     BUILT_IN_VISUALIZERS_WASM, DataResult, HostValue, LEVEL_HEIGHT, Palette, Payload, ProfileFrame,
     ProfileTree, Projection, RasterImage, RasterOptions, RasterSession, ThemeMode, VisualEngine,
@@ -24,15 +24,27 @@ use super::load::PreparedProfile;
 /// Builds a [`ProfileTree`] from `prepared` (single or `--base` differential)
 /// honoring `--invert`, `--focus`, `--waits`, `--event`, `--metric`, symbol
 /// rewrites, and process/iteration filters.
+#[must_use]
+pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> ProfileTree {
+    build_profile_tree_with_look(prepared, args, None)
+}
+
+/// Builds a [`ProfileTree`] from `prepared` with an optional [`Look`] override
+/// (used by the interactive `s` code/native stack toggle).
 #[expect(
     clippy::too_many_lines,
     reason = "single and differential tree projection share scale/depth/parent remapping"
 )]
 #[must_use]
-pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> ProfileTree {
+pub fn build_profile_tree_with_look(
+    prepared: &PreparedProfile,
+    args: &ReportArgs,
+    look_override: Option<Look>,
+) -> ProfileTree {
     let head_keys = prepared.head.keys(prepared.granularity);
     let head_query = Query {
         invert: args.invert,
+        look: look_override.unwrap_or(prepared.head.query.look),
         ..prepared.head.query.clone()
     };
     let head_tree = head_keys.aggregate(&head_query);
@@ -68,6 +80,7 @@ pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> Prof
         let base_keys = base.keys(prepared.granularity);
         let base_query = Query {
             invert: args.invert,
+            look: look_override.unwrap_or(base.query.look),
             ..base.query.clone()
         };
         let base_tree = base_keys.aggregate(&base_query);
@@ -126,6 +139,11 @@ pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> Prof
         let mut out = Vec::with_capacity(head_tree.len());
         let mut index_map = vec![None; head_tree.len()];
         for i in 0..head_tree.len() {
+            let own = head_tree.own.get(i).copied().unwrap_or(0);
+            let total = head_tree.total.get(i).copied().unwrap_or(0);
+            if total == 0 && own == 0 {
+                continue;
+            }
             let depth = head_tree.depth.get(i).copied().unwrap_or(0) as usize;
             if args.max_depth.is_some_and(|limit| depth >= limit) {
                 continue;
@@ -147,8 +165,8 @@ pub fn build_profile_tree(prepared: &PreparedProfile, args: &ReportArgs) -> Prof
                 name,
                 parent,
                 depth,
-                self_weight: scale_head(head_tree.own.get(i).copied().unwrap_or(0)),
-                inclusive: scale_head(head_tree.total.get(i).copied().unwrap_or(0)),
+                self_weight: scale_head(own),
+                inclusive: scale_head(total),
                 baseline: None,
             });
         }
@@ -483,7 +501,10 @@ pub fn try_render_interactive(prepared: &PreparedProfile, args: &ReportArgs) -> 
         prepared.base.is_some(),
         args.tree,
         args.focus.as_deref(),
-    )?;
+    )?
+    .with_stacks_toggle(args.look.stacks, |next_stacks| {
+        build_profile_tree_with_look(prepared, args, Some(next_stacks.look()))
+    });
     let outcome = run_interactive_viewer(&mut controller)?;
     Ok(outcome == InteractiveOutcome::Completed)
 }

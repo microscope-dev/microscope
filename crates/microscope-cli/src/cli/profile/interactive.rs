@@ -14,11 +14,14 @@ use crate::present::kitty::{
     sanitize_terminal_text,
 };
 
+use super::args::StacksArg;
 use super::visual::{narrow_tree_to_focus, resolve_focus_key};
+
+type StacksBuilder<'a> = Box<dyn FnMut(StacksArg) -> ProfileTree + 'a>;
 
 /// Interactive controller driving profile flame/differential/tree navigation,
 /// mouse hover/click, search, and bottom readout state.
-pub struct ProfileInteractiveController {
+pub struct ProfileInteractiveController<'a> {
     tree: ProfileTree,
     has_base: bool,
     use_tree: bool,
@@ -44,9 +47,11 @@ pub struct ProfileInteractiveController {
     search_matches: Vec<usize>,
     search_cursor: usize,
     root_total: f64,
+    stacks: Option<StacksArg>,
+    rebuild_stacks: Option<StacksBuilder<'a>>,
 }
 
-impl ProfileInteractiveController {
+impl<'a> ProfileInteractiveController<'a> {
     pub fn new(
         tree: ProfileTree,
         has_base: bool,
@@ -99,7 +104,48 @@ impl ProfileInteractiveController {
             search_matches: Vec::new(),
             search_cursor: 0,
             root_total,
+            stacks: None,
+            rebuild_stacks: None,
         })
+    }
+
+    /// Enables live `s` toggling between `code` and `native` stacks.
+    #[must_use]
+    pub fn with_stacks_toggle(
+        mut self,
+        initial: StacksArg,
+        rebuild: impl FnMut(StacksArg) -> ProfileTree + 'a,
+    ) -> Self {
+        self.stacks = Some(initial);
+        self.rebuild_stacks = Some(Box::new(rebuild));
+        self
+    }
+
+    fn toggle_stacks(&mut self) -> ControllerAction {
+        let (Some(cur), Some(rebuild)) = (self.stacks, self.rebuild_stacks.as_mut()) else {
+            return ControllerAction::None;
+        };
+        let next = cur.toggle_code_native();
+        let tree = rebuild(next);
+        if tree.frames.is_empty() {
+            return ControllerAction::None;
+        }
+        self.stacks = Some(next);
+        self.root_total = tree
+            .frames
+            .iter()
+            .filter(|f| f.parent.is_none())
+            .map(|f| f.inclusive)
+            .sum();
+        self.tree = tree;
+        self.focus_stack.clear();
+        self.scroll_px = 0.0;
+        self.selected_row = Some(0);
+        self.active_frame = Some(0);
+        self.search_matches.clear();
+        self.search_cursor = 0;
+        self.data_rev = self.data_rev.saturating_add(1);
+        ControllerAction::RedrawFrame
     }
 
     fn current_focus(&self) -> Option<&str> {
@@ -386,7 +432,7 @@ fn find_band_span_for_row(bands: &[microscope_visual::Band], row: usize) -> Opti
         .find_map(|(bi, b)| (!b.spans.is_empty()).then_some((bi, 0)))
 }
 
-impl InteractiveController for ProfileInteractiveController {
+impl InteractiveController for ProfileInteractiveController<'_> {
     fn build_scene(
         &mut self,
         job_id: u64,
@@ -520,6 +566,7 @@ impl InteractiveController for ProfileInteractiveController {
                 ControllerAction::RedrawStatus
             }
             KeyEvent::Char('n') => self.jump_next_match(),
+            KeyEvent::Char('s') => self.toggle_stacks(),
             _ => ControllerAction::None,
         }
     }
@@ -612,6 +659,9 @@ impl InteractiveController for ProfileInteractiveController {
             format!("[focus: {}] ", sanitize_terminal_text(fname))
         });
 
+        let stacks_prefix = self
+            .stacks
+            .map_or_else(String::new, |s| format!("[stacks: {}] ", s.label()));
         let unit = self.tree.unit.as_str();
         let line1 = self
             .active_frame
@@ -619,7 +669,7 @@ impl InteractiveController for ProfileInteractiveController {
             .map_or_else(
                 || {
                     format!(
-                        "{focus_prefix}{} frames  total={}",
+                        "{stacks_prefix}{focus_prefix}{} frames  total={}",
                         self.tree.frames.len(),
                         format_compact_weight(self.root_total, unit, false),
                     )
@@ -640,7 +690,7 @@ impl InteractiveController for ProfileInteractiveController {
                         })
                         .unwrap_or_default();
                     format!(
-                        "{focus_prefix}{}  total={} ({pct:.1}%)  self={}{delta}",
+                        "{stacks_prefix}{focus_prefix}{}  total={} ({pct:.1}%)  self={}{delta}",
                         self.caller_path_label(idx),
                         format_compact_weight(frame.inclusive, unit, false),
                         format_compact_weight(frame.self_weight, unit, false),
@@ -657,8 +707,13 @@ impl InteractiveController for ProfileInteractiveController {
                 self.search_matches.len()
             )
         };
+        let stacks_hint = if self.stacks.is_some() {
+            " | s stacks"
+        } else {
+            ""
+        };
         let line2 = format!(
-            "Arrows move | Enter/Click zoom | Esc back | Home root | PgUp/PgDn scroll | / search{search_hint} | q quit"
+            "Arrows move | Enter/Click zoom | Esc back | Home root | PgUp/PgDn scroll | / search{search_hint}{stacks_hint} | q quit"
         );
         (line1, Some(line2))
     }

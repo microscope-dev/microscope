@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Context as _, Result};
 use microscope_data::capture::Capture;
+use microscope_engine::profiler::{Granularity, Keys, Look, NO_KEY, Query};
 use microscope_visual::project::{
     ColumnSpec, HistogramBucket, RowsData, explicit_histogram_buckets,
     exponential_histogram_buckets, format_bucket_label, parse_timestamp_i128,
@@ -345,9 +346,8 @@ pub fn process_matches_service(process_name: &str, service: &str) -> bool {
         .is_some_and(|base| base == svc_clean)
 }
 
-/// Filters `cap` to samples strictly inside half-open `[interval.from_ns, interval.to_ns)`
-/// and matching `service` (plus optional `pid`/`tid`), returning a [`ProfileTree`]
-/// and exact `sample_count`.
+/// Correlates `cap` to `[interval.from_ns, interval.to_ns)` using `Look::Code`
+/// (hiding interpreter/runtime frames by default).
 #[must_use]
 pub fn correlate_profile_for_interval(
     cap: &Capture,
@@ -356,60 +356,27 @@ pub fn correlate_profile_for_interval(
     tid: Option<u32>,
     interval: TimeIntervalNs,
 ) -> CorrelatedProfile {
-    #[derive(Default)]
-    struct Node {
-        self_weight: u64,
-        inclusive: u64,
-        children: BTreeMap<String, Self>,
+    correlate_profile_for_interval_with_look(cap, service, pid, tid, interval, Look::Code)
+}
+
+fn matching_capture_threads(
+    cap: &Capture,
+    svc_filter: Option<&str>,
+    pid_filter: Option<u32>,
+    tid_filter: Option<u32>,
+) -> Option<Vec<u32>> {
+    if svc_filter.is_none() && pid_filter.is_none() && tid_filter.is_none() {
+        return None;
     }
-
-    fn emit_nodes(
-        nodes: &BTreeMap<String, Node>,
-        parent: Option<usize>,
-        depth: usize,
-        out: &mut Vec<ProfileFrame>,
-    ) {
-        let mut sorted: Vec<(&String, &Node)> = nodes.iter().collect();
-        sorted.sort_by(|a, b| b.1.inclusive.cmp(&a.1.inclusive).then_with(|| a.0.cmp(b.0)));
-        for (name, node) in sorted {
-            let idx = out.len();
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "profile weights fit f64 display"
-            )]
-            out.push(ProfileFrame {
-                key: format!("f{idx}"),
-                name: sanitize_display_text(name),
-                parent,
-                depth,
-                self_weight: node.self_weight as f64,
-                inclusive: node.inclusive as f64,
-                baseline: None,
-            });
-            emit_nodes(&node.children, Some(idx), depth + 1, out);
-        }
-    }
-
-    let svc_filter = service.map(str::trim).filter(|s| !s.is_empty());
-    let pid_filter = pid.filter(|&p| p > 0);
-    let tid_filter = tid.filter(|&t| t > 0);
-
-    // Build folded stack weights keyed by root->leaf function name chains.
-    let mut folded: BTreeMap<Vec<String>, u64> = BTreeMap::new();
-    let mut sample_count = 0_u64;
-
-    for range in &cap.sample_ranges {
-        let Some(thread) = cap.threads.get(range.thread as usize) else {
-            continue;
-        };
+    let mut matched = Vec::new();
+    for (idx, thread) in cap.threads.iter().enumerate() {
         let Some(process) = cap.processes.get(thread.process as usize) else {
             continue;
         };
-        if let Some(svc) = svc_filter {
-            let pname = cap.string(process.name);
-            if !process_matches_service(pname, svc) {
-                continue;
-            }
+        if let Some(svc) = svc_filter
+            && !process_matches_service(cap.string(process.name), svc)
+        {
+            continue;
         }
         if let Some(want_pid) = pid_filter
             && process.pid != want_pid
@@ -421,34 +388,91 @@ pub fn correlate_profile_for_interval(
         {
             continue;
         }
-        let samples = cap.thread_samples(range);
-        for sample in samples {
-            if !interval.contains(i128::from(sample.time)) {
-                continue;
-            }
-            sample_count = sample_count.saturating_add(1);
-            let chain = capture_stack_names(cap, sample.stack);
-            let weight = sample.weight.max(1);
-            let entry = folded.entry(chain).or_insert(0);
-            *entry = entry.saturating_add(weight);
+        if let Ok(idx_u32) = u32::try_from(idx) {
+            matched.push(idx_u32);
         }
     }
+    Some(matched)
+}
 
-    let mut roots: BTreeMap<String, Node> = BTreeMap::new();
-    for (chain, weight) in folded {
-        if let Some((first, rest)) = chain.split_first() {
-            let mut cur = roots.entry(first.clone()).or_default();
-            cur.inclusive = cur.inclusive.saturating_add(weight);
-            for name in rest {
-                cur = cur.children.entry(name.clone()).or_default();
-                cur.inclusive = cur.inclusive.saturating_add(weight);
-            }
-            cur.self_weight = cur.self_weight.saturating_add(weight);
-        }
+/// Filters `cap` to samples strictly inside half-open `[interval.from_ns, interval.to_ns)`
+/// and matching `service` (plus optional `pid`/`tid`) using explicit stack visibility `look`.
+#[must_use]
+pub fn correlate_profile_for_interval_with_look(
+    cap: &Capture,
+    service: Option<&str>,
+    pid: Option<u32>,
+    tid: Option<u32>,
+    interval: TimeIntervalNs,
+    look: Look,
+) -> CorrelatedProfile {
+    let svc_filter = service.map(str::trim).filter(|s| !s.is_empty());
+    let pid_filter = pid.filter(|&p| p > 0);
+    let tid_filter = tid.filter(|&t| t > 0);
+
+    let threads = matching_capture_threads(cap, svc_filter, pid_filter, tid_filter);
+    if threads.as_ref().is_some_and(Vec::is_empty) {
+        return CorrelatedProfile {
+            tree: ProfileTree {
+                frames: Vec::new(),
+                unit: "nanoseconds".to_owned(),
+                from_ns: Some(interval.from_ns.to_string()),
+                to_ns: Some(interval.to_ns.to_string()),
+                resolution: None,
+                truncated: false,
+                functions: None,
+            },
+            sample_count: 0,
+            service: svc_filter.map(str::to_owned),
+            interval_ns: interval,
+        };
     }
 
-    let mut frames = Vec::new();
-    emit_nodes(&roots, None, 0, &mut frames);
+    let from_i64 = i64::try_from(interval.from_ns).unwrap_or(i64::MIN);
+    let to_i64 = i64::try_from(interval.to_ns).unwrap_or(i64::MAX);
+    let keys = Keys::new(cap, Granularity::Function);
+    let query = Query {
+        range: Some((from_i64, to_i64)),
+        threads,
+        look,
+        ..Query::default()
+    };
+    let call_tree = keys.aggregate(&query);
+
+    let mut frames = Vec::with_capacity(call_tree.len());
+    let mut index_map: Vec<Option<usize>> = vec![None; call_tree.len()];
+    for i in 0..call_tree.len() {
+        let own = call_tree.own.get(i).copied().unwrap_or(0);
+        let total = call_tree.total.get(i).copied().unwrap_or(0);
+        if total == 0 && own == 0 {
+            continue;
+        }
+        let key_raw = call_tree.key.get(i).copied().unwrap_or(0);
+        let parent_raw = call_tree.parent.get(i).copied().unwrap_or(NO_KEY);
+        let parent = if parent_raw == NO_KEY {
+            None
+        } else {
+            index_map.get(parent_raw as usize).copied().flatten()
+        };
+        let depth = call_tree.depth.get(i).copied().unwrap_or(0) as usize;
+        let new_idx = frames.len();
+        if let Some(slot) = index_map.get_mut(i) {
+            *slot = Some(new_idx);
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "profile weights fit f64 display"
+        )]
+        frames.push(ProfileFrame {
+            key: format!("f{new_idx}"),
+            name: sanitize_display_text(&keys.exact_name(key_raw)),
+            parent,
+            depth,
+            self_weight: own as f64,
+            inclusive: total as f64,
+            baseline: None,
+        });
+    }
 
     CorrelatedProfile {
         tree: ProfileTree {
@@ -460,45 +484,14 @@ pub fn correlate_profile_for_interval(
             truncated: false,
             functions: None,
         },
-        sample_count,
+        sample_count: call_tree.samples,
         service: svc_filter.map(str::to_owned),
         interval_ns: interval,
     }
 }
 
-fn capture_stack_names(cap: &Capture, stack_idx: u32) -> Vec<String> {
-    let mut rev_names = Vec::new();
-    let mut cur = stack_idx;
-    let mut visited = BTreeSet::new();
-    while (cur as usize) < cap.stacks.frame.len() && visited.insert(cur) {
-        let Some(&frame_idx) = cap.stacks.frame.get(cur as usize) else {
-            break;
-        };
-        let name = cap
-            .frame_lines(frame_idx)
-            .first()
-            .and_then(|line| cap.functions.name.get(line.function as usize))
-            .map(|&s| cap.string(s))
-            .filter(|s| !s.is_empty())
-            .unwrap_or("<unknown>")
-            .to_owned();
-        rev_names.push(name);
-        let Some(&parent) = cap.stacks.parent.get(cur as usize) else {
-            break;
-        };
-        if parent == cur || parent == u32::MAX {
-            break;
-        }
-        cur = parent;
-    }
-    if rev_names.is_empty() {
-        rev_names.push("<unknown>".to_owned());
-    }
-    rev_names.reverse();
-    rev_names
-}
-
-/// Loads and correlates `<run_dir>/profile.usprof` when targeting a local run.
+/// Loads and correlates `<run_dir>/profile.usprof` when targeting a local run
+/// using `Look::Code` (hiding interpreter/runtime frames by default).
 #[must_use]
 pub fn load_correlated_profile(
     target: &QueryTarget,
@@ -507,15 +500,30 @@ pub fn load_correlated_profile(
     tid: Option<u32>,
     interval: TimeIntervalNs,
 ) -> Option<CorrelatedProfile> {
+    load_correlated_profile_with_look(target, service, pid, tid, interval, Look::Code)
+}
+
+/// Loads and correlates `<run_dir>/profile.usprof` when targeting a local run
+/// with explicit stack visibility `look`.
+#[must_use]
+pub fn load_correlated_profile_with_look(
+    target: &QueryTarget,
+    service: Option<&str>,
+    pid: Option<u32>,
+    tid: Option<u32>,
+    interval: TimeIntervalNs,
+    look: Look,
+) -> Option<CorrelatedProfile> {
     let run_dir = target.local_run_dir()?;
     let bytes = std::fs::read(run_dir.join("profile.usprof")).ok()?;
     let read = microscope_data::capture::file::read(&bytes).ok()?;
-    Some(correlate_profile_for_interval(
+    Some(correlate_profile_for_interval_with_look(
         &read.capture,
         service,
         pid,
         tid,
         interval,
+        look,
     ))
 }
 

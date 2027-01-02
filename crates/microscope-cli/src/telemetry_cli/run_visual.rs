@@ -18,7 +18,7 @@ use super::board::{
     DashboardController, DashboardControllerOptions, EmbeddedRunControl, RefreshPolicy,
 };
 use super::cross_signal::{
-    executed_query_to_rows, load_correlated_profile, logs_from_query, logs_to_rows,
+    executed_query_to_rows, load_correlated_profile_with_look, logs_from_query, logs_to_rows,
     spans_from_query, spans_to_waterfall_rows,
 };
 use super::dashboard::{
@@ -28,6 +28,7 @@ use super::dashboard::{
 use super::run_watcher::RunSourceMode;
 use super::visual::try_render_inline_projection;
 use super::{QueryTarget, execute_query};
+use crate::cli::profile::StacksArg;
 
 /// Resolves the dashboard spec for `microscope run` (`--dashboard`, `.microscope/dashboards/`, or `service-health`).
 pub fn load_run_dashboard_spec(dashboard: Option<&Path>) -> Result<DashboardSpec> {
@@ -63,6 +64,7 @@ impl EmbeddedDashboardHandle {
         sock_path: PathBuf,
         run_id: String,
         dashboard: Option<&Path>,
+        stacks: StacksArg,
     ) -> Result<Self> {
         let spec = load_run_dashboard_spec(dashboard)?;
         let explicit_source = dashboard.is_some();
@@ -85,6 +87,7 @@ impl EmbeddedDashboardHandle {
             initial_preset_idx: 3,
             refresh_policy: RefreshPolicy::Auto,
             scale_override: None,
+            stacks,
             embedded_run: Some(EmbeddedRunControl {
                 stop_child: Arc::clone(&stop_child),
                 child_running: Arc::clone(&child_running),
@@ -163,6 +166,7 @@ pub fn emit_post_run_inline_visual(
     run_id: &str,
     started_ns: i64,
     ended_ns: i64,
+    stacks: StacksArg,
 ) -> Result<()> {
     let target = QueryTarget::LocalDuckDb {
         run_dir: run_dir.to_path_buf(),
@@ -180,7 +184,8 @@ pub fn emit_post_run_inline_visual(
         });
 
     // 1. Prefer CPU flamegraph if profiling captured samples.
-    if let Some(profile) = load_correlated_profile(&target, None, None, None, interval)
+    if let Some(profile) =
+        load_correlated_profile_with_look(&target, None, None, None, interval, stacks.look())
         && !profile.tree.frames.is_empty()
         && try_render_inline_projection(
             Projection::Flame,
