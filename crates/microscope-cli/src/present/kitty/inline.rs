@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use microscope_visual::{LEVEL_HEIGHT, RasterImage};
 
-use crate::sys::{self, RawModeGuard, TtyWindowSize};
+use crate::sys::{self, InteractiveSignal, RawModeGuard, SignalPipe, TtyWindowSize};
 
 use super::encode::{INLINE_MAX_LEVELS, clamp_inline_rows};
 use super::engine::{EngineEvent, PROBE_TIMEOUT_MS, ProbeOutcome, ProtocolEngine, TerminalCaps};
@@ -240,6 +240,7 @@ fn probe_visual_terminal_with_min_size(
         return Err(VisualTerminalFailure::TooSmall);
     }
 
+    let sig_pipe = SignalPipe::install().ok();
     let mut raw_guard =
         RawModeGuard::enter(tty.as_fd()).map_err(|_| VisualTerminalFailure::NonTty)?;
     let mut engine = ProtocolEngine::new();
@@ -250,12 +251,13 @@ fn probe_visual_terminal_with_min_size(
         if stdout.write_all(&probe_bytes).is_err() || stdout.flush().is_err() {
             None
         } else {
-            poll_capability_probe(&tty, &mut engine, started)
+            poll_capability_probe(&tty, sig_pipe.as_ref(), &mut engine, started)
                 .ok()
                 .flatten()
         }
     };
     let _ = raw_guard.restore();
+    drop(sig_pipe);
 
     probed.ok_or_else(|| {
         if std::env::var_os("TMUX").is_some() {
@@ -313,17 +315,20 @@ where
         return Ok(InlineOutcome::FallbackToText);
     }
 
+    let sig_pipe = SignalPipe::install().ok();
     let Ok(mut raw_guard) = RawModeGuard::enter(tty.as_fd()) else {
         return Ok(InlineOutcome::FallbackToText);
     };
 
-    let outcome = run_inline_session(&tty, ws, desired_logical_height, render);
+    let outcome = run_inline_session(&tty, sig_pipe.as_ref(), ws, desired_logical_height, render);
     let _ = raw_guard.restore();
+    drop(sig_pipe);
     outcome
 }
 
 fn run_inline_session<F>(
     tty: &std::fs::File,
+    sig_pipe: Option<&SignalPipe>,
     ws: TtyWindowSize,
     desired_logical_height: f64,
     render: F,
@@ -343,7 +348,7 @@ where
         return Ok(InlineOutcome::FallbackToText);
     }
 
-    let Some(caps) = poll_capability_probe(tty, &mut engine, started)? else {
+    let Some(caps) = poll_capability_probe(tty, sig_pipe, &mut engine, started)? else {
         return Ok(InlineOutcome::FallbackToText);
     };
 
@@ -376,7 +381,7 @@ where
         return Ok(InlineOutcome::FallbackToText);
     }
 
-    if await_frame_ack(tty, &mut engine, started, frame_id) {
+    if await_frame_ack(tty, sig_pipe, &mut engine, started, frame_id) {
         let park = ProtocolEngine::park_below_inline(placed_rows);
         let _ = stdout.write_all(&park);
         let _ = stdout.flush();
@@ -390,8 +395,36 @@ where
     }
 }
 
+fn poll_tty_or_abort(
+    tty: &std::fs::File,
+    sig_pipe: Option<&SignalPipe>,
+    remaining: Duration,
+) -> Option<bool> {
+    let Some(sp) = sig_pipe else {
+        return sys::poll_readable(tty.as_fd(), remaining).ok();
+    };
+    match sys::poll_two_fds(tty.as_fd(), sp.read_fd(), remaining) {
+        Ok([false, false]) => Some(false),
+        Ok([_, true]) => {
+            if sp.drain_signals().iter().any(|s| {
+                matches!(
+                    s,
+                    InteractiveSignal::Int | InteractiveSignal::Term | InteractiveSignal::Hup
+                )
+            }) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+        Ok([true, false]) => Some(true),
+        Err(_) => None,
+    }
+}
+
 fn poll_capability_probe(
     tty: &std::fs::File,
+    sig_pipe: Option<&SignalPipe>,
     engine: &mut ProtocolEngine,
     started: Instant,
 ) -> io::Result<Option<TerminalCaps>> {
@@ -410,10 +443,10 @@ fn poll_capability_probe(
         if remaining.is_zero() {
             return Ok(None);
         }
-        match sys::poll_readable(tty.as_fd(), remaining) {
-            Ok(false) => continue,
-            Ok(true) => {}
-            Err(_) => return Ok(None),
+        match poll_tty_or_abort(tty, sig_pipe, remaining) {
+            Some(false) => continue,
+            Some(true) => {}
+            None => return Ok(None),
         }
         let n = match sys::read_fd(tty.as_fd(), &mut read_buf) {
             Ok(0) => return Ok(None),
@@ -443,6 +476,7 @@ fn poll_capability_probe(
 
 fn await_frame_ack(
     tty: &std::fs::File,
+    sig_pipe: Option<&SignalPipe>,
     engine: &mut ProtocolEngine,
     started: Instant,
     frame_id: u32,
@@ -455,10 +489,10 @@ fn await_frame_ack(
             return false;
         }
         let remaining = INLINE_ACK_TIMEOUT.saturating_sub(elapsed);
-        match sys::poll_readable(tty.as_fd(), remaining) {
-            Ok(false) => continue,
-            Ok(true) => {}
-            Err(_) => return false,
+        match poll_tty_or_abort(tty, sig_pipe, remaining) {
+            Some(false) => continue,
+            Some(true) => {}
+            None => return false,
         }
         let n = match sys::read_fd(tty.as_fd(), &mut read_buf) {
             Ok(0) => return false,

@@ -244,6 +244,18 @@ pub fn emit_post_run_inline_visual(
     Ok(())
 }
 
+/// Waits until `external_stop` becomes `true`, or falls back to POSIX termination
+/// signals when no embedded interactive dashboard owns `SIGINT`/`SIGTERM`.
+pub(super) async fn wait_external_or_signal(external_stop: Option<Arc<AtomicBool>>) {
+    if let Some(flag) = external_stop {
+        while !flag.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+    } else {
+        super::run_extra::wait_termination_signal().await;
+    }
+}
+
 /// Waits for `wait_task` while polling `stop_flag` (set by the interactive
 /// dashboard's `Ctrl-C` or `q`), cleanly stopping `child_pid` with `SIGTERM`
 /// (and `SIGKILL` escalation after 2 s) when requested.

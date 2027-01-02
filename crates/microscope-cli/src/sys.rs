@@ -345,6 +345,42 @@ pub fn open_controlling_tty() -> io::Result<File> {
         .open("/dev/tty")
 }
 
+/// RAII guard capturing the controlling TTY's initial cooked `termios` before any
+/// interactive viewer or child process touches it, and restoring it on drop or
+/// explicit [`restore`](Self::restore) as long as this process is still in the
+/// foreground process group.
+pub struct SavedTermiosGuard {
+    fd: OwnedFd,
+    saved: Termios,
+}
+
+impl SavedTermiosGuard {
+    /// Captures the controlling TTY's current `termios` if stdout is a foreground TTY.
+    #[must_use]
+    pub fn capture() -> Option<Self> {
+        let tty = open_controlling_tty().ok()?;
+        if !is_foreground_tty(tty.as_fd()) {
+            return None;
+        }
+        let fd = tty.as_fd().try_clone_to_owned().ok()?;
+        let saved = termios::tcgetattr(fd.as_fd()).ok()?;
+        Some(Self { fd, saved })
+    }
+
+    /// Restores the captured `termios` if this process is still foreground on the TTY.
+    pub fn restore(&self) {
+        if is_foreground_tty(self.fd.as_fd()) {
+            let _ = termios::tcsetattr(self.fd.as_fd(), SetArg::TCSANOW, &self.saved);
+        }
+    }
+}
+
+impl Drop for SavedTermiosGuard {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 /// RAII guard switching a TTY descriptor to raw mode (`cfmakeraw`) and restoring
 /// the exact saved `termios` on drop or explicit [`restore`](Self::restore).
 pub struct RawModeGuard {
@@ -418,6 +454,42 @@ pub fn read_fd(fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
         Ok(n) => Ok(n),
         Err(nix::errno::Errno::EINTR) => Err(io::Error::from(io::ErrorKind::Interrupted)),
         Err(nix::errno::Errno::EAGAIN) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        Err(e) => Err(io::Error::from(e)),
+    }
+}
+
+/// Polls 2 file descriptors simultaneously for readability (`POLLIN | POLLHUP`),
+/// returning `[fd0_ready, fd1_ready]` and propagating `POLLERR | POLLNVAL` on fd 0.
+pub fn poll_two_fds(
+    fd0: BorrowedFd<'_>,
+    fd1: BorrowedFd<'_>,
+    timeout: Duration,
+) -> io::Result<[bool; 2]> {
+    let ms = if timeout.is_zero() {
+        0u16
+    } else {
+        u16::try_from(timeout.as_millis().max(1)).unwrap_or(u16::MAX)
+    };
+    let mut fds = [
+        PollFd::new(fd0, PollFlags::POLLIN),
+        PollFd::new(fd1, PollFlags::POLLIN),
+    ];
+    match nix::poll::poll(&mut fds, PollTimeout::from(ms)) {
+        Ok(0) | Err(nix::errno::Errno::EINTR) => Ok([false, false]),
+        Ok(_) => {
+            let r0 = fds[0].revents().unwrap_or(PollFlags::empty());
+            if r0.intersects(PollFlags::POLLERR | PollFlags::POLLNVAL) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal fd reported poll error",
+                ));
+            }
+            let r1 = fds[1].revents().unwrap_or(PollFlags::empty());
+            Ok([
+                r0.intersects(PollFlags::POLLIN | PollFlags::POLLHUP),
+                r1.intersects(PollFlags::POLLIN | PollFlags::POLLHUP),
+            ])
+        }
         Err(e) => Err(io::Error::from(e)),
     }
 }
@@ -520,6 +592,7 @@ pub enum InteractiveSignal {
     Winch,
     Int,
     Term,
+    Hup,
     Tstp,
     Cont,
 }
@@ -535,6 +608,7 @@ extern "C" fn interactive_signal_handler(sig: nix::libc::c_int) {
         nix::libc::SIGWINCH => b'W',
         nix::libc::SIGINT => b'I',
         nix::libc::SIGTERM => b'T',
+        nix::libc::SIGHUP => b'H',
         nix::libc::SIGTSTP => b'Z',
         nix::libc::SIGCONT => b'C',
         _ => return,
@@ -548,12 +622,12 @@ extern "C" fn interactive_signal_handler(sig: nix::libc::c_int) {
     let _ = unsafe { nix::libc::write(fd, (&raw const tag).cast(), 1) };
 }
 
-/// RAII self-pipe receiving `SIGWINCH`, `SIGINT`, `SIGTERM`, `SIGTSTP`, and `SIGCONT`
+/// RAII self-pipe receiving `SIGWINCH`, `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGTSTP`, and `SIGCONT`
 /// without spawning threads or blocking inside signal handlers.
 pub struct SignalPipe {
     read_fd: OwnedFd,
     _write_fd: OwnedFd,
-    prev: [(Signal, SigAction); 5],
+    prev: [(Signal, SigAction); 6],
 }
 
 impl SignalPipe {
@@ -571,10 +645,11 @@ impl SignalPipe {
             Signal::SIGWINCH,
             Signal::SIGINT,
             Signal::SIGTERM,
+            Signal::SIGHUP,
             Signal::SIGTSTP,
             Signal::SIGCONT,
         ];
-        let mut prev_list = Vec::with_capacity(5);
+        let mut prev_list = Vec::with_capacity(6);
         for sig in sigs {
             #[expect(
                 unsafe_code,
@@ -584,7 +659,7 @@ impl SignalPipe {
             let old = unsafe { signal::sigaction(sig, &action) }.map_err(io::Error::from)?;
             prev_list.push((sig, old));
         }
-        let Ok(prev) = <[_; 5]>::try_from(prev_list) else {
+        let Ok(prev) = <[_; 6]>::try_from(prev_list) else {
             return Err(io::Error::other("unexpected signal table length"));
         };
         Ok(Self {
@@ -612,6 +687,7 @@ impl SignalPipe {
                             b'W' => out.push(InteractiveSignal::Winch),
                             b'I' => out.push(InteractiveSignal::Int),
                             b'T' => out.push(InteractiveSignal::Term),
+                            b'H' => out.push(InteractiveSignal::Hup),
                             b'Z' => out.push(InteractiveSignal::Tstp),
                             b'C' => out.push(InteractiveSignal::Cont),
                             _ => {}

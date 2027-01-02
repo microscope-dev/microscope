@@ -248,7 +248,9 @@ pub fn encode_leave_alt_modes(
     kitty_keyboard: bool,
     owned_ids: &[u32],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(owned_ids.len() * 24 + 96);
+    let mut out = Vec::with_capacity(owned_ids.len() * 24 + 112);
+    // Close any in-progress synchronized update, re-enable DECAWM auto-wrap, and reset SGR.
+    out.extend_from_slice(b"\x1b[?2026l\x1b[?7h\x1b[0m");
     for &id in owned_ids {
         out.extend_from_slice(&encode_delete_id(id));
     }

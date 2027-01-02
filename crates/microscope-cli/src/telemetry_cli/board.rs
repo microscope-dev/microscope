@@ -1223,8 +1223,8 @@ impl InteractiveController for DashboardController {
     fn on_interrupt(&mut self) -> ControllerAction {
         if let Some(embedded) = &self.embedded_run
             && embedded.child_running.load(Ordering::SeqCst)
+            && !embedded.stop_child.swap(true, Ordering::SeqCst)
         {
-            embedded.stop_child.store(true, Ordering::SeqCst);
             self.notice = Some(
                 "Stopping target process... final board stays open (press q or Ctrl-C again to exit)"
                     .to_owned(),

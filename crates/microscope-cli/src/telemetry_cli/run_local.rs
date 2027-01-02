@@ -661,6 +661,13 @@ async fn run_local_inner(
         }
     }
 
+    // Snapshot the controlling TTY's initial cooked termios *before* entering the
+    // interactive alt-screen dashboard or launching the child, so even a child that
+    // opens /dev/tty directly can never leave the user's terminal in raw mode on exit.
+    let saved_termios = interactive_visual
+        .then(crate::sys::SavedTermiosGuard::capture)
+        .flatten();
+
     let embedded_dashboard = if interactive_visual {
         Some(
             super::run_visual::EmbeddedDashboardHandle::spawn(
@@ -749,6 +756,9 @@ async fn run_local_inner(
 
     if let Some(dash) = embedded_dashboard {
         dash.wait_until_closed().await;
+    }
+    if let Some(guard) = &saved_termios {
+        guard.restore();
     }
 
     let final_totals = *totals
@@ -1077,26 +1087,29 @@ async fn run_target_or_wait(
             None
         };
 
+        let quiet_err = args.visual == Some(VisualMode::Interactive);
         let interrupted = if let Some(mut handle) = prof_task {
             tokio::select! {
                 res = &mut handle => {
-                    match res {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => eprintln!("warning: could not record {}: {err:#}", profile_path.display()),
-                        Err(err) => eprintln!("warning: attach profiler task panicked: {err}"),
+                    if !quiet_err {
+                        match res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(err)) => eprintln!("warning: could not record {}: {err:#}", profile_path.display()),
+                            Err(err) => eprintln!("warning: attach profiler task panicked: {err}"),
+                        }
                     }
                     false
                 }
-                () = super::run_extra::wait_termination_signal() => {
+                () = super::run_visual::wait_external_or_signal(external_stop) => {
                     stop_bg.store(true, Ordering::Relaxed);
-                    if let Ok(Err(err)) = handle.await {
+                    if let Ok(Err(err)) = handle.await && !quiet_err {
                         eprintln!("warning: could not record {}: {err:#}", profile_path.display());
                     }
                     true
                 }
             }
         } else {
-            super::run_extra::wait_termination_signal().await;
+            super::run_visual::wait_external_or_signal(external_stop).await;
             true
         };
 
@@ -1112,13 +1125,7 @@ async fn run_target_or_wait(
     }
 
     let Some(program) = args.command.first() else {
-        if let Some(flag) = external_stop {
-            while !flag.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        } else {
-            super::run_extra::wait_termination_signal().await;
-        }
+        super::run_visual::wait_external_or_signal(external_stop).await;
         stop_bg.store(true, Ordering::Relaxed);
         return Ok(RunOutcome {
             exit_code: None,
@@ -1153,6 +1160,8 @@ async fn run_target_or_wait(
         existing_res_attrs.as_deref(),
     );
 
+    let suppress_stdio = args.visual == Some(VisualMode::Interactive);
+
     let build_cmd = |out_tx: std::io::PipeWriter, err_tx: std::io::PipeWriter| {
         let mut cmd = Command::new(program);
         if let Some(rest) = args.command.get(1..) {
@@ -1160,6 +1169,12 @@ async fn run_target_or_wait(
         }
         if let Some(dir) = &args.cwd {
             cmd.current_dir(dir);
+        }
+        // In interactive visual mode the dashboard exclusively owns the controlling TTY:
+        // detach child stdin so runtimes like Node/libuv cannot read raw termios on
+        // startup and clobber the user's terminal back into raw mode when exiting.
+        if suppress_stdio {
+            cmd.stdin(Stdio::null());
         }
         cmd.stdout(Stdio::from(out_tx)).stderr(Stdio::from(err_tx));
         for (k, v) in &auto_env {
@@ -1218,10 +1233,12 @@ async fn run_target_or_wait(
                 }
                 Err(RecordChildError::Other(err)) => {
                     if sent {
-                        eprintln!(
-                            "warning: could not record {}: {err:#}",
-                            profile_out.display()
-                        );
+                        if !suppress_stdio {
+                            eprintln!(
+                                "warning: could not record {}: {err:#}",
+                                profile_out.display()
+                            );
+                        }
                     } else {
                         let _ = pid_tx.send(Err(RecordLaunchError::Profiler(format!("{err:#}"))));
                     }
@@ -1244,10 +1261,12 @@ async fn run_target_or_wait(
                 let mut fallback = build_cmd(next_out_tx, next_err_tx)
                     .spawn()
                     .map_err(launch_err)?;
-                eprintln!(
-                    "warning: could not record {}: {err_msg}",
-                    profile_path.display()
-                );
+                if !suppress_stdio {
+                    eprintln!(
+                        "warning: could not record {}: {err_msg}",
+                        profile_path.display()
+                    );
+                }
                 let pid = fallback.id();
                 let fb_handle =
                     tokio::task::spawn_blocking(move || fallback.wait().map_err(Into::into));
@@ -1275,7 +1294,6 @@ async fn run_target_or_wait(
         ..RawSenderContext::default()
     };
 
-    let suppress_stdio = args.visual == Some(VisualMode::Interactive);
     let spawn_pipe = |rx: std::io::PipeReader, is_err: bool| {
         let tx = rt.sender();
         let sender = base_sender.clone();

@@ -234,12 +234,22 @@ impl TerminalGuard {
     ) -> io::Result<Self> {
         install_panic_hook_once();
         let teardown = Arc::new(SharedTeardownState::new(caps, raw));
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(enter_bytes)?;
-        stdout.flush()?;
         teardown.active.store(true, Ordering::SeqCst);
         if let Ok(mut slot) = ACTIVE_TEARDOWN.lock() {
             *slot = Some(Arc::clone(&teardown));
+        }
+        let write_res = {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(enter_bytes).and_then(|()| stdout.flush())
+        };
+        if let Err(err) = write_res {
+            if let Ok(mut slot) = ACTIVE_TEARDOWN.lock()
+                && slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &teardown))
+            {
+                *slot = None;
+            }
+            teardown.leave_once();
+            return Err(err);
         }
 
         Ok(Self { tty, teardown })
@@ -423,7 +433,10 @@ impl Drop for RenderWorker {
     }
 }
 
-fn probe_on_tty(tty: &std::fs::File) -> io::Result<Option<(ProtocolEngine, TerminalCaps, f64)>> {
+fn probe_on_tty(
+    tty: &std::fs::File,
+    sig_pipe: &SignalPipe,
+) -> io::Result<Option<(ProtocolEngine, TerminalCaps, f64)>> {
     let mut engine = ProtocolEngine::new();
     let started = Instant::now();
     let probe = engine.start_probe(0);
@@ -450,9 +463,20 @@ fn probe_on_tty(tty: &std::fs::File) -> io::Result<Option<(ProtocolEngine, Termi
         if remaining.is_zero() {
             return Ok(None);
         }
-        match sys::poll_readable(tty.as_fd(), remaining) {
-            Ok(false) => continue,
-            Ok(true) => {}
+        match sys::poll_two_fds(tty.as_fd(), sig_pipe.read_fd(), remaining) {
+            Ok([false, false]) => continue,
+            Ok([_, true]) => {
+                if sig_pipe.drain_signals().iter().any(|s| {
+                    matches!(
+                        s,
+                        InteractiveSignal::Int | InteractiveSignal::Term | InteractiveSignal::Hup
+                    )
+                }) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            Ok([true, false]) => {}
             Err(_) => return Ok(None),
         }
         let n = match sys::read_fd(tty.as_fd(), &mut buf) {
@@ -635,17 +659,18 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
         return Ok(InteractiveOutcome::Fallback);
     }
 
+    // Install signal handlers before entering raw mode so SIGINT/SIGTERM/SIGHUP
+    // arriving even during the initial capability probe always run Drop and restore termios.
+    let sig_pipe = SignalPipe::install()?;
     let Ok(raw_guard) = RawModeGuard::enter(tty.as_fd()) else {
         return Ok(InteractiveOutcome::Fallback);
     };
 
-    let Some((engine, caps, mut probe_rtt_ms)) = probe_on_tty(&tty)? else {
+    let Some((engine, caps, mut probe_rtt_ms)) = probe_on_tty(&tty, &sig_pipe)? else {
         drop(raw_guard);
         return Ok(InteractiveOutcome::Fallback);
     };
 
-    // Install signal handlers before entering alt-screen so SIGINT/SIGTERM always run Drop.
-    let sig_pipe = SignalPipe::install()?;
     let wake_pipe = WakePipe::new()?;
     controller.set_wake(wake_pipe.clone_writer()?);
     let worker = RenderWorker::spawn(wake_pipe.clone_writer()?)?;
@@ -684,7 +709,7 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
 
     let mut read_buf = [0u8; 4_096];
     let mut esc_deadline: Option<Instant> = None;
-    let mut received_sigterm = false;
+    let mut fatal_signal: Option<nix::sys::signal::Signal> = None;
 
     'event_loop: loop {
         let timeout = esc_deadline.map_or(Duration::from_millis(500), |dl| {
@@ -751,7 +776,11 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
                         ControllerAction::Suspend => need_suspend = true,
                     },
                     InteractiveSignal::Term => {
-                        received_sigterm = true;
+                        fatal_signal = Some(nix::sys::signal::Signal::SIGTERM);
+                        break 'event_loop;
+                    }
+                    InteractiveSignal::Hup => {
+                        fatal_signal = Some(nix::sys::signal::Signal::SIGHUP);
                         break 'event_loop;
                     }
                     InteractiveSignal::Winch => {
@@ -912,7 +941,8 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
             if let Ok(new_ws) = sys::tty_window_size(guard.tty().as_fd()) {
                 ws = new_ws;
             }
-            let Ok(Some((new_engine, new_caps, new_rtt_ms))) = probe_on_tty(guard.tty()) else {
+            let Ok(Some((new_engine, new_caps, new_rtt_ms))) = probe_on_tty(guard.tty(), &sig_pipe)
+            else {
                 break 'event_loop;
             };
             probe_rtt_ms = new_rtt_ms;
@@ -968,8 +998,8 @@ pub fn run_interactive_viewer_with_options<C: InteractiveController>(
     guard.suspend(&leave);
     drop(guard);
     drop(sig_pipe);
-    if received_sigterm {
-        let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGTERM);
+    if let Some(sig) = fatal_signal {
+        let _ = nix::sys::signal::raise(sig);
     }
     Ok(InteractiveOutcome::Completed)
 }
