@@ -92,7 +92,11 @@ test.describe("built-in visualizers", () => {
         "aria-label",
         /^24 entries, total \d+/u,
       );
-      await expectShapes(visualization(page, "hits"), { rect: 41 });
+      // How many bars fit follows the card's height; the rest fold into Other.
+      const caption = await visualization(page, "hits").getAttribute("aria-label");
+      const [, top, more] = /top (\d+) \+ Other \((\d+) more/u.exec(caption ?? "") ?? [];
+      expect(Number(top) + Number(more)).toBe(56);
+      await expectShapes(visualization(page, "hits"), { rect: Number(top) + 1 });
       await expectShapes(visualization(page, "bytes"), { path: 8 });
       await expectShapes(visualization(page, "hours"), { rect: 24 });
       // A slice names its value on hover, as SVG titles do.
