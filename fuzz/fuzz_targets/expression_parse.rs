@@ -7,9 +7,12 @@ fuzz_target!(|data: &[u8]| {
         && let Ok(expr) = microscope::Expression::parse(text)
     {
         let rendered = expr.to_string();
-        let reparsed = microscope::Expression::parse(&rendered).unwrap_or_else(|e| {
-            panic!("formatted expression failed to reparse: {rendered:?}: {e}")
-        });
+        let reparsed = match microscope::Expression::parse(&rendered) {
+            Ok(reparsed) => reparsed,
+            // Escapes can make the rendered text longer than the parser accepts.
+            Err(error) if error.kind == microscope::ExpressionErrorKind::Limit => return,
+            Err(error) => panic!("formatted expression failed to reparse: {rendered:?}: {error}"),
+        };
         assert_eq!(reparsed.to_string(), rendered);
     }
 });
