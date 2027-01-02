@@ -453,6 +453,24 @@ fn damage_is_caught_by_the_checksum_or_by_validation() {
 }
 
 #[test]
+fn any_accepted_word_can_be_read() {
+    let (tables, files) = sample();
+    let bytes = seal(&tables, &files).unwrap().as_bytes().to_vec();
+    let mut accepted = 0;
+    for at in (0..bytes.len() - size_of::<format::Trailer>()).step_by(8) {
+        let mut changed = bytes.clone();
+        changed[at..at + 8].fill(0xff);
+        reseal(&mut changed);
+        if let Ok(image) = reopen(&changed) {
+            read_everything(&image);
+            accepted += 1;
+        }
+    }
+
+    assert!(accepted > 0);
+}
+
+#[test]
 fn the_header_is_checked() {
     let (tables, files) = sample();
     let bytes = seal(&tables, &files).unwrap().as_bytes().to_vec();

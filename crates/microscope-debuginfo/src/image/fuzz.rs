@@ -1,3 +1,5 @@
+use std::num::Wrapping;
+
 use super::calls::{self, CallView, SiteTarget};
 use super::declarations::DeclarationView;
 use super::facts::FactsView;
@@ -18,9 +20,9 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     let addresses = image.table::<RowAddress>();
     let rows = image.table::<LineRow>();
     let extras = image.table::<LineExtra>();
-    let mut read = 0_u64;
+    let mut read = Wrapping(0_u64);
     for index in 0..rows.len() {
-        read = read.wrapping_add(lines::decode_row(addresses, rows, extras, index).line);
+        read += lines::decode_row(addresses, rows, extras, index).line;
     }
 
     read += lines::statement_rows(addresses, rows, extras, image.table::<LineSequence>()).count()
@@ -32,7 +34,7 @@ pub(super) fn read_everything(image: &Image) -> u64 {
         )]
         let entry =
             lines::line_entry(addresses, rows, extras, range).expect("every range has a location");
-        read = read.wrapping_add(entry.location.line.get());
+        read += entry.location.line.get();
     }
 
     let paths = Paths(image.bytes(TableKind::Paths));
@@ -122,20 +124,25 @@ pub(super) fn read_everything(image: &Image) -> u64 {
         }
     }
 
-    read + read_families(image)
+    (read + Wrapping(read_families(image))).0
 }
 
 fn read_families(image: &Image) -> u64 {
     let locations = LocationTables::new(image);
-    read_locations(
-        locations,
-        locations.expression_count(),
-        locations.list_count(),
-    ) + read_variables(image)
-        + read_calls(image)
-        + read_type_facts(image)
-        + read_resumes(image)
-        + read_declarations(image)
+    [
+        read_locations(
+            locations,
+            locations.expression_count(),
+            locations.list_count(),
+        ),
+        read_variables(image),
+        read_calls(image),
+        read_type_facts(image),
+        read_resumes(image),
+        read_declarations(image),
+    ]
+    .into_iter()
+    .fold(0, u64::wrapping_add)
 }
 
 pub fn fuzz(data: &[u8]) {
@@ -163,45 +170,47 @@ pub fn fuzz(data: &[u8]) {
 }
 
 pub(super) fn read_locations(tables: LocationTables<'_>, expressions: usize, lists: usize) -> u64 {
-    let mut read = 0_u64;
+    let mut read = Wrapping(0_u64);
     let summarize = |expression: locations::Expression<'_>| {
-        let mut read = expression.bytes().len() as u64;
+        let mut read = Wrapping(expression.bytes().len() as u64);
         read += u64::from(expression.unit());
         read += expression.unit_offset().unwrap_or(7);
         read += u64::from(expression.encoding().version);
         for (index, address) in expression.addresses() {
-            read = read.wrapping_add(index ^ address);
+            read += index ^ address;
             read += u64::from(expression.indexed_address(index) == Some(address));
         }
 
         for (offset, list) in expression.procedures() {
-            read = read.wrapping_add(offset + list.map_or(9, |list| u64::from(list.0)));
+            read += offset;
+            read += list.map_or(9, |list| u64::from(list.0));
             read += expression
                 .procedure(offset)
                 .and_then(locations::Procedure::locations)
                 .map_or(0, |list| list.entries().count() as u64);
         }
 
-        read + u64::from(expression.base_type(0x30).is_some())
+        read += u64::from(expression.base_type(0x30).is_some());
+        read.0
     };
 
     for id in (0..).map(ExpressionId).take(expressions) {
-        read = read.wrapping_add(summarize(tables.expression(id)));
+        read += summarize(tables.expression(id));
     }
 
     for id in (0..).map(LocationListId).take(lists) {
         for (range, expression) in tables.list(id).entries() {
-            read = read.wrapping_add(range.map_or(5, |range| range.start.get() ^ range.end.get()));
-            read = read.wrapping_add(u64::from(expression.id().0));
+            read += range.map_or(5, |range| range.start.get() ^ range.end.get());
+            read += u64::from(expression.id().0);
         }
     }
 
-    read
+    read.0
 }
 
 pub(super) fn read_variables(image: &Image) -> u64 {
     let view = VariableView::new(image);
-    let mut read = 0_u64;
+    let mut read = Wrapping(0_u64);
     let objects = u32::try_from(view.object_count()).unwrap_or(u32::MAX);
     for index in 0..objects {
         let object = view.object(variables::ObjectId(index));
@@ -246,7 +255,7 @@ pub(super) fn read_variables(image: &Image) -> u64 {
         read += u64::from(view.procedure(offset).is_some());
     }
 
-    read
+    read.0
 }
 
 pub(super) fn read_calls(image: &Image) -> u64 {
@@ -295,7 +304,10 @@ pub(super) fn read_declarations(image: &Image) -> u64 {
     read += u64::from(view.constant("").is_some());
     for (address, _) in view.vtables() {
         read += u64::from(view.vtable(address).is_some());
-        read += u64::from(view.vtable(ImageAddress::new(address.get() + 1)).is_some());
+        read += u64::from(
+            view.vtable(ImageAddress::new(address.get().wrapping_add(1)))
+                .is_some(),
+        );
     }
 
     read
@@ -326,7 +338,7 @@ pub(super) fn read_resumes(image: &Image) -> u64 {
 }
 
 pub(super) fn read_type_facts(image: &Image) -> u64 {
-    let mut read = 0_u64;
+    let mut read = Wrapping(0_u64);
     let view = FactsView::new(image);
     read += u64::from(view.thread_local_storage());
     read += u64::from(view.symbol_sources().static_table);
@@ -346,5 +358,5 @@ pub(super) fn read_type_facts(image: &Image) -> u64 {
         );
     }
 
-    read
+    read.0
 }
