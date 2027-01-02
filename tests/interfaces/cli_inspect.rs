@@ -74,6 +74,7 @@ fn help_lists_every_command_and_details_one_by_name_or_alias() {
             "help",
             "help clear",
             "help del",
+            "help d",
             "help fin",
             "help break",
             "help where",
@@ -82,8 +83,8 @@ fn help_lists_every_command_and_details_one_by_name_or_alias() {
     );
     for expected in [
         "  Clear and redraw the terminal\n  aliases: cls",
-        "delete <ids...>",
-        "aliases: del, d",
+        "  aliases: del\n  usage: delete <ids...>",
+        "  aliases: d\n  usage: draw ",
         "  Run until the selected frame returns to its caller\n  aliases: fin, f",
         "  aliases: b\n  usage: break [location] [if condition...] [hits hit-condition] [log message] [disabled]",
         "  Show the selected frame's execution location",

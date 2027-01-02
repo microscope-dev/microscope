@@ -198,7 +198,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     command!(
         Delete,
         "delete",
-        ["del", "d"],
+        ["del"],
         "delete <ids...>",
         "Delete breakpoints, watchpoints wID, and catchpoints cID, by id, range such as 3-5, or all breakpoints"
     ),
@@ -298,7 +298,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     command!(
         Draw,
         "draw",
-        [],
+        ["d"],
         "draw [-i|--interactive] [-r|--renderer <name>] [--set <key=val>...] <expression...>",
         "Draw an expression using a built-in or .views visualizer in the terminal; -i opens the interactive viewer, -r picks a renderer, and --set sets a visualizer control"
     ),
