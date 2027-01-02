@@ -821,7 +821,7 @@ mod tests {
     use crate::sys::{WakePipe, poll_readable};
 
     #[test]
-    fn query_pool_deduplicates_cancels_stale_and_wakes_on_completion() {
+    fn query_pool_deduplicates_and_wakes_on_completion() {
         let wake_pipe = WakePipe::new().expect("wake pipe");
         let wake = Arc::new(wake_pipe.clone_writer().expect("writer"));
         let mut pool = QueryPool::new(Some(&wake));

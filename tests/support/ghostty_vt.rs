@@ -743,7 +743,11 @@ impl HeadlessTerm {
     /// Reads the current `Termios` configuration of the PTY via the master fd
     /// (which remains valid on macOS even after a session leader exits).
     pub fn slave_termios(&self) -> Termios {
-        termios::tcgetattr(self.master.as_fd()).expect("tcgetattr pty master")
+        let mut t = termios::tcgetattr(self.master.as_fd()).expect("tcgetattr pty master");
+        // Mask the transient kernel-internal PENDIN bit set when canonical mode is
+        // re-enabled with unread bytes in the PTY input queue.
+        t.local_flags.remove(termios::LocalFlags::PENDIN);
+        t
     }
 
     /// Spawns `program` attached to this PTY as its controlling terminal.

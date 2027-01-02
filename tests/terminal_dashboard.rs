@@ -49,6 +49,29 @@ fn assert_no_escapes(bytes: &[u8], context: &str) {
     );
 }
 
+fn assert_terminal_restored(
+    term: &HeadlessTerm,
+    saved: &nix::sys::termios::Termios,
+    context: &str,
+) {
+    assert!(term.is_primary_screen(), "{context}: must leave alt-screen");
+    assert!(term.is_cursor_visible(), "{context}: must restore cursor");
+    assert!(
+        !term.mouse_tracking_active(),
+        "{context}: must disable mouse tracking"
+    );
+    assert_eq!(
+        term.kitty_keyboard_flags(),
+        0,
+        "{context}: must pop kitty keyboard flags"
+    );
+    assert_eq!(
+        term.slave_termios(),
+        *saved,
+        "{context}: termios must match original cooked state"
+    );
+}
+
 fn assert_non_uniform_pixels(term: &HeadlessTerm, context: &str) {
     let placements = term.placements();
     assert!(
@@ -359,11 +382,7 @@ fn zero_flag_hud_waiting_attach_ended_duckdb_hotswap_and_diff() {
         .expect("press q");
     let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
     assert!(status.success(), "expected clean exit, got {status:?}");
-    assert!(term.is_primary_screen());
-    assert!(term.is_cursor_visible());
-    assert!(!term.mouse_tracking_active());
-    assert_eq!(term.kitty_keyboard_flags(), 0);
-    assert_eq!(term.slave_termios(), saved_termios);
+    assert_terminal_restored(&term, &saved_termios, "zero-flag HUD quit");
 
     rt.block_on(uds2.stop());
     let _ = std::fs::remove_dir_all(&xdg_state);
@@ -502,9 +521,7 @@ fn multi_panel_service_health_scroll_resize_expand_and_ctrl_z() {
         .expect("press q");
     let status = term.wait_for_exit(&mut job.child, Duration::from_secs(5));
     assert!(status.success(), "expected clean exit, got {status:?}");
-    assert!(term.is_primary_screen());
-    assert!(term.is_cursor_visible());
-    assert_eq!(term.slave_termios(), saved_termios);
+    assert_terminal_restored(&term, &saved_termios, "service-health board quit");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -518,11 +535,16 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
     // 1. Mock production server serving /api/dashboards/fleet-overview + /api/query/flame.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
     let addr = listener.local_addr().expect("addr");
+    let stop_server = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_server_bg = Arc::clone(&stop_server);
     let server_handle = std::thread::spawn(move || {
-        for _ in 0..8 {
+        while !stop_server_bg.load(std::sync::atomic::Ordering::SeqCst) {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
+            if stop_server_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
             let mut buf = vec![0u8; 32_768];
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
@@ -610,7 +632,9 @@ fn production_remote_dashboard_and_fail_fast_exit_2_on_unsupported_terminals() {
         .expect("quit remote board");
     let status = term.wait_for_exit(&mut child, Duration::from_secs(5));
     assert!(status.success(), "expected clean exit, got {status:?}");
-    drop(server_handle);
+    stop_server.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server_handle.join();
 
     // 2. Fail-fast exit 2 on piped stdout, TERM=dumb, and silent PTYs.
     let piped = Command::new(&bin)
@@ -865,11 +889,7 @@ fn run_visual_interactive_inline_and_prespawn_fail_fast() {
         .send_key(GHOSTTY_KEY_Q, GHOSTTY_MODS_NONE, Some("q"))
         .expect("press q");
     let _int_status = int_term.wait_for_exit(&mut int_child, Duration::from_secs(8));
-    assert!(int_term.is_primary_screen());
-    assert!(int_term.is_cursor_visible());
-    assert!(!int_term.mouse_tracking_active());
-    assert_eq!(int_term.kitty_keyboard_flags(), 0);
-    assert_eq!(int_term.slave_termios(), saved_termios);
+    assert_terminal_restored(&int_term, &saved_termios, "run --visual=interactive quit");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -878,123 +898,74 @@ fn run_visual_interactive_inline_and_prespawn_fail_fast() {
 fn uat_run_visual_interactive_direct_q_and_rapid_double_ctrl_c_restore_terminal_state() {
     let dir = temp_dir("run-visual-teardown");
     let bin = microscope_bin();
+    let spawn_live = |name: &str, script: &str, ready: &Path| {
+        let run_dir = dir.join(name);
+        let run_s = run_dir.to_str().expect("utf8");
+        let mut term = HeadlessTerm::new(140, 40, 18, 36, true);
+        let saved = term.slave_termios();
+        let child = term
+            .spawn(
+                &bin,
+                &[
+                    "run",
+                    "--visual=interactive",
+                    "--collect",
+                    "output",
+                    "-o",
+                    run_s,
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    script,
+                ],
+                &[("TERM", "xterm-ghostty")],
+                false,
+            )
+            .expect("spawn run --visual=interactive");
+        assert!(
+            term.wait_until(
+                |t| t.kitty_generation() >= 1 && !t.placements().is_empty() && ready.exists(),
+                Duration::from_secs(10),
+            ),
+            "{name}: dashboard and child did not become ready; screen:\n{}",
+            term.screen_text()
+        );
+        (term, saved, child)
+    };
 
-    // 1. Direct `q` while child is still running and tries to clobber `/dev/tty` termios
-    //    on SIGINT (simulating Node.js / libuv `uv_tty_reset_mode` plus verifying stdin is
-    //    detached from the controlling TTY so runtimes never inherit raw-mode stdin).
-    let run_q_dir = dir.join("run-direct-q");
-    let run_q_s = run_q_dir.to_str().expect("utf8");
+    // 1. Direct `q` while child is active: child stdin must be detached (/dev/null),
+    //    and even a child slamming /dev/tty into raw mode on SIGINT cannot leave raw mode.
     let stdin_flag = dir.join("stdin-was-tty");
-    let child_ready = dir.join("child-ready");
+    let q_ready = dir.join("q-ready");
     let q_script = format!(
         "if [ -t 0 ]; then touch '{}'; fi; \
-         saved=$(stty -g < /dev/tty 2>/dev/null || true); \
-         trap 'if [ -n \"$saved\" ]; then stty \"$saved\" < /dev/tty 2>/dev/null || true; fi; kill $bg 2>/dev/null || true; exit 0' INT TERM; \
-         tail -f /dev/null & bg=$!; \
-         touch '{}'; \
-         wait $bg",
+         trap 'stty raw < /dev/tty 2>/dev/null || true; kill $bg 2>/dev/null || true; exit 0' INT TERM; \
+         tail -f /dev/null & bg=$!; touch '{}'; wait $bg",
         stdin_flag.display(),
-        child_ready.display(),
+        q_ready.display(),
     );
-    let mut term_q = HeadlessTerm::new(140, 40, 18, 36, true);
-    let saved_q = term_q.slave_termios();
-    let mut child_q = term_q
-        .spawn(
-            &bin,
-            &[
-                "run",
-                "--visual=interactive",
-                "--collect",
-                "output",
-                "-o",
-                run_q_s,
-                "--",
-                "/bin/sh",
-                "-c",
-                &q_script,
-            ],
-            &[("TERM", "xterm-ghostty")],
-            false,
-        )
-        .expect("spawn run --visual=interactive direct q");
-
-    assert!(
-        term_q.wait_until(
-            |t| t.kitty_generation() >= 1 && !t.placements().is_empty() && child_ready.exists(),
-            Duration::from_secs(10),
-        ),
-        "expected interactive dashboard and running child before q; screen:\n{}",
-        term_q.screen_text()
-    );
+    let (mut term_q, saved_q, mut child_q) = spawn_live("run-direct-q", &q_script, &q_ready);
     assert!(
         !stdin_flag.exists(),
         "child stdin must be detached (/dev/null) during --visual=interactive"
     );
-
-    // Quit directly with `q` while child is active (child traps INT and writes raw termios to /dev/tty).
     term_q
         .send_key(GHOSTTY_KEY_Q, GHOSTTY_MODS_NONE, Some("q"))
         .expect("send q");
     let status_q = term_q.wait_for_exit(&mut child_q, Duration::from_secs(8));
     assert!(status_q.success(), "direct q exit failed: {status_q:?}");
-    assert!(term_q.is_primary_screen(), "must leave alt-screen on q");
-    assert!(term_q.is_cursor_visible(), "must restore cursor on q");
-    assert!(!term_q.mouse_tracking_active(), "must disable mouse on q");
-    assert_eq!(
-        term_q.kitty_keyboard_flags(),
-        0,
-        "must pop kitty keyboard on q"
-    );
-    assert_eq!(
-        term_q.slave_termios(),
-        saved_q,
-        "termios must match original cooked state byte-for-byte after q even when child writes /dev/tty"
-    );
+    assert_terminal_restored(&term_q, &saved_q, "direct q with /dev/tty raw trap");
 
-    // 2. Rapid double Ctrl-C while child takes time to shut down on SIGINT must exit
-    //    promptly (never hang in alt-screen) and restore all terminal modes + termios.
-    let run_cc_dir = dir.join("run-double-ctrl-c");
-    let run_cc_s = run_cc_dir.to_str().expect("utf8");
+    // 2. Rapid double Ctrl-C while child ignores SIGINT (guaranteeing child_running stays
+    //    true on the second Ctrl-C) must quit immediately and clean up via SIGTERM.
     let cc_ready = dir.join("cc-ready");
     let cc_script = format!(
-        "trap 'i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done; kill $bg 2>/dev/null || true; exit 0' INT TERM; \
-         tail -f /dev/null & bg=$!; \
-         touch '{}'; \
-         wait $bg",
+        "trap '' INT; trap 'kill $bg 2>/dev/null || true; exit 0' TERM; \
+         tail -f /dev/null & bg=$!; touch '{}'; wait $bg",
         cc_ready.display(),
     );
-    let mut term_cc = HeadlessTerm::new(140, 40, 18, 36, true);
-    let saved_cc = term_cc.slave_termios();
-    let mut child_cc = term_cc
-        .spawn(
-            &bin,
-            &[
-                "run",
-                "--visual=interactive",
-                "--collect",
-                "output",
-                "-o",
-                run_cc_s,
-                "--",
-                "/bin/sh",
-                "-c",
-                &cc_script,
-            ],
-            &[("TERM", "xterm-ghostty")],
-            false,
-        )
-        .expect("spawn run --visual=interactive double Ctrl-C");
-
-    assert!(
-        term_cc.wait_until(
-            |t| t.kitty_generation() >= 1 && !t.placements().is_empty() && cc_ready.exists(),
-            Duration::from_secs(10),
-        ),
-        "expected interactive dashboard before double Ctrl-C; screen:\n{}",
-        term_cc.screen_text()
-    );
-
-    // Send two Ctrl-C presses back-to-back without waiting for child exit in between.
+    let (mut term_cc, saved_cc, mut child_cc) =
+        spawn_live("run-double-ctrl-c", &cc_script, &cc_ready);
     term_cc
         .send_key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, Some("c"))
         .expect("first Ctrl-C");
@@ -1006,28 +977,7 @@ fn uat_run_visual_interactive_direct_q_and_rapid_double_ctrl_c_restore_terminal_
         status_cc.success(),
         "rapid double Ctrl-C must exit cleanly: {status_cc:?}"
     );
-    assert!(
-        term_cc.is_primary_screen(),
-        "must leave alt-screen on double Ctrl-C"
-    );
-    assert!(
-        term_cc.is_cursor_visible(),
-        "must restore cursor on double Ctrl-C"
-    );
-    assert!(
-        !term_cc.mouse_tracking_active(),
-        "must disable mouse on double Ctrl-C"
-    );
-    assert_eq!(
-        term_cc.kitty_keyboard_flags(),
-        0,
-        "must pop kitty keyboard on double Ctrl-C"
-    );
-    assert_eq!(
-        term_cc.slave_termios(),
-        saved_cc,
-        "termios must match original cooked state byte-for-byte after double Ctrl-C"
-    );
+    assert_terminal_restored(&term_cc, &saved_cc, "rapid double Ctrl-C");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
